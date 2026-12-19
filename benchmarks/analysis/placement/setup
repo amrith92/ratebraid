@@ -1,0 +1,9 @@
+ROOT=$PWD
+D=$ROOT/evidence
+DEPS=$ROOT/bench/lib
+CP="$D/classes:$(printf '%s:' "$DEPS"/*.jar)"
+compile(){
+ mkdir -p "$D/classes"
+ (cd engine; find core/src/{main,test}/java api/src/{main,test}/java -name '*.java' > "$D/list"
+ java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -proc:none -cp "$CP" -d "$D/classes" @"$D/list")
+}

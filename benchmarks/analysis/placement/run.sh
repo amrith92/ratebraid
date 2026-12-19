@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+work=${WORK:-/tmp/ratebraid-placement-$UID}
+mkdir -p "$work"
+cd "$work"
+case ${1:-help} in
+setup)
+    test ! -e engine || { echo "Use a fresh WORK directory" >&2; exit 1; }
+    mkdir -p evidence results old
+    cp -r "$here"/{bench,small,setup,*.sh} .
+    ln -s "$repo" engine
+    base=${BASE_REV:-ed108e274abaa11a5c3c56647eff68d4de2f8e64}
+    git -C "$repo" archive "$base" core/src/main/java | tar xf - -C old
+    (cd bench; bash fetch.sh)
+    bash compile.sh
+    find old/core/src/main/java -name '*.java' >prior.sources
+    java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -proc:none -cp "$(printf '%s:' bench/lib/*.jar)" -d bench/prior @prior.sources
+    (cd bench;java -m jdk.compiler/com.sun.tools.javac.Main -cp "prior:$(printf '%s:' lib/*.jar)" -d tools Affinity.java Frontier.java Cycle.java RouteTrace.java)
+    ln -s ../engine small/engine
+    (cd small; bash build.sh)
+    ;;
+test) bash test.sh; bash full.sh ;;
+formal)
+    (cd engine/formal/lean; lake build --wfail; bash "$here/axioms.sh") >evidence/lean.log 2>&1
+    bash engine/formal/check-tlc.sh "${TLA_JAR:?set absolute path to tla2tools.jar}" evidence/all-tlc >evidence/all-tlc.log 2>&1 ;;
+small)
+    cd small
+    mkdir -p jmh-lib
+    for item in org/openjdk/jmh/jmh-core/1.37/jmh-core-1.37.jar org/openjdk/jmh/jmh-generator-annprocess/1.37/jmh-generator-annprocess-1.37.jar net/sf/jopt-simple/jopt-simple/5.0.4/jopt-simple-5.0.4.jar org/apache/commons/commons-math3/3.6.1/commons-math3-3.6.1.jar;do
+        curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$item" -o "jmh-lib/${item##*/}"
+    done
+    sha256sum -c jmh.sha256
+    bash small-suite.sh ;;
+compare|cold|ready|rolling|ablate|repeat|ingress|scalar|resident|footprint) cd bench; bash "$1.sh" ;;
+*) echo "Run setup first. Then test, formal, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, cold, small. Results in $work" ;;
+esac
