@@ -251,6 +251,9 @@ public final class TrafficShapeExperiment {
         private final boolean escrow;
         private final Oracle shadow;
         private final Oracle ideal;
+        private DemandTrace log;
+        private int reads;
+        private int selectedWorker;
         private int verifiedOrdinal;
         private int anonymousOrdinal;
         private int floodOrdinal;
@@ -290,7 +293,10 @@ public final class TrafficShapeExperiment {
                 } else {
                     builder.withLocalEscrow(4, 16, true);
                 }
-                builder.withEscrowClock(clock::get);
+                builder.withEscrowClock(() -> {
+                    reads++;
+                    return clock.get();
+                });
             }
             engine = builder.build();
             int workers = escrow ? 4 : 1;
@@ -316,6 +322,20 @@ public final class TrafficShapeExperiment {
             // Establish a common zero-permit epoch without granting anything.
             admit(0, 0, 0, 0);
             admit(1, 0, 0, 0);
+            if (escrow && DemandTrace.DIR != null) {
+                long[] rights = new long[6];
+                var cells = engine.escrowBalances();
+                for (int i = 0; i < cells.length; i++) {
+                    var cell = cells[i];
+                    if (cell.cap() > 0) {
+                        int offset = i % (cells.length / workers) == 0 ? 2 : 4;
+                        rights[offset] += cell.cap();
+                        rights[offset + 1] += cell.rate();
+                    }
+                }
+                String name = "traffic-" + mode + "-" + scenario + "-" + region + "-" + seed;
+                log = new DemandTrace(name, workers, 5000, rights);
+            }
             shadow = new Oracle(share);
             ideal = new Oracle(share);
         }
@@ -369,6 +389,7 @@ public final class TrafficShapeExperiment {
                 worker = Math.floorMod(hash, 100L) < 95 ? (int) (now / (5 * SECOND) % 4)
                         : (int) (hash & 3);
             }
+            selectedWorker = worker;
             if (sessions != null) {
                 // Inputs are synthetic metadata; class is trusted by the policy.
                 var context = new PolicyContext(null, "/synthetic", Map.of("class", CLASS_NAMES[trafficClass],
@@ -392,7 +413,12 @@ public final class TrafficShapeExperiment {
             Stats stat = stats[label];
             boolean sample = (stat.offered & 15) == 0;
             long start = sample ? System.nanoTime() : 0;
+            reads = 0;
             boolean accepted = admit(trafficClass, source, account, now);
+            if (log != null) {
+                require(reads <= 2, "too many clock reads");
+                log.record(now, selectedWorker, trafficClass == 0, label < 2, accepted, reads == 2);
+            }
             if (sample) {
                 stat.sample(System.nanoTime() - start);
             }
@@ -420,6 +446,9 @@ public final class TrafficShapeExperiment {
 
         void collect(Result result, PrintWriter report, Scenario scenario, long seed, Mode mode) {
             long total = 0;
+            if (log != null) {
+                log.close();
+            }
             result.observableTraces[region] = observableTrace;
             for (int i = 0; i < stats.length; i++) {
                 Stats stat = stats[i];

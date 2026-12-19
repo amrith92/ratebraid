@@ -560,5 +560,553 @@ theorem incrementalVisits (rows : List (List Nat)) (n width : Nat)
 #print axioms ownershipBound
 #print axioms worstCaseLocks
 
+/-!
+A fixed worker owns fixed burst and refill rights until a coordination event.
+Budgets are checked separately. One event can repair every budget at once.
+All quantities below are natural numbers after clearing rational denominators.
+-/
+
+inductive SilentRun (c r : Nat) : Nat → Nat → Nat → Prop where
+  | init {x} (funded : x ≤ c) : SilentRun c r 0 x 0
+  | serve {t x s dt cost} (h : SilentRun c r t x s)
+      (ok : cost ≤ min c (x + dt * r)) :
+      SilentRun c r (t + dt) (min c (x + dt * r) - cost) (s + cost)
+
+theorem silentRunBound {c r t x s : Nat} (h : SilentRun c r t x s) :
+    x + s ≤ c + t * r := by
+  induction h with
+  | init h => simp [h]
+  | serve h ok ih => rw [Nat.add_mul]; omega
+
+/-- Durations can differ between workers. The two observed charges
+    interpolate to one common duration. A dropped request can be present
+    in both intervals. Convex weights charge it at most once. -/
+structure WindowPair where
+  a : Nat
+  b : Nat
+  t : Nat
+  u : Nat
+  x : Nat
+  y : Nat
+
+def WindowPair.value (p : WindowPair) := p.a * p.x + p.b * p.y
+
+def WindowPair.valid (p : WindowPair) (den d : Nat) : Prop :=
+  p.a + p.b = den ∧ p.a * p.t + p.b * p.u ≤ den * d
+
+structure PrivateRights where
+  cap : Nat
+  rate : Nat
+  missed : Nat
+
+def Covers (s : PrivateRights) (time demand unit : Nat) : Prop :=
+  ∃ x paid, SilentRun s.cap s.rate time x paid ∧ demand ≤ paid + s.missed * unit
+
+theorem singleCover {s : PrivateRights} {t x v : Nat} (h : Covers s t x v) :
+    x ≤ s.cap + t * s.rate + s.missed * v := by
+  obtain ⟨_, _, run, _⟩ := h
+  have := silentRunBound run
+  omega
+
+theorem pairCover {p : WindowPair} {s : PrivateRights} {den d v : Nat}
+    (ok : p.valid den d) (l : Covers s p.t p.x v) (r : Covers s p.u p.y v) :
+    p.value ≤ den * (s.cap + d * s.rate + s.missed * v) := by
+  obtain ⟨weight, span⟩ := ok
+  calc
+    _ ≤ p.a * (s.cap + p.t * s.rate + s.missed * v) +
+        p.b * (s.cap + p.u * s.rate + s.missed * v) :=
+          Nat.add_le_add (Nat.mul_le_mul_left _ (singleCover l))
+            (Nat.mul_le_mul_left _ (singleCover r))
+    _ = (p.a + p.b) * s.cap + (p.a * p.t + p.b * p.u) * s.rate +
+        (p.a + p.b) * (s.missed * v) := by
+          simp only [Nat.mul_add, Nat.add_mul, Nat.mul_assoc]
+          omega
+    _ ≤ den * s.cap + den * d * s.rate + den * (s.missed * v) := by
+          rw [weight]
+          exact Nat.add_le_add (Nat.add_le_add (Nat.le_refl _) (Nat.mul_le_mul_right _ span)) (Nat.le_refl _)
+    _ = _ := by simp only [Nat.mul_add, Nat.mul_assoc]
+
+/-- One pair per worker. The loss is the number of distinct omitted
+    charges on that worker throughout the block, not per window. -/
+inductive Partition (den d v : Nat) :
+    List WindowPair → Nat → Nat → Nat → Prop where
+  | nil : Partition den d v [] 0 0 0
+  | cons {ps c r l} (p : WindowPair) (s : PrivateRights)
+      (ok : p.valid den d)
+      (ha : Covers s p.t p.x v) (hb : Covers s p.u p.y v)
+      (tail : Partition den d v ps c r l) :
+      Partition den d v (p :: ps) (s.cap+c) (s.rate+r) (s.missed+l)
+
+theorem partitionCover {ps : List WindowPair} {den d v c r l : Nat}
+    (h : Partition den d v ps c r l) :
+    total WindowPair.value ps ≤ den * (c + d * r + l * v) := by
+  induction h with
+  | nil => simp [total]
+  | cons p s ok ha hb _ ih =>
+    have sum := Nat.add_le_add (pairCover ok ha hb) ih
+    simp only [total, List.map_cons, List.sum_cons] at sum ⊢
+    rw [← Nat.mul_add] at sum
+    apply Nat.le_trans sum
+    apply Nat.mul_le_mul_left
+    rw [Nat.mul_add, Nat.add_mul]
+    omega
+
+/-- A successful test certifies either one coordination or at least
+    k omitted legitimate requests. Its budget can vary from block to block. -/
+structure Difficult (k : Nat) where
+  pairs : List WindowPair
+  den : Nat
+  width : Nat
+  unit : Nat
+  cap : Nat
+  rate : Nat
+  events : Nat
+  missed : Nat
+  deficit : den * (cap + width * rate + (k-1) * unit) < total WindowPair.value pairs
+  silent : events = 0 → ∃ c r l, c ≤ cap ∧ r ≤ rate ∧ l ≤ missed ∧
+    Partition den width unit pairs c r l
+
+theorem lossOrCoordination {k : Nat} (b : Difficult k) :
+    k ≤ b.events * k + b.missed := by
+  by_cases e : b.events = 0
+  · obtain ⟨c,r,l,hc,hr,hl,h⟩ := b.silent e
+    by_cases enough : k ≤ b.missed
+    · omega
+    have small : l ≤ k-1 := by omega
+    have cover := partitionCover h
+    have bound := Nat.mul_le_mul_left b.den (Nat.add_le_add
+      (Nat.add_le_add hc (Nat.mul_le_mul_left b.width hr)) (Nat.mul_le_mul_right b.unit small))
+    exact False.elim (Nat.not_lt_of_ge (Nat.le_trans cover bound) b.deficit)
+  · have pos : 1 ≤ b.events := by omega
+    have hh := Nat.mul_le_mul_right k pos
+    rw [Nat.one_mul] at hh
+    omega
+
+theorem packingCost {k : Nat} (blocks : List (Difficult k)) :
+    blocks.length * k ≤ total Difficult.events blocks * k + total Difficult.missed blocks := by
+  induction blocks with
+  | nil => simp [total]
+  | cons b bs ih =>
+    have h := lossOrCoordination b
+    simp only [total, List.map_cons, List.sum_cons, List.length_cons] at ih ⊢
+    rw [Nat.add_mul, Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- Prefixes outside the witness intervals may already have forced losses
+    because the aggregate starts empty. Use any independently proved floor. -/
+theorem emptyPrefix {offers served credit rate time unit : Nat} (hu : 0 < unit)
+    (limited : served * unit + credit ≤ time * rate) :
+    offers - time * rate / unit ≤ offers - served := by
+  have h := (Nat.le_div_iff_mul_le hu).mpr (show served * unit ≤ time * rate by omega)
+  omega
+
+theorem goodputFloor {k : Nat} (hk : 0 < k) (bs : List (Difficult k))
+    {events allowable forced : Nat}
+    (disjointEvents : total Difficult.events bs ≤ events)
+    (disjointLoss : total Difficult.missed bs + forced ≤ allowable) :
+    bs.length - (allowable - forced) / k ≤ events := by
+  have h := packingCost bs
+  have step := Nat.mul_le_mul_right k disjointEvents
+  have hf : (bs.length - events) * k ≤ allowable - forced := by
+    rw [Nat.sub_mul]
+    omega
+  have hq := (Nat.le_div_iff_mul_le hk).mpr hf
+  omega
+
+theorem fixedFloor (bs : List (Difficult 1)) {events : Nat}
+    (distinct : total Difficult.events bs ≤ events)
+    (kept : total Difficult.missed bs = 0) : bs.length ≤ events := by
+  have h := packingCost bs
+  simp only [Nat.mul_one, kept, Nat.add_zero] at h
+  exact Nat.le_trans h distinct
+
+/-- Aggregated accounting for the constructive schedule. A paid event
+    pools balances, charges all applicable budgets and may discard surplus.
+    Silent admissions and the pooled debit are counted in paid. -/
+inductive Carried (rate : Nat) : Nat → Nat → Nat → Prop where
+  | empty : Carried rate 0 0 0
+  | epoch {t x s dt init localPaid pooled finish}
+      (prev : Carried rate t x s) (transfer : pooled + init ≤ x)
+      (localBound : localPaid + finish ≤ init + dt * rate) :
+      Carried rate (t + dt) finish (s + pooled + localPaid)
+
+theorem carriedConservation {rate t x s : Nat} (h : Carried rate t x s) :
+    x + s ≤ t * rate := by
+  induction h with
+  | empty => simp
+  | epoch prev transfer localBound ih => rw [Nat.add_mul]; omega
+
+#print axioms silentRunBound
+#print axioms singleCover
+#print axioms pairCover
+#print axioms partitionCover
+#print axioms lossOrCoordination
+#print axioms packingCost
+#print axioms emptyPrefix
+#print axioms goodputFloor
+#print axioms fixedFloor
+#print axioms carriedConservation
+
+
+/-- A common horizon T prices one prefix chosen independently for
+    each worker. A weight alpha/den at most min(1,T/t) covers demand
+    at time t. The t=0 case uses weight one. -/
+theorem pricedPrefix {alpha den t T r demand loss unit : Nat}
+    (weight : alpha ≤ den) (span : alpha * t ≤ den * T)
+    (empty : demand ≤ t * r + loss * unit) :
+    alpha * demand ≤ den * (T * r + loss * unit) := by
+  apply Nat.le_trans (Nat.mul_le_mul_left alpha empty)
+  rw [Nat.mul_add, Nat.mul_add, ← Nat.mul_assoc alpha t, ← Nat.mul_assoc den T]
+  exact Nat.add_le_add (Nat.mul_le_mul_right _ span) (Nat.mul_le_mul_right _ weight)
+
+structure StartTerm where
+  price : Nat
+  servedRate : Nat
+  dropped : Nat
+
+theorem startSum {den T unit : Nat} {xs : List StartTerm}
+    (h : ∀ x ∈ xs, x.price ≤ den * (T * x.servedRate + x.dropped * unit)) :
+    total StartTerm.price xs ≤ den * (T * total StartTerm.servedRate xs +
+      total StartTerm.dropped xs * unit) := by
+  induction xs with
+  | nil => simp [total]
+  | cons x xs ih =>
+    have tail := ih (fun y hy => h y (List.mem_cons_of_mem x hy))
+    have hj := Nat.add_le_add (h x (by simp)) tail
+    simp only [total, List.map_cons, List.sum_cons] at hj ⊢
+    rw [← Nat.mul_add] at hj
+    apply Nat.le_trans hj
+    apply Nat.mul_le_mul_left
+    rw [Nat.mul_add, Nat.add_mul]
+    omega
+
+theorem forcedStartLoss {den T unit rate k : Nat} {xs : List StartTerm}
+    (h : ∀ x ∈ xs, x.price ≤ den * (T * x.servedRate + x.dropped * unit))
+    (rights : total StartTerm.servedRate xs ≤ rate)
+    (pressure : den * (T * rate + (k-1) * unit) < total StartTerm.price xs) :
+    k ≤ total StartTerm.dropped xs := by
+  by_cases high : k ≤ total StartTerm.dropped xs
+  · exact high
+  · have low : total StartTerm.dropped xs ≤ k-1 := by omega
+    have b := Nat.mul_le_mul_left den (Nat.add_le_add (Nat.mul_le_mul_left T rights)
+      (Nat.mul_le_mul_right unit low))
+    exact False.elim (Nat.not_lt_of_ge (Nat.le_trans (startSum h) b) pressure)
+
+/-- The prefix and suffix have disjoint request indices. If the prefix
+    coordinates it costs one event. Otherwise it pays the stronger loss H.
+    The silent branch is impossible when H exceeds the rejection allowance. -/
+theorem prefixPacking {k : Nat} (hk : 0 < k) (bs : List (Difficult k))
+    {events L F H prefixLoss prefixEvents : Nat}
+    (eventCover : prefixEvents + total Difficult.events bs ≤ events)
+    (lossCover : prefixLoss + total Difficult.missed bs ≤ L)
+    (always : F ≤ prefixLoss) (silent : prefixEvents = 0 → H ≤ prefixLoss) :
+    let withEvent := 1 + (bs.length - (L-F)/k)
+    min withEvent (if H ≤ L then bs.length - (L-H)/k else withEvent) ≤ events := by
+  dsimp
+  by_cases he : prefixEvents = 0
+  · have paid := silent he
+    rw [if_pos (show H ≤ L by omega)]
+    apply Nat.le_trans (Nat.min_le_right _ _)
+    exact goodputFloor hk bs (by omega) (by omega)
+  · apply Nat.le_trans (Nat.min_le_left _ _)
+    have hh := goodputFloor hk bs (events := events-1) (allowable := L) (forced := F)
+      (by omega) (by omega)
+    omega
+
+#print axioms pricedPrefix
+#print axioms startSum
+#print axioms forcedStartLoss
+#print axioms prefixPacking
+
+
+/-! The 10-request rotating benchmark. One tick is 5 ms, one permit
+    is 8 units. The lane has rate 12 per tick and cap 480. The root
+    can use the same partition, leaving its extra entitlement idle. -/
+
+/-- The first 30 requests force three rates whose sum exceeds the
+    lane. scale permits arbitrary rational precision. -/
+theorem rotatingLower (r0 r1 r2 scale : Nat) (positive : 0 < scale)
+    (quota : r0 + r1 + r2 ≤ 12 * scale)
+    (first : 80 * scale ≤ 10 * r0) (second : 80 * scale ≤ 20 * r1)
+    (third : 80 * scale ≤ 30 * r2) : False := by omega
+
+def tickCredit (r x : Nat) := min 120 (x+r)
+
+def clears (r x : Nat) : List Nat → Bool
+  | [] => true
+  | p :: ps => decide (p ≤ tickCredit r x) && clears r (tickCredit r x - p) ps
+
+def finishCredit (r x : Nat) : List Nat → Nat
+  | [] => x
+  | p :: ps => finishCredit r (tickCredit r x - p) ps
+
+theorem moreCredit {r x y : Nat} (amount : x ≤ y) (ds : List Nat)
+    (feasible : clears r x ds = true) :
+    clears r y ds = true ∧ finishCredit r x ds ≤ finishCredit r y ds := by
+  induction ds generalizing x y with
+  | nil => exact ⟨rfl, amount⟩
+  | cons p ps ih =>
+    simp only [clears, Bool.and_eq_true, decide_eq_true_eq] at feasible
+    have bigger : tickCredit r x ≤ tickCredit r y := by unfold tickCredit; omega
+    have h := ih (x := tickCredit r x - p) (y := tickCredit r y - p) (by omega) feasible.2
+    simp only [clears, Bool.and_eq_true, decide_eq_true_eq, finishCredit]
+    exact ⟨⟨Nat.le_trans feasible.1 bigger, h.1⟩, h.2⟩
+
+def repeats (ds : List Nat) : Nat → List Nat
+  | 0 => []
+  | n+1 => ds ++ repeats ds n
+
+theorem clearsAppend (r x : Nat) (a b : List Nat) :
+    clears r x (a ++ b) = (clears r x a && clears r (finishCredit r x a) b) := by
+  induction a generalizing x with
+  | nil => simp [clears, finishCredit]
+  | cons p ps ih => simp [clears, finishCredit, ih, Bool.and_assoc]
+
+theorem repeatFeasible (ds : List Nat) (x : Nat)
+    (ok : clears 3 x ds = true) (grows : x ≤ finishCredit 3 x ds) (n : Nat) :
+    clears 3 x (repeats ds n) = true := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [repeats, clearsAppend, ok, (moreCredit grows _ ih).1]
+    rfl
+
+def chargeSequence (start len w : Nat) :=
+  (List.range len).map fun i => if ((start + i) / 10) % 4 = w then 8 else 0
+
+def warm (w : Nat) := chargeSequence 0 20 w
+def cycle40 (w : Nat) := chargeSequence 21 40 w
+def seedCredit : Nat → Nat
+  | 2 => 48
+  | 3 => 24
+  | _ => 0
+
+/-- The pooled event is request 21 on worker 2. Settle at its
+    timestamp before debiting it. Allocate no more than what remains. -/
+theorem rotatingHandoff :
+    8 + 4 ≤ 12 ∧ 4 * 120 ≤ 480 ∧ 4 * 3 ≤ 12 ∧
+    clears 8 0 (warm 0) = true ∧ clears 4 0 (warm 1) = true ∧
+    clears 0 0 (warm 2) = true ∧ clears 0 0 (warm 3) = true ∧
+    chargeSequence 20 1 2 = [8] ∧
+    8 + seedCredit 0 + seedCredit 1 + seedCredit 2 + seedCredit 3 ≤
+      tickCredit 8 (finishCredit 8 0 (warm 0)) + tickCredit 4 (finishCredit 4 0 (warm 1)) := by
+  decide +kernel
+
+theorem rotatingTail (w n : Nat) (hw : w < 4) :
+    clears 3 (seedCredit w) (repeats (cycle40 w) n) = true := by
+  apply repeatFeasible
+  all_goals
+    have cases : w = 0 ∨ w = 1 ∨ w = 2 ∨ w = 3 := by omega
+    rcases cases with h|h|h|h <;> subst w <;> decide +kernel
+
+#print axioms rotatingLower
+#print axioms moreCredit
+#print axioms clearsAppend
+#print axioms repeatFeasible
+#print axioms rotatingHandoff
+#print axioms rotatingTail
+
+/-! Online comparison. A silent cell starts with at most its cap. Each
+    (elapsed, charge) step includes all debits of the chosen worker. Use
+    common-denominator units, including the fractional refill remainder. -/
+abbrev CellTrace := List (Nat × Nat)
+
+def servesCell (cap rate : Nat) : Nat → CellTrace → Prop
+  | _, [] => True
+  | x, (dt, c) :: ds =>
+    c ≤ min cap (x + dt * rate) ∧ servesCell cap rate (min cap (x + dt * rate) - c) ds
+
+theorem largerCell {c r x C R X : Nat} (hc : c ≤ C) (hr : r ≤ R)
+    (ds : CellTrace) (hx : x ≤ X) (ok : servesCell c r x ds) : servesCell C R X ds := by
+  induction ds generalizing x X with
+  | nil => trivial
+  | cons d ds ih =>
+    rcases d with ⟨t, a⟩
+    simp only [servesCell] at *
+    have hm := Nat.mul_le_mul_left t hr
+    have h : min c (x + t*r) ≤ min C (X + t*R) := by omega
+    exact ⟨Nat.le_trans ok.1 h, ih (Nat.sub_le_sub_right h a) ok.2⟩
+
+structure Menu where
+  cap : Option Nat → Nat → Nat
+  rate : Option Nat → Nat → Nat
+  coldCap : ∀ p w, p ≠ some w → cap p w ≤ cap none w
+  coldRate : ∀ p w, p ≠ some w → rate p w ≤ rate none w
+
+def canPay (m : Menu) (p : Option Nat) (w : Nat) (ds : CellTrace) :=
+  servesCell (m.cap p w) (m.rate p w) (m.cap p w) ds
+
+/-- First failure leaves only the matching hot split. The second rules
+    that out, even granting a full reset at the beginning of each window. -/
+theorem excludeMenu (m : Menu) (u v : Nat) (a b : CellTrace)
+    (first : ¬ canPay m none u a) (second : ¬ canPay m (some u) v b)
+    (p : Option Nat) : ¬ (canPay m p u a ∧ canPay m p v b) := by
+  intro h
+  by_cases eq : p = some u
+  · subst p
+    exact second h.2
+  · have cap := m.coldCap p u eq
+    exact first (largerCell cap (m.coldRate p u eq) a cap h.1)
+
+structure RoundCost (m : Menu) where
+  u : Nat
+  v : Nat
+  a : CellTrace
+  b : CellTrace
+  first : ¬ canPay m none u a
+  second : ¬ canPay m (some u) v b
+  events : Nat
+  missed : Nat
+  silent : events + missed = 0 → ∃ p, canPay m p u a ∧ canPay m p v b
+
+/-- Charge pairs on disjoint intervals for one budget. The comparator
+    may skip requests, at a price of one unit per omitted service. -/
+theorem menuPairs {m : Menu} (xs : List (RoundCost m)) :
+    xs.length ≤ total RoundCost.events xs + total RoundCost.missed xs := by
+  induction xs with
+  | nil => simp [total]
+  | cons x xs ih =>
+    have pos : 0 < x.events + x.missed := by
+      apply Nat.pos_of_ne_zero
+      intro h
+      obtain ⟨p, ok⟩ := x.silent (by omega)
+      exact excludeMenu m x.u x.v x.a x.b x.first x.second p ok
+    simp [total] at *
+    omega
+
+theorem menuSwitches {m : Menu} (xs : List (RoundCost m)) {z opt loss : Nat}
+    (alternates : z ≤ 2 * xs.length + 1)
+    (disjoint : total RoundCost.events xs ≤ opt)
+    (omissions : total RoundCost.missed xs ≤ loss) :
+    z ≤ 2 * (opt + loss) + 1 := by
+  have := menuPairs xs
+  omega
+
+theorem menuAttempts (changes : List Nat) {opt loss attempts residual : Nat}
+    (cover : attempts ≤ residual + changes.sum)
+    (perBudget : ∀ z ∈ changes, z ≤ 2 * (opt + loss) + 1) :
+    attempts ≤ residual + changes.length * (2 * (opt + loss) + 1) := by
+  suffices h : changes.sum ≤ changes.length * (2 * (opt + loss) + 1) by omega
+  clear cover
+  induction changes with
+  | nil => simp
+  | cons z zs ih =>
+    have h := perBudget z (by simp)
+    have t := ih (fun v hv => perBudget v (by simp [hv]))
+    rw [List.sum_cons, List.length_cons, Nat.succ_mul]
+    omega
+
+theorem menuConservation (pool peers cold : Nat) (h : peers * cold ≤ pool) :
+    pool - peers * cold + peers * cold = pool := Nat.sub_add_cancel h
+
+/-! Unrestricted rational partitions. At each phase, scale the previous
+    feasible interval into 32 subintervals. Base = 32 times its old left
+    numerator. The two workers receive a and b scaled refill units in n
+    slots, one permit costs q. A silent allocation can bank at most 8q.
+    A server of all requests must coordinate even with this head start. -/
+theorem adversaryChoice (base n a b q : Nat) (hq : 0 < q)
+    (room : base + 32 ≤ n) (rate : a + b ≤ n * q) :
+    ∃ k, base ≤ k ∧ k + 1 ≤ base + 32 ∧ k < n ∧
+      (8 * q + a < k * q ∨ 8 * q + b < (n - k) * q) := by
+  by_cases h : a ≤ base * q + 16 * q
+  · refine ⟨base + 31, by omega, by omega, by omega, Or.inl ?_⟩
+    rw [Nat.add_mul]
+    omega
+  · refine ⟨base, by omega, by omega, by omega, Or.inr ?_⟩
+    rw [Nat.sub_mul]
+    omega
+
+/-- Any window of t slots has A count in (tk/n - 1, tk/n + 1).
+    A fixed final split gives A between k and k+1 units per n slots.
+    Bounds allow one slot less refill between the first and last calls. -/
+theorem phaseWindow (n t k count paidA paidB : Nat)
+    (length : t ≤ n) (positive : 0 < t)
+    (low : t*k < count*n + n) (high : count*n < t*k + n)
+    (A : t*k ≤ paidA) (B : t*n ≤ paidB + t*k + t) :
+    count*n ≤ paidA + 2*n ∧ (t-count)*n ≤ paidB + 2*n := by
+  rw [Nat.sub_mul]
+  omega
+
+theorem floorSpread (i t k n : Nat) (hn : 0 < n) :
+    let a := (i+t)*k/n - i*k/n
+    t*k < a*n + n ∧ a*n < t*k + n := by
+  have x := Nat.div_add_mod (i*k) n
+  have y := Nat.div_add_mod ((i+t)*k) n
+  have u := Nat.mod_lt (i*k) hn
+  have v := Nat.mod_lt ((i+t)*k) hn
+  rw [Nat.add_mul] at y v
+  simp only [Nat.add_mul, Nat.sub_mul, Nat.mul_comm n] at *
+  omega
+
+/-- No horizon-independent additive constant can absorb a paid event
+    per phase when the single static offline split costs zero. -/
+theorem phaseGap (costs : List Nat) (positive : ∀ x ∈ costs, 0 < x)
+    (factor offset : Nat) (long : offset < costs.length) :
+    factor * 0 + offset < costs.sum := by
+  suffices h : costs.length ≤ costs.sum by omega
+  clear long
+  induction costs with
+  | nil => simp
+  | cons x xs ih =>
+    have h := positive x (by simp)
+    have t := ih (fun v hv => positive v (by simp [hv]))
+    simp only [List.sum_cons, List.length_cons]
+    omega
+
+#print axioms largerCell
+#print axioms excludeMenu
+#print axioms menuPairs
+#print axioms menuSwitches
+#print axioms menuAttempts
+#print axioms menuConservation
+#print axioms adversaryChoice
+#print axioms phaseWindow
+#print axioms floorSpread
+#print axioms phaseGap
+
+/-- A game of arbitrary finite depth. At every node the online allocation
+    can depend on all previous choices. Each child interval [k,k+1]/(32d)
+    is contained in the parent [l,l+1]/d and stays in [1/4,1/2]. -/
+def forcesPhases (l d : Nat) : Nat → Prop
+  | 0 => True
+  | m + 1 =>
+    ∀ a b q : Nat, 0 < q → a + b ≤ (32*d)*q →
+    ∃ k, 32*l ≤ k ∧ k+1 ≤ 32*l+32 ∧
+      (8*q + a < k*q ∨ 8*q + b < (32*d-k)*q) ∧
+      forcesPhases k (32*d) m
+
+theorem nestedChoices (l d m : Nat) (lo : d ≤ 4*l) (hi : 2*(l+1) ≤ d) :
+    forcesPhases l d m := by
+  induction m generalizing l d with
+  | zero => trivial
+  | succ m ih =>
+    intro a b q pos h
+    obtain ⟨k, lower, upper, _, fail⟩ :=
+      adversaryChoice (32*l) (32*d) a b q pos (by omega) h
+    exact ⟨k, lower, upper, fail, ih k (32*d) (by omega) (by omega)⟩
+
+/-- Offline constructive invariant. Use the final denominator N as one permit.
+    K is the phase's left numerator scaled into final units, s the scaled
+    width and j the elapsed slots times s. r,r' are the final private rates.
+    u,v are successive floor remainders in final units. A's charge x is the
+    floor increment times N. Track empty space after each capped refill and
+    debit. The bounds are inductive from full cells with j=u=0. -/
+theorem offlineStep (N K s j r r' u v x A B : Nat)
+    (width : j+s ≤ N) (ra : K ≤ r) (rb : N ≤ r'+K+s)
+    (next : v < N) (charge : x ≤ N) (floorEq : u+K = v+x)
+    (ha : A+u ≤ 2*N) (hb : B ≤ N+u+j) :
+    let nextA := A-r+x
+    let nextB := B-r'+(N-x)
+    nextA+v ≤ 2*N ∧ nextB ≤ N+v+(j+s) ∧ nextA ≤ 4*N ∧ nextB ≤ 4*N := by
+  dsimp
+  omega
+
+theorem betweenPhases (N r debt : Nat) (quarter : N ≤ 4*r) (cap : debt ≤ 4*N) :
+    debt - 16*r = 0 := by omega
+
+#print axioms nestedChoices
+#print axioms offlineStep
+#print axioms betweenPhases
+
 end Synchronization
 end RatebraidFormal

@@ -1,0 +1,190 @@
+diff --git a/benchmarks/src/jmh/java/io/ratebraid/benchmarks/EscrowAdmissionBenchmark.java b/benchmarks/src/jmh/java/io/ratebraid/benchmarks/EscrowAdmissionBenchmark.java
+index 7dc8cb0..c8b37f3 100644
+--- a/benchmarks/src/jmh/java/io/ratebraid/benchmarks/EscrowAdmissionBenchmark.java
++++ b/benchmarks/src/jmh/java/io/ratebraid/benchmarks/EscrowAdmissionBenchmark.java
+@@ -42,7 +42,7 @@ public class EscrowAdmissionBenchmark {
+
+     @Setup(Level.Trial)
+     public void setup(BenchmarkParams params) {
+-        int count = params.getThreads();
++        int count = Integer.getInteger("ratebraid.benchmark.workers", params.getThreads());
+         escrow = new LocalPermitEscrow(count, 64, budgets(RATE, BURST));
+         adaptive = new LocalPermitEscrow(count, 64, true, budgets(RATE, BURST));
+         adaptivePlan = adaptive.compose("a", "b");
+diff --git a/core/src/main/java/io/ratebraid/core/LocalPermitEscrow.java b/core/src/main/java/io/ratebraid/core/LocalPermitEscrow.java
+index ea827c8..6aac557 100644
+--- a/core/src/main/java/io/ratebraid/core/LocalPermitEscrow.java
++++ b/core/src/main/java/io/ratebraid/core/LocalPermitEscrow.java
+@@ -63,6 +63,11 @@ public final class LocalPermitEscrow {
+     private final long[] weights;
+     private final Map<String, Integer> indexes;
+     private final long reclaimLimit;
++    // Experiment-only replacement, selected once at JVM startup.
++    private static final boolean ONLINE = Boolean.getBoolean("ratebraid.recurrent");
++    private static final boolean TRACK = System.getProperty("ratebraid.boundTraces") != null;
++    static long switches;
++    private final boolean online;
+     private final boolean adaptive;
+     private final boolean conservation;
+     // Scratch protected by global exclusion, valid only between prepare and commit.
+@@ -144,6 +149,8 @@ public final class LocalPermitEscrow {
+         this.clock = Objects.requireNonNull(clock);
+         this.indexes = indexes;
+         this.adaptive = adaptive;
++        online = ONLINE && adaptive && !conservation && !coalesced && !selective && !gated
++                && reclaimTokens == 16 && workerCount > 1;
+         this.conservation = conservation;
+         if (selective && (gated || coalesced || conservation || !adaptive || reclaimTokens != 16)) {
+             throw new IllegalArgumentException("incremental mode requires adaptive-16");
+@@ -230,8 +237,8 @@ public final class LocalPermitEscrow {
+             setRate(shard, budget, equalShare(rate, w));
+             shard.last[budget] = now;
+             shard.remainder[budget] = 0;
+-            shard.sampleStart[budget] = now;
+-            shard.samples[budget] = 0;
++            shard.sampleStart[budget] = online ? 0 : now;
++            shard.samples[budget] = online ? shard.cap[budget] : 0;
+         }
+         if (fence) {
+             gate.resumePeers();
+@@ -406,6 +413,9 @@ public final class LocalPermitEscrow {
+
+     void commitLocal(int worker, int budget, long now) {
+         Shard local = shards[worker];
++        if (online) {
++            local.samples[budget] = Math.max(-1, local.samples[budget] - ONE);
++        }
+         local.credit[budget] -= ONE;
+         observe(local, budget, now);
+     }
+@@ -416,6 +426,10 @@ public final class LocalPermitEscrow {
+             incremental.commit(budget, now);
+             return;
+         }
++        if (online) {
++            commitOnline(worker, budget, now);
++            return;
++        }
+         if (conservation && local.credit[budget] < ONE) {
+             exchangeFullOwner(local, budget);
+         }
+@@ -467,12 +481,75 @@ public final class LocalPermitEscrow {
+         }
+     }
+
++    // Free local operations have no cross-worker messages. All of this code
++    // runs under the existing coordinator after every mandatory check passed.
++    private void commitOnline(int w, int b, long now) {
++        Shard borrower = shards[w];
++        if (borrower.credit[b] >= ONE) {
++            commitLocal(w, b, now);
++            return;
++        }
++        boolean failure = borrower.samples[b] < ONE;
++        if (!failure) {
++            borrower.samples[b] -= ONE;
++        }
++        long due = ONE - borrower.credit[b];
++        borrower.credit[b] = 0;
++        debitPeers(w, b, due);
++        long surplus = 0;
++        if (failure) {
++            // After a balanced failure only the matching hot split remains.
++            // A second failure rules it out too and starts a fresh round.
++            biased[b] = !biased[b];
++            if (TRACK) switches++;
++            int n = shards.length;
++            long baseCap = Math.min(caps[b] / n, Math.max(ONE, caps[b] / (8L * n)));
++            long baseRate = rates[b] / (8L * n);
++            for (int i = 0; i < n; i++) {
++                Shard s = shards[i];
++                long cap = !biased[b] ? equalShare(caps[b], i)
++                        : i == w ? caps[b] - (n - 1) * baseCap : baseCap;
++                long rate = !biased[b] ? equalShare(rates[b], i)
++                        : i == w ? rates[b] - (n - 1) * baseRate : baseRate;
++                setRate(s, b, rate);
++                s.cap[b] = cap;
++                s.remainder[b] = 0;
++                if (s.credit[b] > cap) {
++                    surplus += s.credit[b] - cap;
++                    s.credit[b] = cap;
++                }
++            }
++            borrower.rebalances = saturatingAdd(borrower.rebalances, 1);
++        }
++        for (int step = 0; step < shards.length && surplus > 0; step++) {
++            Shard s = shards[(w + step) % shards.length];
++            long grant = Math.min(surplus, s.cap[b] - s.credit[b]);
++            s.credit[b] += grant;
++            surplus -= grant;
++            borrower.transferred = saturatingAdd(borrower.transferred, grant);
++        }
++        long ask = Math.min(reclaimLimit, borrower.cap[b] - borrower.credit[b]);
++        long got = debitPeers(w, b, ask);
++        borrower.credit[b] += got;
++        borrower.transferred = saturatingAdd(borrower.transferred, got);
++        for (Shard s : shards) {
++            if (failure) {
++                s.samples[b] = s.cap[b];
++                s.sampleStart[b] = 0;
++            }
++            if (s.credit[b] == s.cap[b]) {
++                s.remainder[b] = 0;
++            }
++        }
++        observe(borrower, b, now);
++    }
++
+     private void observe(Shard local, int budget, long now) {
+         if (conservation) {
+             // Bound each worker's evidence by one burst. Count only committed
+             // work; no wall-clock sample window or rejected-demand signal.
+             local.samples[budget] = Math.min(caps[budget] / ONE, local.samples[budget] + 1);
+-        } else if (adaptive) {
++        } else if (adaptive && !online) {
+             if (now - local.sampleStart[budget] >= SAMPLE_NANOS) {
+                 local.sampleStart[budget] = now;
+                 local.samples[budget] = 0;
+@@ -688,6 +765,18 @@ public final class LocalPermitEscrow {
+             return;
+         }
+         shard.last[b] = now;
++        // Independent full-start bucket. No peer donations or imports.
++        // A negative sentinel latches impossibility until the split changes.
++        if (online && shard.samples[b] >= 0) {
++            long space = shard.cap[b] - shard.samples[b];
++            long inc = elapsed > shard.multiplyLimit[b] ? space : Math.min(space, elapsed * shard.rateWhole[b]);
++            long fraction = shard.rateFraction[b];
++            long residual = (elapsed % ONE) * fraction + shard.sampleStart[b];
++            long extra = (elapsed / ONE) * fraction + residual / ONE;
++            inc += Math.min(space - inc, extra);
++            shard.sampleStart[b] = inc == space ? 0 : residual % ONE;
++            shard.samples[b] += inc;
++        }
+         long room = shard.cap[b] - shard.credit[b];
+         if (room == 0) {
+             shard.remainder[b] = 0;
+@@ -705,6 +794,7 @@ public final class LocalPermitEscrow {
+             shard.remainder[b] = 0;
+         }
+         shard.credit[b] += add;
++
+     }
+
+     private boolean coordinatorOnly(int b) {
+diff --git a/core/src/test/java/io/ratebraid/core/DemandTrace.java b/core/src/test/java/io/ratebraid/core/DemandTrace.java
+index 59aaad5..b00b5f9 100644
+--- a/core/src/test/java/io/ratebraid/core/DemandTrace.java
++++ b/core/src/test/java/io/ratebraid/core/DemandTrace.java
+@@ -35,7 +35,10 @@ final class DemandTrace {
+             }
+             out.writeInt(Math.toIntExact(nanos / 1_000_000));
+             out.writeByte(worker);
+-            out.writeByte((eligible ? 1 : 0) | (legit ? 2 : 0) | (admitted ? 4 : 0) | (coordinated ? 8 : 0));
++            long changes = LocalPermitEscrow.switches;
++            LocalPermitEscrow.switches = 0;
++            if (changes > 2 || (changes != 0 && !coordinated)) throw new AssertionError();
++            out.writeByte((eligible ? 1 : 0) | (legit ? 2 : 0) | (admitted ? 4 : 0) | (coordinated ? 8 : 0) | ((int) changes << 4));
+         } catch (IOException e) {
+             throw new UncheckedIOException(e);
+         }

@@ -177,6 +177,20 @@ public final class LocalEscrowExperiment {
         long abuse = 0;
         long abuseAdmitted = 0;
         var work = driver.audit();
+        DemandTrace log = null;
+        if (DemandTrace.DIR != null && mode == 1016) {
+            String kind = audit ? (integrated ? "integrated" : "standalone") : "shapes";
+            String name = kind + "-" + workers + "-" + periodMs + "-" + seed + "-" + shape;
+            long[] rights = new long[6];
+            for (int i = 0; i < BUDGETS.size(); i++) {
+                var b = BUDGETS.get(i);
+                if (!integrated || b.burst() >= 8L * workers) {
+                    rights[2 * i] = b.burst() * LocalPermitEscrow.ONE;
+                    rights[2 * i + 1] = b.permitsPerSecond() * LocalPermitEscrow.ONE;
+                }
+            }
+            log = new DemandTrace(name, workers, periodMs, rights);
+        }
         for (Event event : trace) {
             clock.set(event.nanos());
             for (int b = 0; b < credit.length; b++) {
@@ -186,6 +200,10 @@ public final class LocalEscrowExperiment {
             }
             last = event.nanos();
             boolean allowed = driver.acquire(event);
+            if (log != null) {
+                log.record(event.nanos(), event.worker(), event.eligible(), event.legit(),
+                        allowed, clock.coordinated());
+            }
             if (work != null) {
                 work.observe(clock, event.worker(), event.eligible() ? 1 : 2, allowed);
             }
@@ -210,6 +228,9 @@ public final class LocalEscrowExperiment {
                 abuse++;
                 abuseAdmitted += allowed ? 1 : 0;
             }
+        }
+        if (log != null) {
+            log.close();
         }
         long fast = 0;
         long slow = 0;
@@ -261,7 +282,7 @@ public final class LocalEscrowExperiment {
                     var experiment = new LocalEscrowExperiment(n, period);
                     for (long seed : seeds) {
                         var trace = experiment.trace(Shape.MIGRATING, seed);
-                        for (int mode : modes) {
+                        for (int mode : DemandTrace.DIR == null ? modes : new int[]{1016}) {
                             out.printf("%d,%d,", n, period);
                             experiment.replay(out, Shape.MIGRATING, seed, trace, mode, true, integrated);
                         }
@@ -280,6 +301,11 @@ public final class LocalEscrowExperiment {
             for (Shape shape : Shape.values()) {
                 for (long seed : seeds) {
                     var trace = trace(shape, seed);
+                    if (DemandTrace.DIR != null) {
+                        replay(out, shape, seed, trace, 1016, false, false);
+                        offered += trace.size();
+                        continue;
+                    }
                     replay(out, shape, seed, trace, -1, false, false);
                     replay(out, shape, seed, trace, -2, false, false);
                     for (int chunk : RECLAIM) {
@@ -294,7 +320,7 @@ public final class LocalEscrowExperiment {
             }
             LocalPermitEscrowHarness.require(!out.checkError(), "escrow report write failed");
             System.out.printf("Local escrow replay: %,d events, %d trials, zero unsafe admissions%n", offered,
-                    Shape.values().length * seeds.length * (6 + RECLAIM.length));
+                    Shape.values().length * seeds.length * (DemandTrace.DIR == null ? 6 + RECLAIM.length : 1));
         }
     }
 }

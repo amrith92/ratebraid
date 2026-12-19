@@ -24,6 +24,11 @@ final class SynchronizationAudit {
             count = exclusiveCount;
         }
 
+        boolean coordinated() {
+            require(reads == 1 || reads == 2, "prepare count");
+            return reads == 2;
+        }
+
         void set(long nanos) {
             now = nanos;
             reads = 0;

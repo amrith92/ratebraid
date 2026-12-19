@@ -1,0 +1,11 @@
+assertj-core-3.25.3.jar
+commons-math3-3.6.1.jar
+jackson-annotations-2.16.1.jar
+jackson-core-2.16.1.jar
+jackson-databind-2.16.1.jar
+jmh-core-1.37.jar
+jmh-generator-annprocess-1.37.jar
+jopt-simple-5.0.4.jar
+junit-platform-console-standalone-1.10.2.jar
+slf4j-api-2.0.12.jar
+snakeyaml-2.2.jar
