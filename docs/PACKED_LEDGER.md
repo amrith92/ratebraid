@@ -165,3 +165,10 @@ bucket with five identities, a capacity-one inbox and explicit stale rows.
 It uses atomic owner transitions. Code-level coverage comes from the Java
 directory reconstruction, sorted deadline, clock translation, queue wrap,
 failure and replay tests. Neither model proves the JVM implementation.
+
+## Fixed placement
+
+The optional [FIXED owner layout](FIXED_PLACEMENT.md) trades the single
+primary for two homes and an exact bounded reserve. The caller controls
+whether to issue any speculative reads. The scalar path is recommended
+for the measured workloads.

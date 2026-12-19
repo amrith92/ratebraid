@@ -1,0 +1,2 @@
+method,shape,n,seed,period_s,depth,width,hot,offers,first_ok,primary_ok,primary_total,live,partial_retry,partial_ok,blocked_retry,unsafe,recovered,recovery_ok,heap_bytes,hwm_bytes,run_ns,samples,p50_ns,p99_ns,p999_ns
+exact,mixed,100000000,4,86400,0,120000000,0,100000000,100000000,112500000,112500000,100000000,966495,966495,64433,0,1030928,1030928,1920717208,2073169920,45915767264,97656,421,992,27430

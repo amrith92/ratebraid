@@ -33,6 +33,6 @@ small)
     done
     sha256sum -c jmh.sha256
     bash small-suite.sh ;;
-compare|cold|ready|rolling|ablate|repeat|ingress|scalar|resident|footprint) cd bench; bash "$1.sh" ;;
-*) echo "Run setup first. Then test, formal, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, cold, small. Results in $work" ;;
+compare|cold|ready|rolling|ablate|repeat|ingress|scalar|resident|footprint|paired) cd bench; bash "$1.sh" ;;
+*) echo "Run setup first. Then test, formal, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, paired, cold, small. Results in $work" ;;
 esac
