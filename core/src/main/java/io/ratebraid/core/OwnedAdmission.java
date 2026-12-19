@@ -77,6 +77,28 @@ public final class OwnedAdmission {
         return (int) PrimitiveHotCache.mix(keyHash) & (owners.length - 1);
     }
 
+    /**
+     * Issue read hints for two already available future requests on this owner. The farther
+     * request warms two headers and the nearer one warms plausible payload rows. Discarding,
+     * repeating or reordering hints never consumes quota. The caller still submits every key
+     * through checkNanos or dispatchNanos in arrival order.
+     */
+    public void prefetch(long farther, long nearer) {
+        if (windows == null) {
+            throw new IllegalStateException("requires FIXED");
+        }
+        long a = PrimitiveHotCache.mix(farther);
+        long b = PrimitiveHotCache.mix(nearer);
+        requireOwner((int) a & (owners.length - 1));
+        requireOwner((int) b & (owners.length - 1));
+        PackedLedger f = shards[(int) a & 63].packed;
+        PackedLedger n = shards[(int) b & 63].packed;
+        f.hintHeader(f.fixedAddress(a, 0));
+        f.hintHeader(f.fixedAddress(a, 1));
+        n.hintRow(n.fixedAddress(b, 0));
+        n.hintRow(n.fixedAddress(b, 1));
+    }
+
     /** Use one monotonic time domain. Negative elapsed intervals grant no refill. */
     public long checkNanos(long keyHash, long nowNanos) {
         long mixed = PrimitiveHotCache.mix(keyHash);
@@ -241,6 +263,10 @@ public final class OwnedAdmission {
             handler.execute(requestId, keyHash);
         }
         return delay;
+    }
+
+    boolean supportsPrefetch() {
+        return windows != null;
     }
 
     int partitions() {

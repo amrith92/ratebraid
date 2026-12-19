@@ -68,6 +68,20 @@ public final class OwnerDispatch {
      * the designated owner may drain.
      */
     public int drain(int owner, int limit, Handler handler) {
+        return drain(owner, limit, handler, 0);
+    }
+
+    /**
+     * A positive lookahead warms published requests on a FIXED ledger without waiting for
+     * arrivals. A zero lookahead disables hints. The head is still charged and dispatched first.
+     */
+    public int drain(int owner, int limit, Handler handler, int lookahead) {
+        if (lookahead < 0 || lookahead > OwnedAdmission.MAX_WINDOW || lookahead == 1) {
+            throw new IllegalArgumentException("lookahead must be zero or 2..32");
+        }
+        if (lookahead != 0 && !budget.supportsPrefetch()) {
+            throw new IllegalStateException("requires FIXED");
+        }
         Objects.requireNonNull(handler);
         if (limit < 0) {
             throw new IllegalArgumentException("negative limit");
@@ -82,8 +96,14 @@ public final class OwnerDispatch {
             int n = 0;
             while (n < limit) {
                 long head = q.head;
-                if (head == q.tail) {
+                long ready = q.tail - head;
+                if (ready == 0) {
                     break;
+                }
+                if (lookahead != 0 && ready > lookahead) {
+                    budget.prefetch(
+                            q.keys[(int) (head + lookahead) & q.mask],
+                            q.keys[(int) (head + lookahead / 2) & q.mask]);
                 }
                 int index = (int) head & q.mask;
                 long k = q.keys[index], time = q.times[index], id = q.ids[index];

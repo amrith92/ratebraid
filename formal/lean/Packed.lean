@@ -965,6 +965,131 @@ theorem sortedHole (left right : List Nat) (d : Nat)
 theorem ringIndex (head i n : Nat) (inside : head < 32) (rank : i < n)
     (length : n ≤ 32) (sparse : n < 32 → head = 0) :
     (head+i)%32 < n ∧ ((head+i)%32 + 32-head)%32 = i := by omega
+
+/-- Both ordinary and reserve rows are indexed in one disjoint
+    physical space. The semantic ledger is an independent deadline
+    per identity. Stale physical rows need not match stale deadlines. -/
+abbrev Slots := Nat → Resident
+def Repays (s : Slots) (d : Nat → Nat) (now : Nat) : Prop :=
+  ∀ k due, now < due → (d k = due ↔ ∃ i, s i = (k,due))
+
+def place (s : Slots) (i k t : Nat) : Slots := fun j => if j = i then (k,t) else s j
+def updateDue (d : Nat → Nat) (k t : Nat) := fun x => if x = k then t else d x
+
+theorem stationary (s : Slots) (i k t j : Nat) (other : j ≠ i) :
+    place s i k t j = s j := by simp [place, other]
+
+theorem exactPlacement {s : Slots} {d : Nat → Nat} {now : Nat}
+    (h : Repays s d now) (k i period : Nat)
+    (paid : d k ≤ now) (free : (s i).2 ≤ now) :
+    Repays (place s i k (now+period)) (updateDue d k (now+period)) now := by
+  intro x t active
+  constructor
+  · intro eq
+    by_cases same : x = k
+    · subst x
+      simp [updateDue] at eq
+      exact ⟨i, by simp [place,eq]⟩
+    · simp [updateDue,same] at eq
+      obtain ⟨j, hj⟩ := (h x t active).mp eq
+      have other : j ≠ i := by
+        intro he
+        subst j
+        rw [hj] at free
+        exact Nat.not_le_of_gt active free
+      exact ⟨j, (stationary _ _ _ _ _ other).trans hj⟩
+  · rintro ⟨j,hj⟩
+    by_cases atSlot : j = i
+    · subst j
+      simp [place] at hj
+      obtain ⟨rfl,rfl⟩ := hj
+      simp [updateDue]
+    · rw [stationary _ _ _ _ _ atSlot] at hj
+      have eq := (h x t active).mpr ⟨j,hj⟩
+      have diff : x ≠ k := by
+        intro e
+        subst x
+        omega
+      simp [updateDue,diff,eq]
+
+theorem exactAdvance {s : Slots} {d : Nat → Nat} {now later : Nat}
+    (h : Repays s d now) (elapsed : now ≤ later) : Repays s d later :=
+  fun k t active => h k t (by omega)
+
+theorem exactRebase {s : Slots} {d : Nat → Nat} {now delta : Nat}
+    (h : Repays s d now) (bound : delta ≤ now) :
+    Repays (fun i => ((s i).1,(s i).2-delta)) (fun k => d k-delta) (now-delta) := by
+  intro k t active
+  change d k - delta = t ↔ ∃ i, ((s i).1,(s i).2-delta) = (k,t)
+  have future : now < t+delta := by omega
+  constructor
+  · intro eq
+    obtain ⟨i,hi⟩ := (h k _ future).mp (by omega)
+    exact ⟨i,by simp [hi]⟩
+  · rintro ⟨i,hi⟩
+    simp only [Prod.mk.injEq] at hi
+    have e : s i = (k,t+delta) := by
+      apply Prod.ext
+      · exact hi.1
+      · change (s i).2 = t+delta
+        have := hi.2
+        omega
+    have := (h k _ future).mpr ⟨i,e⟩
+    omega
+
+/-- Admissibility follows from a complete miss over both tiers.
+    Rejection when the eligible set is empty is a stuttering step. -/
+theorem missIsPaid {s : Slots} {d : Nat → Nat} {now k : Nat}
+    (h : Repays s d now) (ordinary reserve : Nat → Prop)
+    (cover : ∀ i, ordinary i ∨ reserve i)
+    (absent : ∀ i, ordinary i → (s i).1 = k → (s i).2 ≤ now)
+    (absentReserve : ∀ i, reserve i → (s i).1 = k → (s i).2 ≤ now) : d k ≤ now := by
+  by_cases a : now < d k
+  · obtain ⟨i,hi⟩ := (h k _ a).mp rfl
+    have eq : (s i).1 = k := by simp [hi]
+    have ok : (s i).2 ≤ now := (cover i).elim
+      (fun o => absent i o eq) (fun r => absentReserve i r eq)
+    rw [hi] at ok
+    exact ok
+  · omega
+
+theorem reserveGeometry (home g slot : Nat) (valid : home < g) (small : slot < 16) :
+    home/4 < (g+3)/4 ∧ home/4/128 = home/512 ∧
+      (home/512)*32+2*slot+1 < ((g+511)/512)*32 := by omega
+
+theorem reserveByte (positions : List Nat) (distinct : positions.Nodup)
+    (bound : ∀ i ∈ positions, i < 16) : positions.length ≤ 16 ∧ positions.length < 128 := by
+  have lim := card (ys := List.range 16) distinct
+    (fun i h => List.mem_range.mpr (bound i h))
+  simp at lim
+  omega
+
+/-- An arbitrarily stale header or payload read cannot call execute.
+    Only an ordered scalar step can issue callback credit. -/
+inductive Prefetched (U : Nat) : State → State → Nat → Nat → Prop
+  | start (s) : Prefetched U s s 0 0
+  | read {s t p e} (stale : Nat) : Prefetched U s t p e → Prefetched U s t p e
+  | skip {s t v p e} : Prefetched U s t p e → Step 1 U 0 t v → Prefetched U s v p e
+  | grant {s t v p e} : Prefetched U s t p e → Step 1 U 0 t v → v.spent = t.spent+U →
+      Prefetched U s v (p+1) e
+  | callback {s t p e} : Prefetched U s t (p+1) e → Prefetched U s t p (e+1)
+  | abort {s t p e} : Prefetched U s t (p+1) e → Prefetched U s t p e
+
+theorem eraseReads {U p e : Nat} {s t : State} (tr : Prefetched U s t p e) :
+    Delivery U s t p e := by
+  induction tr with
+  | start => exact .start _
+  | read _ _ ih => exact ih
+  | skip _ step ih => exact .step ih step
+  | grant _ step paid ih => exact .debit ih step paid
+  | callback _ ih => exact .execute ih
+  | abort _ ih => exact .abandon ih
+
+theorem prefetchedConservation {U p e : Nat} {s t : State}
+    (tr : Prefetched U s t p e) (safe : Safe 1 U 0 s) :
+    Safe 1 U 0 t ∧ (p+e)*U + (1*U-t.debt) + s.earned ≤ (1*U-s.debt) + t.earned :=
+  dispatchConservation (eraseReads tr) safe
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1049,3 +1174,12 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.shiftPreserves
 #print axioms RatebraidFormal.Packed.sortedHole
 #print axioms RatebraidFormal.Packed.ringIndex
+#print axioms RatebraidFormal.Packed.stationary
+#print axioms RatebraidFormal.Packed.exactPlacement
+#print axioms RatebraidFormal.Packed.exactAdvance
+#print axioms RatebraidFormal.Packed.exactRebase
+#print axioms RatebraidFormal.Packed.missIsPaid
+#print axioms RatebraidFormal.Packed.reserveGeometry
+#print axioms RatebraidFormal.Packed.reserveByte
+#print axioms RatebraidFormal.Packed.eraseReads
+#print axioms RatebraidFormal.Packed.prefetchedConservation

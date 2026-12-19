@@ -62,3 +62,7 @@ run Primary Primarygood success
 for fault in under full skip move;do
     run Primary "Primary$fault" Conservation
 done
+run Fixed Fixedgood success
+for fault in lose reset stale overwrite;do
+    run Fixed "Fixed$fault" Conservation
+done

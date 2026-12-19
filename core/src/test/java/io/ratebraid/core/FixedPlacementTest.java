@@ -146,4 +146,54 @@ class FixedPlacementTest {
         a.checkWindowNanos(k, t, k, 3);
         assertArrayEquals(new long[] {DAY, 0, DAY}, k);
     }
+
+    @Test
+    void rollingReadAheadPreservesFifoAcrossIndexWrap() throws Exception {
+        var a = new OwnedAdmission(POLICY, N, FIXED, Thread.currentThread());
+        var b = new OwnedAdmission(POLICY, N, A, Thread.currentThread());
+        var ingress = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            Thread sender = ingress.submit(Thread::currentThread).get();
+            var queue = new OwnerDispatch(a, sender, 8);
+            var lane = ((Object[]) field(queue, "lanes"))[0];
+            for (String name : new String[] {"head", "tail"}) {
+                var index = lane.getClass().getDeclaredField(name);
+                index.setAccessible(true);
+                index.setLong(lane, Long.MAX_VALUE - 2);
+            }
+            ingress.submit(
+                            () -> {
+                                for (int i = 0; i < 8; i++) {
+                                    assertTrue(queue.offer(i, i / 2, 0));
+                                }
+                                assertFalse(queue.offer(8, 4, 0));
+                            })
+                    .get();
+            int[] order = {0};
+            var callback =
+                    new OwnerDispatch.Handler() {
+                        public void execute(long id, long key) {
+                            assertEquals(order[0]++, id);
+                            assertEquals(2 * key, id);
+                        }
+
+                        public void denied(long id, long key, long delay) {
+                            assertEquals(order[0]++, id);
+                            assertEquals(2 * key + 1, id);
+                            assertEquals(DAY, delay);
+                        }
+                    };
+            assertThrows(IllegalArgumentException.class, () -> queue.drain(0, 1, callback, 1));
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> new OwnerDispatch(b, sender, 8).drain(0, 1, callback, 4));
+            assertEquals(3, queue.drain(0, 3, callback, 4));
+            assertEquals(5, queue.drain(0, 8, callback, 4));
+            assertEquals(8, order[0]);
+            assertEquals(0, queue.drain(0, 1, callback, 4));
+            assertEquals(0, a.checkNanos(4, 0));
+        } finally {
+            ingress.shutdownNow();
+        }
+    }
 }
