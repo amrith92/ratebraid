@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 /**
- * Local rate limiter. Admission is atomic across all bindings of a request.
- * Policy-local locks protect the exact cache and conservative debt sketch.
+ * Local rate limiter. Admission is atomic across all bindings of a request. Policy-local locks
+ * protect the exact cache and conservative debt sketch.
  */
 public final class RatebraidLimiter {
     private final int maxPolicies;
@@ -68,10 +68,16 @@ public final class RatebraidLimiter {
         depth = builder.sketchDepth;
         width = builder.sketchWidth;
         pinnedWaitSpins = builder.pinnedWaitSpins;
-        observationWindow = builder.sliceWindow == null ? builder.rotationPeriod : builder.sliceWindow;
-        if (maxPolicies <= 0 || capacity <= 0 || depth <= 0 || width <= 0
-                || observationWindow.toNanos() <= 0 || builder.rotationPeriod.toNanos() <= 0) {
-            throw new IllegalArgumentException("capacity, sketch dimensions and windows must be positive");
+        observationWindow =
+                builder.sliceWindow == null ? builder.rotationPeriod : builder.sliceWindow;
+        if (maxPolicies <= 0
+                || capacity <= 0
+                || depth <= 0
+                || width <= 0
+                || observationWindow.toNanos() <= 0
+                || builder.rotationPeriod.toNanos() <= 0) {
+            throw new IllegalArgumentException(
+                    "capacity, sketch dimensions and windows must be positive");
         }
         metrics = Objects.requireNonNull(builder.metrics);
         stats = builder.stats == null ? new RatebraidStats() : builder.stats;
@@ -82,11 +88,20 @@ public final class RatebraidLimiter {
         conservationLedger = builder.conservationLedger;
         leasedQuota = builder.leasedQuota;
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
-        escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
-                builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
-                builder.coalescedEscrow, builder.gatedEscrow, builder.incrementalEscrow, maxPolicies,
-                builder.escrowClock,
-                observationWindow.toNanos());
+        escrow =
+                builder.escrowWorkers == 0
+                        ? null
+                        : new LocalPermitEscrow(
+                                builder.escrowWorkers,
+                                builder.escrowReclaim,
+                                builder.adaptiveEscrow,
+                                builder.conservationEscrow,
+                                builder.coalescedEscrow,
+                                builder.gatedEscrow,
+                                builder.incrementalEscrow,
+                                maxPolicies,
+                                builder.escrowClock,
+                                observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
     }
 
@@ -111,10 +126,15 @@ public final class RatebraidLimiter {
         try {
             effectiveNow = ledger.effectiveNow(escrow == null ? nowNanos : escrow.now());
             var grant = allocation.snapshot(effectiveNow);
-            double rate = grant.generation() == -1L ? policyLedger.staticRate
-                    : limitScaler.scale(policyLedger.policy.limitPerSecond(), grant.share());
-            double burst = grant.generation() == -1L ? policyLedger.staticBurst
-                    : allocatedBurst(policyLedger.policy, grant.share());
+            double rate =
+                    grant.generation() == -1L
+                            ? policyLedger.staticRate
+                            : limitScaler.scale(
+                                    policyLedger.policy.limitPerSecond(), grant.share());
+            double burst =
+                    grant.generation() == -1L
+                            ? policyLedger.staticBurst
+                            : allocatedBurst(policyLedger.policy, grant.share());
             advanceLedger(ledger, policyLedger, grant, effectiveNow, rate);
             ledger.singleProbe.resetCells();
             retry = ledger.prepare(keyHash, rate, burst, ledger.singleProbe);
@@ -135,8 +155,10 @@ public final class RatebraidLimiter {
         try {
             now = escrow.now();
             var grant = allocation.snapshot(now);
-            retry = escrow.current(policy.escrowIndex, grant.generation())
-                    ? escrow.prepareLocal(worker, policy.escrowIndex, now) : LocalPermitEscrow.NEED_GLOBAL;
+            retry =
+                    escrow.current(policy.escrowIndex, grant.generation())
+                            ? escrow.prepareLocal(worker, policy.escrowIndex, now)
+                            : LocalPermitEscrow.NEED_GLOBAL;
             if (retry == 0) {
                 escrow.commitLocal(worker, policy.escrowIndex, now);
             }
@@ -171,15 +193,21 @@ public final class RatebraidLimiter {
             return;
         }
         BigDecimal share = new BigDecimal(grant.share());
-        long rate = new BigDecimal(policy.policy.limitPerSecond()).multiply(share).movePointRight(9)
-                .setScale(0, RoundingMode.DOWN).longValueExact();
+        long rate =
+                new BigDecimal(policy.policy.limitPerSecond())
+                        .multiply(share)
+                        .movePointRight(9)
+                        .setScale(0, RoundingMode.DOWN)
+                        .longValueExact();
         long burst = escrowBurst(policy.policy, grant.share()) * LocalPermitEscrow.ONE;
         escrow.configure(policy.escrowIndex, rate, burst, grant.generation(), now);
     }
 
     private static long escrowBurst(LimitPolicy policy, double share) {
-        return BigDecimal.valueOf((long) Math.floor(policy.burstTokens())).multiply(new BigDecimal(share))
-                .setScale(0, RoundingMode.DOWN).longValueExact();
+        return BigDecimal.valueOf((long) Math.floor(policy.burstTokens()))
+                .multiply(new BigDecimal(share))
+                .setScale(0, RoundingMode.DOWN)
+                .longValueExact();
     }
 
     /** Opt-in diagnostics, not a request-path operation. */
@@ -211,17 +239,17 @@ public final class RatebraidLimiter {
     }
 
     /**
-     * Bind a configured policy once for trusted code that already resolved its budget
-     * and canonical key. The handle is tied to this limiter and its immutable policy.
+     * Bind a configured policy once for trusted code that already resolved its budget and canonical
+     * key. The handle is tied to this limiter and its immutable policy.
      */
     public Budget bind(LimitPolicy policy) {
         return new Budget(ledgerFor(policy));
     }
 
     /**
-     * Construction-time optimization for one known canonical aggregate key per policy.
-     * If the policy already has an active ledger (or another pinned key), reuse it unchanged.
-     * Both bound and generic paths always resolve to the same authoritative state.
+     * Construction-time optimization for one known canonical aggregate key per policy. If the
+     * policy already has an active ledger (or another pinned key), reuse it unchanged. Both bound
+     * and generic paths always resolve to the same authoritative state.
      */
     public Budget bindPinned(LimitPolicy policy, long canonicalKeyHash) {
         return new Budget(ledgerFor(policy, canonicalKeyHash));
@@ -239,36 +267,46 @@ public final class RatebraidLimiter {
         }
 
         /**
-         * Check count independent, already available requests in input order.
-         * Each output is the corresponding checkNanos delay. No request waits
-         * for another window to form. The window is not atomic. Concurrent
-         * callers may interleave between items. Keep all arrays caller-owned
-         * during execution. A failure after a check can leave a committed prefix.
+         * Check count independent, already available requests in input order. Each output is the
+         * corresponding checkNanos delay. No request waits for another window to form. The window
+         * is not atomic. Concurrent callers may interleave between items. Keep all arrays
+         * caller-owned during execution. A failure after a check can leave a committed prefix.
          */
         public void checkWindowNanos(long[] keys, long[] times, long[] delays, int count) {
             Objects.checkFromIndexSize(0, count, keys.length);
             Objects.checkFromIndexSize(0, count, times.length);
             Objects.checkFromIndexSize(0, count, delays.length);
-            if (delays == times || delays == keys) throw new IllegalArgumentException("output aliases input");
+            if (delays == times || delays == keys) {
+                throw new IllegalArgumentException("output aliases input");
+            }
             if (ledger.closedChild) {
-                for (int i=0; i<count; i++) ledger.validateKey(keys[i]);
+                for (int i = 0; i < count; i++) {
+                    ledger.validateKey(keys[i]);
+                }
             }
             // No decisions or quota writes in the lookahead stages.
-            if (count >= 8 && packedTicks >= 0 && !ledger.hasPinned && !leasedQuota
+            if (count >= 8
+                    && packedTicks >= 0
+                    && !ledger.hasPinned
+                    && !leasedQuota
                     && ledger.shards[0].packed.clustered()) {
-                for (int i=-16; i<count; i++) {
-                    if (i < count-16) {
-                        long k = keys[i+16];
-                        ledger.forKey(k).packed.warm(k,false);
+                for (int i = -16; i < count; i++) {
+                    if (i < count - 16) {
+                        long k = keys[i + 16];
+                        ledger.forKey(k).packed.warm(k, false);
                     }
-                    if (i >= -6 && i < count-6) {
-                        long k = keys[i+6];
-                        ledger.forKey(k).packed.warm(k,true);
+                    if (i >= -6 && i < count - 6) {
+                        long k = keys[i + 6];
+                        ledger.forKey(k).packed.warm(k, true);
                     }
-                    if (i >= 0) delays[i] = checkNanos(keys[i], times[i]);
+                    if (i >= 0) {
+                        delays[i] = checkNanos(keys[i], times[i]);
+                    }
                 }
             } else {
-                for (int i=0; i<count; i++) delays[i] = checkNanos(keys[i], times[i]);
+                for (int i = 0; i < count; i++) {
+                    delays[i] = checkNanos(keys[i], times[i]);
+                }
             }
         }
 
@@ -282,7 +320,11 @@ public final class RatebraidLimiter {
     }
 
     /** The committed alternative, if any, in a successful batch. */
-    public enum AdmissionChoice { NONE, PREFERRED, OVERFLOW }
+    public enum AdmissionChoice {
+        NONE,
+        PREFERRED,
+        OVERFLOW
+    }
 
     /** Caller-owned reusable transaction; not safe for concurrent use. */
     public AdmissionBatch newBatch() {
@@ -317,14 +359,16 @@ public final class RatebraidLimiter {
 
         /**
          * Add one preferred/overflow alternative to the mandatory targets in this transaction.
-         * Exactly one alternative is debited on success, preferring the primary. Neither is
-         * charged on a failed transaction. A target cannot be both mandatory and alternative.
+         * Exactly one alternative is debited on success, preferring the primary. Neither is charged
+         * on a failed transaction. A target cannot be both mandatory and alternative.
          */
-        public void addAlternative(Budget preferred, long preferredKey, Budget overflow, long overflowKey) {
+        public void addAlternative(
+                Budget preferred, long preferredKey, Budget overflow, long overflowKey) {
             if (workspace.inUse || workspace.alternative) {
                 throw new IllegalStateException("one alternative per inactive batch");
             }
-            if (preferred.ledger.owner != RatebraidLimiter.this || overflow.ledger.owner != RatebraidLimiter.this) {
+            if (preferred.ledger.owner != RatebraidLimiter.this
+                    || overflow.ledger.owner != RatebraidLimiter.this) {
                 throw new IllegalArgumentException("budget belongs to a different limiter");
             }
             if (preferred.ledger == overflow.ledger && preferredKey == overflowKey) {
@@ -371,9 +415,11 @@ public final class RatebraidLimiter {
 
     // Only transient targets are retained by this bounded scratch; no limiter/secret
     // references are kept after a request. Rare large batches use ephemeral storage.
-    private static final ThreadLocal<Workspace> WORKSPACES = ThreadLocal.withInitial(Workspace::new);
+    private static final ThreadLocal<Workspace> WORKSPACES =
+            ThreadLocal.withInitial(Workspace::new);
 
-    public RateLimitOutcome checkBindings(List<CompiledPolicySet.PolicyBinding> bindings, long nowNanos) {
+    public RateLimitOutcome checkBindings(
+            List<CompiledPolicySet.PolicyBinding> bindings, long nowNanos) {
         if (bindings.isEmpty()) {
             return RateLimitOutcome.allow();
         }
@@ -470,10 +516,14 @@ public final class RatebraidLimiter {
                 }
                 if (target.ledger != previous) {
                     LimitPolicy policy = target.policyLedger.policy;
-                    rate = grant.generation() == -1L ? target.policyLedger.staticRate
-                            : limitScaler.scale(policy.limitPerSecond(), grant.share());
-                    burst = grant.generation() == -1L ? target.policyLedger.staticBurst
-                            : allocatedBurst(policy, grant.share());
+                    rate =
+                            grant.generation() == -1L
+                                    ? target.policyLedger.staticRate
+                                    : limitScaler.scale(policy.limitPerSecond(), grant.share());
+                    burst =
+                            grant.generation() == -1L
+                                    ? target.policyLedger.staticBurst
+                                    : allocatedBurst(policy, grant.share());
                     advanceLedger(target.ledger, target.policyLedger, grant, effectiveNow, rate);
                     previous = target.ledger;
                 }
@@ -499,7 +549,8 @@ public final class RatebraidLimiter {
                     }
                 }
                 if (workspace.alternative) {
-                    workspace.choice = selected == 1 ? AdmissionChoice.PREFERRED : AdmissionChoice.OVERFLOW;
+                    workspace.choice =
+                            selected == 1 ? AdmissionChoice.PREFERRED : AdmissionChoice.OVERFLOW;
                 }
             }
         } finally {
@@ -649,10 +700,14 @@ public final class RatebraidLimiter {
             } else {
                 if (previous != target.ledger) {
                     LimitPolicy policy = target.policyLedger.policy;
-                    rate = grant.generation() == -1L ? target.policyLedger.staticRate
-                            : limitScaler.scale(policy.limitPerSecond(), grant.share());
-                    burst = grant.generation() == -1L ? target.policyLedger.staticBurst
-                            : allocatedBurst(policy, grant.share());
+                    rate =
+                            grant.generation() == -1L
+                                    ? target.policyLedger.staticRate
+                                    : limitScaler.scale(policy.limitPerSecond(), grant.share());
+                    burst =
+                            grant.generation() == -1L
+                                    ? target.policyLedger.staticBurst
+                                    : allocatedBurst(policy, grant.share());
                     advanceLedger(target.ledger, target.policyLedger, grant, now, rate);
                     previous = target.ledger;
                 }
@@ -681,8 +736,10 @@ public final class RatebraidLimiter {
             }
             return mandatory;
         }
-        if (unresolved || (workspace.alternative && (preferred == LocalPermitEscrow.NEED_GLOBAL
-                || (preferred > 0 && overflow == LocalPermitEscrow.NEED_GLOBAL)))) {
+        if (unresolved
+                || (workspace.alternative
+                        && (preferred == LocalPermitEscrow.NEED_GLOBAL
+                                || (preferred > 0 && overflow == LocalPermitEscrow.NEED_GLOBAL)))) {
             return LocalPermitEscrow.NEED_GLOBAL;
         }
         if (workspace.alternative && preferred > 0 && overflow > 0) {
@@ -865,7 +922,8 @@ public final class RatebraidLimiter {
         PolicyLedger existing = ledgers.get(policy.id());
         if (existing != null) {
             if (existing.policy != policy && !sameBudget(existing.policy, policy)) {
-                throw new IllegalArgumentException("cannot change active budget without a new limiter");
+                throw new IllegalArgumentException(
+                        "cannot change active budget without a new limiter");
             }
             if (pinnedKey != null) {
                 existing.validateKey(pinnedKey);
@@ -876,11 +934,18 @@ public final class RatebraidLimiter {
             registerPolicy(policy);
             Long exclusiveKey = closedChildren.get(policy.id());
             if (exclusiveKey != null && pinnedKey != null && !exclusiveKey.equals(pinnedKey)) {
-                throw new IllegalArgumentException("closed child key must be canonical: " + policy.id());
+                throw new IllegalArgumentException(
+                        "closed child key must be canonical: " + policy.id());
             }
-            return ledgers.computeIfAbsent(policy.id(),
-                    id -> new PolicyLedger(this, policy, ledgers.size(),
-                            exclusiveKey != null ? exclusiveKey : pinnedKey, exclusiveKey != null));
+            return ledgers.computeIfAbsent(
+                    policy.id(),
+                    id ->
+                            new PolicyLedger(
+                                    this,
+                                    policy,
+                                    ledgers.size(),
+                                    exclusiveKey != null ? exclusiveKey : pinnedKey,
+                                    exclusiveKey != null));
         }
     }
 
@@ -901,7 +966,12 @@ public final class RatebraidLimiter {
         private final FixedPointQuota.Grant fixedStatic;
         private volatile FixedPointQuota.Grant fixedRecent;
 
-        PolicyLedger(RatebraidLimiter owner, LimitPolicy policy, int order, Long pinnedKey, boolean closedChild) {
+        PolicyLedger(
+                RatebraidLimiter owner,
+                LimitPolicy policy,
+                int order,
+                Long pinnedKey,
+                boolean closedChild) {
             this.owner = owner;
             this.policy = policy;
             this.order = order;
@@ -911,18 +981,33 @@ public final class RatebraidLimiter {
             // Small burst pools lose meaningful goodput when their capacity is
             // split; keep the existing exact shared scalar for them. Selection is
             // immutable for the budget's lifetime (including lease changes).
-            escrowIndex = hasPinned && owner.escrow != null
-                    && escrowBurst(policy, owner.allocation.ceiling()) >= owner.minimumEscrowBurst ? order : -1;
-            pinned = hasPinned && escrowIndex < 0
-                    ? new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins,
-                            owner.conservationLedger, closedChild) : null;
-            staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
+            escrowIndex =
+                    hasPinned
+                                    && owner.escrow != null
+                                    && escrowBurst(policy, owner.allocation.ceiling())
+                                            >= owner.minimumEscrowBurst
+                            ? order
+                            : -1;
+            pinned =
+                    hasPinned && escrowIndex < 0
+                            ? new PermitLedger(
+                                    owner.observationWindow,
+                                    owner.pinnedWaitSpins,
+                                    owner.conservationLedger,
+                                    closedChild)
+                            : null;
+            staticRate =
+                    owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
-            fixedStatic = owner.conservationLedger
-                    ? FixedPointQuota.grant(policy, owner.allocation.ceiling(), -1L) : null;
+            fixedStatic =
+                    owner.conservationLedger
+                            ? FixedPointQuota.grant(policy, owner.allocation.ceiling(), -1L)
+                            : null;
             // Avoid fragmenting small packed ledgers into tiny, uneven stripes.
-            int stripeLimit = owner.packedTicks >= 0 ? owner.capacity / 1024
-                    : Math.min(owner.width, owner.capacity / 16);
+            int stripeLimit =
+                    owner.packedTicks >= 0
+                            ? owner.capacity / 1024
+                            : Math.min(owner.width, owner.capacity / 16);
             stripeCount = Integer.highestOneBit(Math.min(64, Math.max(1, stripeLimit)));
             // A pure aggregate never allocates sketch arrays. If a caller later
             // uses another key in this policy, create the ordinary stripes once.
@@ -953,7 +1038,8 @@ public final class RatebraidLimiter {
 
         void validateKey(long key) {
             if (closedChild && key != pinnedKey) {
-                throw new IllegalArgumentException("closed child key must be canonical: " + policy.id());
+                throw new IllegalArgumentException(
+                        "closed child key must be canonical: " + policy.id());
             }
         }
 
@@ -964,17 +1050,36 @@ public final class RatebraidLimiter {
         private PermitLedger[] createShards() {
             PermitLedger[] result = new PermitLedger[stripeCount];
             for (int i = 0; i < stripeCount; i++) {
-                int shardCapacity = owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
-                int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
-                boolean fractional = fixedStatic != null &&
-                        (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0);
-                PackedLedger packed = owner.packedTicks < 0 ? null :
-                        new PackedLedger(shardCapacity, Integer.numberOfTrailingZeros(stripeCount),
-                                fixedStatic.cap(), fractional, owner.packedTicks, owner.returnGrace,
-                                owner.leasedQuota ? 0 : fixedStatic.rate(), owner.historyBits);
-                result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
-                        owner.observationWindow, owner.conservationLedger, fractional,
-                        owner.exactFirst && packed == null, packed);
+                int shardCapacity =
+                        owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
+                int shardWidth =
+                        owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
+                boolean fractional =
+                        fixedStatic != null
+                                && (owner.leasedQuota
+                                        || fixedStatic.rate() % FixedPointQuota.ONE != 0);
+                PackedLedger packed =
+                        owner.packedTicks < 0
+                                ? null
+                                : new PackedLedger(
+                                        shardCapacity,
+                                        Integer.numberOfTrailingZeros(stripeCount),
+                                        fixedStatic.cap(),
+                                        fractional,
+                                        owner.packedTicks,
+                                        owner.returnGrace,
+                                        owner.leasedQuota ? 0 : fixedStatic.rate(),
+                                        owner.historyBits);
+                result[i] =
+                        new PermitLedger(
+                                shardCapacity,
+                                owner.depth,
+                                shardWidth,
+                                owner.observationWindow,
+                                owner.conservationLedger,
+                                fractional,
+                                owner.exactFirst && packed == null,
+                                packed);
             }
             return result;
         }
@@ -1020,9 +1125,11 @@ public final class RatebraidLimiter {
         Objects.requireNonNull(policy);
         synchronized (policies) {
             if (virtualParents.contains(policy.id())) {
-                throw new IllegalArgumentException("virtual aggregate cannot be independently spent: " + policy.id());
+                throw new IllegalArgumentException(
+                        "virtual aggregate cannot be independently spent: " + policy.id());
             }
-            if (!policies.containsKey(policy.id()) && policies.size() + virtualParents.size() >= maxPolicies) {
+            if (!policies.containsKey(policy.id())
+                    && policies.size() + virtualParents.size() >= maxPolicies) {
                 throw new IllegalArgumentException("maximum number of policies exceeded");
             }
             LimitPolicy existing = policies.putIfAbsent(policy.id(), policy);
@@ -1047,13 +1154,15 @@ public final class RatebraidLimiter {
     }
 
     /**
-     * Reserve fresh aggregate IDs and fence their mandatory children to one key each.
-     * The compiler or partition factory must establish traffic coverage. This method
-     * independently checks capacity and identity before changing the registry.
+     * Reserve fresh aggregate IDs and fence their mandatory children to one key each. The compiler
+     * or partition factory must establish traffic coverage. This method independently checks
+     * capacity and identity before changing the registry.
      */
-    private void installPolicies(Map<LimitPolicy, List<AdmissionLanes.Lane>> groups, List<LimitPolicy> physical) {
+    private void installPolicies(
+            Map<LimitPolicy, List<AdmissionLanes.Lane>> groups, List<LimitPolicy> physical) {
         if (!groups.isEmpty() && !supportsBudgetElimination()) {
-            throw new IllegalStateException("parent elimination requires static fixed-point allocation without escrow");
+            throw new IllegalStateException(
+                    "parent elimination requires static fixed-point allocation without escrow");
         }
         var parents = new HashSet<String>();
         var children = new HashMap<String, AdmissionLanes.Lane>();
@@ -1061,13 +1170,15 @@ public final class RatebraidLimiter {
             var parent = group.getKey();
             var witnesses = List.copyOf(group.getValue());
             if (!parents.add(parent.id()) || witnesses.isEmpty()) {
-                throw new IllegalArgumentException("expected unique parents with mandatory children");
+                throw new IllegalArgumentException(
+                        "expected unique parents with mandatory children");
             }
             AdmissionLanes.validateEnvelope(parent, witnesses);
             for (var child : witnesses) {
                 var prior = children.putIfAbsent(child.policy().id(), child);
                 if (prior != null && !prior.equals(child)) {
-                    throw new IllegalArgumentException("conflicting child definition: " + child.policy().id());
+                    throw new IllegalArgumentException(
+                            "conflicting child definition: " + child.policy().id());
                 }
             }
         }
@@ -1077,24 +1188,31 @@ public final class RatebraidLimiter {
             int count = ids.size() + parents.size();
             ids.addAll(parents);
             if (ids.size() != count
-                    || ids.stream().anyMatch(id -> policies.containsKey(id) || virtualParents.contains(id))) {
-                throw new IllegalArgumentException("aggregate and child IDs must be new and disjoint");
+                    || ids.stream()
+                            .anyMatch(
+                                    id ->
+                                            policies.containsKey(id)
+                                                    || virtualParents.contains(id))) {
+                throw new IllegalArgumentException(
+                        "aggregate and child IDs must be new and disjoint");
             }
             if (ids.size() > maxPolicies - policies.size() - virtualParents.size()) {
                 throw new IllegalArgumentException("maximum number of policies exceeded");
             }
             virtualParents.addAll(parents);
             physical.forEach(policy -> policies.put(policy.id(), policy));
-            children.forEach((id, child) -> {
-                policies.put(id, child.policy());
-                closedChildren.put(id, child.canonicalKeyHash());
-            });
+            children.forEach(
+                    (id, child) -> {
+                        policies.put(id, child.policy());
+                        closedChildren.put(id, child.canonicalKeyHash());
+                    });
         }
     }
 
     private static boolean sameBudget(LimitPolicy left, LimitPolicy right) {
         return left.limitPerSecond() == right.limitPerSecond()
-                && left.burstTokens() == right.burstTokens() && left.windowSeconds() == right.windowSeconds();
+                && left.burstTokens() == right.burstTokens()
+                && left.windowSeconds() == right.windowSeconds();
     }
 
     public Collection<LimitPolicy> policies() {
@@ -1109,10 +1227,17 @@ public final class RatebraidLimiter {
         return stats;
     }
 
-    private void advanceLedger(PermitLedger ledger, PolicyLedger policy, QuotaAllocation.Snapshot grant,
-                               long now, double legacyRate) {
+    private void advanceLedger(
+            PermitLedger ledger,
+            PolicyLedger policy,
+            QuotaAllocation.Snapshot grant,
+            long now,
+            double legacyRate) {
         if (!conservationLedger) {
-            ledger.advance(now, legacyRate, grant.generation(),
+            ledger.advance(
+                    now,
+                    legacyRate,
+                    grant.generation(),
                     initialDebt(ledger, policy.policy, grant, now, legacyRate));
             return;
         }
@@ -1139,8 +1264,12 @@ public final class RatebraidLimiter {
         ledger.advanceFixed(now, fixed, debt);
     }
 
-    private double initialDebt(PermitLedger ledger, LimitPolicy policy, QuotaAllocation.Snapshot grant,
-                               long now, double rate) {
+    private double initialDebt(
+            PermitLedger ledger,
+            LimitPolicy policy,
+            QuotaAllocation.Snapshot grant,
+            long now,
+            double rate) {
         if (!emptyOnStart || ledger.initialized()) {
             return 0d;
         }
@@ -1234,7 +1363,8 @@ public final class RatebraidLimiter {
     }
 
     /** Cumulative keyed counters, sampled one stripe at a time. */
-    public record StorageStats(long exactWrites, long expiredReuses, long overflowWrites, long deniedMisses) {}
+    public record StorageStats(
+            long exactWrites, long expiredReuses, long overflowWrites, long deniedMisses) { }
 
     public StorageStats storageStats(String policyId) {
         PolicyLedger policy = ledgers.get(policyId);
@@ -1333,11 +1463,10 @@ public final class RatebraidLimiter {
         private Collection<LimitPolicy> policies = PolicyCompiler.defaults().policies();
 
         /**
-         * Optional bounded spin before blocking on a pinned single-budget check.
-         * Ordinary single checks default to blocking. A fenced child left by
-         * parent elimination retains the composite wait policy. An explicit
-         * value (including zero) overrides either default on single checks.
-         * No spin can cause denial, and single-core JVMs skip it.
+         * Optional bounded spin before blocking on a pinned single-budget check. Ordinary single
+         * checks default to blocking. A fenced child left by parent elimination retains the
+         * composite wait policy. An explicit value (including zero) overrides either default on
+         * single checks. No spin can cause denial, and single-core JVMs skip it.
          */
         public Builder withPinnedWaitSpins(int spins) {
             if (spins < 0 || spins > 1024) {
@@ -1367,15 +1496,19 @@ public final class RatebraidLimiter {
             return this;
         }
 
-        /** Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger. */
+        /**
+         * Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger.
+         */
         public Builder withCoalescedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
             coalescedEscrow = true;
             return this;
         }
 
-        /** Experimental count-triggered, one-permit-reserve local escrow.
-         * Retains the existing scalar fallback guard and implies the exact ledger. */
+        /**
+         * Experimental count-triggered, one-permit-reserve local escrow. Retains the existing
+         * scalar fallback guard and implies the exact ledger.
+         */
         public Builder withConservationEscrow(int workers) {
             withLocalEscrow(workers, 0, true, 8);
             conservationEscrow = true;
@@ -1383,20 +1516,23 @@ public final class RatebraidLimiter {
         }
 
         /**
-         * Opt in to escrow for pinned aggregate keys, with atomic mixed keyed
-         * compositions. Uses the limiter's monotonic clock at admission (not
-         * caller-supplied timestamps); grants and aggregates start empty.
+         * Opt in to escrow for pinned aggregate keys, with atomic mixed keyed compositions. Uses
+         * the limiter's monotonic clock at admission (not caller-supplied timestamps); grants and
+         * aggregates start empty.
          */
         public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive) {
             return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
         }
 
         /** A zero minimum explicitly opts tiny bursts into conservative split escrow. */
-        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive,
-                                       long minimumBurstPerWorker) {
-            if (workers < 1 || workers > LocalPermitEscrow.MAX_SHARDS
-                    || reclaimTokens < 0 || reclaimTokens > LocalPermitEscrow.ONE
-                    || minimumBurstPerWorker < 0 || minimumBurstPerWorker > LocalPermitEscrow.ONE) {
+        public Builder withLocalEscrow(
+                int workers, long reclaimTokens, boolean adaptive, long minimumBurstPerWorker) {
+            if (workers < 1
+                    || workers > LocalPermitEscrow.MAX_SHARDS
+                    || reclaimTokens < 0
+                    || reclaimTokens > LocalPermitEscrow.ONE
+                    || minimumBurstPerWorker < 0
+                    || minimumBurstPerWorker > LocalPermitEscrow.ONE) {
                 throw new IllegalArgumentException("invalid local escrow configuration");
             }
             escrowWorkers = workers;
@@ -1416,21 +1552,22 @@ public final class RatebraidLimiter {
         }
 
         /**
-         * Opt into fixed-point keyed storage. Slots are per policy across stripes,
-         * overriding withShardCapacity. withSketch sizes the overflow ledger.
+         * Opt into fixed-point keyed storage. Slots are per policy across stripes, overriding
+         * withShardCapacity. withSketch sizes the overflow ledger.
          */
         public Builder withExactLedger(int slots) {
-            if (slots <= 0) throw new IllegalArgumentException("exact slots must be positive");
+            if (slots <= 0) {
+                throw new IllegalArgumentException("exact slots must be positive");
+            }
             packedTicks = -1;
             exactSlots = slots;
             return withConservationLedger();
         }
 
         /**
-         * Exact identities and bounded secondary placement. Zero ticks preserves
-         * full clock precision. A positive divisor of one billion rounds the
-         * debt anchor up to that many ticks per permit. Optional grace reserves
-         * a recurring key for a quarter permit beyond expiry.
+         * Exact identities and bounded secondary placement. Zero ticks preserves full clock
+         * precision. A positive divisor of one billion rounds the debt anchor up to that many ticks
+         * per permit. Optional grace reserves a recurring key for a quarter permit beyond expiry.
          */
         public Builder withPackedLedger(int slots, int ticksPerPermit, boolean protectReturns) {
             return withPackedLedger(slots, ticksPerPermit, protectReturns ? 25 : 0);
@@ -1441,18 +1578,24 @@ public final class RatebraidLimiter {
             return withPackedLedger(slots, ticksPerPermit, gracePercent, 0);
         }
 
-        /** Optional two-epoch admission history. Bits are per slot per epoch.
-         * A hit can retain a repaid slot. It never changes the quota test. */
-        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
+        /**
+         * Optional two-epoch admission history. Bits are per slot per epoch. A hit can retain a
+         * repaid slot. It never changes the quota test.
+         */
+        public Builder withPackedLedger(
+                int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
             if (bitsPerEpoch < 0 || bitsPerEpoch > 32 || (gracePercent == 0 && bitsPerEpoch != 0)) {
-                throw new IllegalArgumentException("history needs grace and 0..32 bits per slot per epoch");
+                throw new IllegalArgumentException(
+                        "history needs grace and 0..32 bits per slot per epoch");
             }
             if (gracePercent < 0 || gracePercent > 100) {
                 throw new IllegalArgumentException("grace percent outside [0,100]");
             }
-            if (slots <= 0 || ticksPerPermit < 0 ||
-                    (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
-                throw new IllegalArgumentException("positive slots and zero or a divisor of 1e9 ticks required");
+            if (slots <= 0
+                    || ticksPerPermit < 0
+                    || (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
+                throw new IllegalArgumentException(
+                        "positive slots and zero or a divisor of 1e9 ticks required");
             }
             exactSlots = slots;
             packedTicks = ticksPerPermit;

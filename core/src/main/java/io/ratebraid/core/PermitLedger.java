@@ -5,12 +5,11 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * A policy-local, bounded virtual-time debt ledger. Pinned keys have scalar state.
- * In the default mode every accepted keyed permit is mirrored to all sketch rows,
- * including permits granted by an exact hot entry.
- * A cold key uses the minimum of its cells; collisions can only increase debt.
- * In exact-first mode live residents cannot be replaced. Only overflow
- * commits write the sketch. All accesses (including diagnostics) must hold lock.
+ * A policy-local, bounded virtual-time debt ledger. Pinned keys have scalar state. In the default
+ * mode every accepted keyed permit is mirrored to all sketch rows, including permits granted by an
+ * exact hot entry. A cold key uses the minimum of its cells; collisions can only increase debt. In
+ * exact-first mode live residents cannot be replaced. Only overflow commits write the sketch. All
+ * accesses (including diagnostics) must hold lock.
  */
 final class PermitLedger {
 
@@ -56,22 +55,42 @@ final class PermitLedger {
     private long fixedCap;
     private long fixedRemainder;
 
-    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed, boolean fractional) {
+    PermitLedger(
+            int capacity,
+            int depth,
+            int width,
+            Duration observationWindow,
+            boolean fixed,
+            boolean fractional) {
         this(capacity, depth, width, observationWindow, fixed, fractional, false);
     }
 
-    PermitLedger(int capacity, int depth, int width, Duration observationWindow,
-                 boolean fixed, boolean fractional, boolean exactFirst) {
+    PermitLedger(
+            int capacity,
+            int depth,
+            int width,
+            Duration observationWindow,
+            boolean fixed,
+            boolean fractional,
+            boolean exactFirst) {
         this(capacity, depth, width, observationWindow, fixed, fractional, exactFirst, null);
     }
 
-    PermitLedger(int capacity, int depth, int width, Duration observationWindow,
-                 boolean fixed, boolean fractional, boolean exactFirst, PackedLedger packed) {
+    PermitLedger(
+            int capacity,
+            int depth,
+            int width,
+            Duration observationWindow,
+            boolean fixed,
+            boolean fractional,
+            boolean exactFirst,
+            PackedLedger packed) {
         this.packed = packed;
         this.fixed = fixed;
         this.pinned = false;
         this.pinnedSpins = 0;
-        this.hot = exactFirst || packed != null ? null : new PrimitiveHotCache(capacity, fractional);
+        this.hot =
+                exactFirst || packed != null ? null : new PrimitiveHotCache(capacity, fractional);
         this.exact = exactFirst ? new PrimitiveDebtTable(capacity, fractional) : null;
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
@@ -184,7 +203,9 @@ final class PermitLedger {
     }
 
     void precompute(long key, Probe probe) {
-        if (!pinned && exact == null && packed == null) computeCells(key, probe);
+        if (!pinned && exact == null && packed == null) {
+            computeCells(key, probe);
+        }
     }
 
     private void computeCells(long key, Probe probe) {
@@ -202,21 +223,28 @@ final class PermitLedger {
     }
 
     /**
-     * Integer refinement of the virtual-time debt model. Fixed rates are rounded
-     * DOWN once per grant. Carry fractional refill only across a continuous
-     * generation, cap a huge elapsed interval at MAX + 1 (enough to drain every
-     * possible outstanding debt), and rebase before any addition can overflow.
+     * Integer refinement of the virtual-time debt model. Fixed rates are rounded DOWN once per
+     * grant. Carry fractional refill only across a continuous generation, cap a huge elapsed
+     * interval at MAX + 1 (enough to drain every possible outstanding debt), and rebase before any
+     * addition can overflow.
      */
     void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt) {
-        if (packed != null) packed.begin(initialized && previousGeneration != grant.generation());
-        if (packed == null && (!initialized || previousGeneration != grant.generation()) && !pinned
-                && fixedResidues == null && grant.rate() % FixedPointQuota.ONE != 0) {
+        if (packed != null) {
+            packed.begin(initialized && previousGeneration != grant.generation());
+        }
+        if (packed == null
+                && (!initialized || previousGeneration != grant.generation())
+                && !pinned
+                && fixedResidues == null
+                && grant.rate() % FixedPointQuota.ONE != 0) {
             throw new IllegalStateException("fractional grant requires residue storage");
         }
         if (!initialized) {
             initialized = true;
             lastNanos = now;
-            if (packed == null) observationEpoch = Math.floorDiv(now, observationNanos);
+            if (packed == null) {
+                observationEpoch = Math.floorDiv(now, observationNanos);
+            }
             fixedRate = grant.rate();
             fixedCap = grant.cap();
             previousGeneration = grant.generation();
@@ -239,23 +267,30 @@ final class PermitLedger {
                 hot.clear();
             }
         } else if (elapsed > 0) {
-            if (packed != null) packed.advanceWall(elapsed);
+            if (packed != null) {
+                packed.advanceWall(elapsed);
+            }
             long rate = Math.min(fixedRate, grant.rate());
             // The compressed mode may also owe a rounding tick and a bounded
             // post-expiry reservation. A very large jump must drain both.
             long clamp = FixedPointQuota.MAX + (packed == null ? 1L : 2 * FixedPointQuota.ONE);
             // One nano-permit per nanosecond needs no quotient or carry.
-            long advance = rate == FixedPointQuota.ONE ? Math.min(elapsed, clamp)
-                    : FixedPointQuota.earned(elapsed, rate, fixedRemainder, clamp);
-            if (advance >= clamp) fixedRemainder = 0;
-            else if (rate != FixedPointQuota.ONE) {
+            long advance =
+                    rate == FixedPointQuota.ONE
+                            ? Math.min(elapsed, clamp)
+                            : FixedPointQuota.earned(elapsed, rate, fixedRemainder, clamp);
+            if (advance >= clamp) {
+                fixedRemainder = 0;
+            } else if (rate != FixedPointQuota.ONE) {
                 fixedRemainder = FixedPointQuota.remainder(elapsed, rate, fixedRemainder);
             }
             fixedNow += advance;
         }
         if (elapsed > 0) {
             lastNanos = now;
-            if (packed == null) observationEpoch = Math.floorDiv(now, observationNanos);
+            if (packed == null) {
+                observationEpoch = Math.floorDiv(now, observationNanos);
+            }
         }
         // This clock belongs to exactly one pinned key. Discard residue
         // at saturation so an entire integer burst is immediately usable.
@@ -278,8 +313,11 @@ final class PermitLedger {
                         row[i] = Math.max(0L, row[i] - fixedNow);
                     }
                 }
-                if (exact == null) hot.clear();
-                else exact.rebase(fixedNow);
+                if (exact == null) {
+                    hot.clear();
+                } else {
+                    exact.rebase(fixedNow);
+                }
             }
             fixedInitialDebt = Math.max(0L, fixedInitialDebt - fixedNow);
             fixedNow = 0;
@@ -298,9 +336,17 @@ final class PermitLedger {
             return Long.MAX_VALUE;
         }
         if (packed != null) {
-            if (probe.packed == null) probe.packed = new PackedLedger.Plan();
-            return packed.prepare(key, fixedNow, fixedRemainder, fixedInitialDebt,
-                    fixedCap, fixedRate, probe.packed);
+            if (probe.packed == null) {
+                probe.packed = new PackedLedger.Plan();
+            }
+            return packed.prepare(
+                    key,
+                    fixedNow,
+                    fixedRemainder,
+                    fixedInitialDebt,
+                    fixedCap,
+                    fixedRate,
+                    probe.packed);
         }
         long tat;
         int residue = 0;
@@ -371,9 +417,14 @@ final class PermitLedger {
         }
         probe.fixedNextTat = tat + FixedPointQuota.ONE;
         probe.fixedNextResidue = residue;
-        long wait = FixedPointQuota.retryPermit(probe.fixedNextTat - fixedNow - fixedCap,
-                residue - fixedRemainder, fixedRate);
-        if (wait > 0 && exact != null && probe.slot < 0) spillDenials++;
+        long wait =
+                FixedPointQuota.retryPermit(
+                        probe.fixedNextTat - fixedNow - fixedCap,
+                        residue - fixedRemainder,
+                        fixedRate);
+        if (wait > 0 && exact != null && probe.slot < 0) {
+            spillDenials++;
+        }
         return wait;
     }
 
@@ -434,9 +485,18 @@ final class PermitLedger {
             return;
         }
         if (exact != null) {
-            if (exact.commit(probe.slot, key, probe.fixedNextTat, probe.fixedNextResidue,
-                    fixedNow, fixedRemainder)) return;
-            if (spills != Long.MAX_VALUE) spills++;
+            if (exact.commit(
+                    probe.slot,
+                    key,
+                    probe.fixedNextTat,
+                    probe.fixedNextResidue,
+                    fixedNow,
+                    fixedRemainder)) {
+                return;
+            }
+            if (spills != Long.MAX_VALUE) {
+                spills++;
+            }
         } else if (fixed) {
             hot.commitFixed(probe.slot, key, probe.fixedNextTat, probe.fixedNextResidue);
         } else {
@@ -450,15 +510,20 @@ final class PermitLedger {
             if (fixed) {
                 if (fixedResidues == null) {
                     fixedDebt[row][cell] = Math.max(fixedDebt[row][cell], probe.fixedNextTat);
-                } else if (earlier(fixedDebt[row][cell], fixedResidues[row][cell],
-                        probe.fixedNextTat, probe.fixedNextResidue)) {
+                } else if (earlier(
+                        fixedDebt[row][cell],
+                        fixedResidues[row][cell],
+                        probe.fixedNextTat,
+                        probe.fixedNextResidue)) {
                     fixedDebt[row][cell] = probe.fixedNextTat;
                     fixedResidues[row][cell] = probe.fixedNextResidue;
                 }
             } else {
                 debt[row][cell] = Math.max(debt[row][cell], probe.nextTat);
             }
-            if (exact != null) continue;
+            if (exact != null) {
+                continue;
+            }
             if (epochs[row][cell] != observationEpoch) {
                 epochs[row][cell] = observationEpoch;
                 counts[row][cell] = 1;
@@ -469,13 +534,19 @@ final class PermitLedger {
     }
 
     boolean isHot(long key) {
-        if (packed != null) return packed.contains(key);
-        if (exact != null) return exact.contains(key);
+        if (packed != null) {
+            return packed.contains(key);
+        }
+        if (exact != null) {
+            return exact.contains(key);
+        }
         return pinned ? initialized : hot.find(key) >= 0;
     }
 
     long observations(long key) {
-        if (exact != null || packed != null) return 0; // No per-cell observation arrays in this mode.
+        if (exact != null || packed != null) {
+            return 0;
+        } // No per-cell observation arrays in this mode.
         if (pinned) {
             return pinnedEpoch == observationEpoch ? pinnedCount : 0L;
         }

@@ -11,21 +11,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.SplittableRandom;
 
-/** Logical-clock, in-process replay with synthetic eligibility signals and an exact per-budget shadow. */
+/**
+ * Logical-clock, in-process replay with synthetic eligibility signals and an exact per-budget
+ * shadow.
+ */
 public final class AdmissionLaneExperiment {
 
     private static final int[] WEIGHTS = {50, 30, 20};
     private static final String[] REGIONS = {"a", "b", "c"};
-    private static final StaticQuotaPlan PLAN = StaticQuotaPlan.weighted(Map.of("a", 5L, "b", 3L, "c", 2L));
+    private static final StaticQuotaPlan PLAN =
+            StaticQuotaPlan.weighted(Map.of("a", 5L, "b", 3L, "c", 2L));
     private static final int ID_SPACE = 70_000;
     private static final int SECONDS = 60;
     private static final int BINS = SECONDS * 100;
     private static final double EPSILON = 1e-7;
 
-    private AdmissionLaneExperiment() {
-    }
+    private AdmissionLaneExperiment() { }
 
-    private enum Scenario { EXPECTED, BENIGN_SPIKY, FLOOD, SPIKY_FLOOD, INDISTINGUISHABLE }
+    private enum Scenario {
+        EXPECTED,
+        BENIGN_SPIKY,
+        FLOOD,
+        SPIKY_FLOOD,
+        INDISTINGUISHABLE
+    }
 
     private enum Mode {
         SHARED(0, 0, 0, 0),
@@ -55,9 +64,10 @@ public final class AdmissionLaneExperiment {
         Path output = Path.of(args[0]);
         Files.createDirectories(output.toAbsolutePath().getParent());
         try (var report = new PrintWriter(Files.newBufferedWriter(output))) {
-            report.println("scenario,mode,seed,region,legit,legit_admitted,eligible_legit,eligible_legit_admitted,"
-                    + "open_legit,open_legit_admitted,abuse,abuse_admitted,eligible_abuse,eligible_abuse_admitted,"
-                    + "protected_permits,open_permits,excess_permits");
+            report.println(
+                    "scenario,mode,seed,region,legit,legit_admitted,eligible_legit,eligible_legit_admitted,"
+                        + "open_legit,open_legit_admitted,abuse,abuse_admitted,eligible_abuse,eligible_abuse_admitted,"
+                        + "protected_permits,open_permits,excess_permits");
             run(true, report);
             if (report.checkError()) {
                 throw new IOException("admission-lane report write failed");
@@ -71,7 +81,9 @@ public final class AdmissionLaneExperiment {
             for (Scenario scenario : Scenario.values()) {
                 Result baseline = null;
                 for (Mode mode : Mode.values()) {
-                    if (mode.leakage > 0 && scenario != Scenario.FLOOD && scenario != Scenario.SPIKY_FLOOD) {
+                    if (mode.leakage > 0
+                            && scenario != Scenario.FLOOD
+                            && scenario != Scenario.SPIKY_FLOOD) {
                         continue;
                     }
                     Result aggregate = new Result();
@@ -89,57 +101,104 @@ public final class AdmissionLaneExperiment {
                     if (report != null) {
                         printResult(report, scenario, mode, seed, "all", aggregate);
                     }
-                    System.out.printf(Locale.ROOT, "%s %s seed=%d legitimate=%d/%d eligible=%d/%d attack=%d/%d%n",
-                            scenario, mode, seed, aggregate.legitAdmitted, aggregate.legit,
-                            aggregate.eligibleLegitAdmitted, aggregate.eligibleLegit,
-                            aggregate.abuseAdmitted, aggregate.abuse);
+                    System.out.printf(
+                            Locale.ROOT,
+                            "%s %s seed=%d legitimate=%d/%d eligible=%d/%d attack=%d/%d%n",
+                            scenario,
+                            mode,
+                            seed,
+                            aggregate.legitAdmitted,
+                            aggregate.legit,
+                            aggregate.eligibleLegitAdmitted,
+                            aggregate.eligibleLegit,
+                            aggregate.abuseAdmitted,
+                            aggregate.abuse);
                 }
             }
         }
     }
 
-    private static void printResult(PrintWriter report, Scenario scenario, Mode mode, long seed, String region,
-                                    Result r) {
-        report.printf(Locale.ROOT, "%s,%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
-                scenario, mode, seed, region, r.legit, r.legitAdmitted, r.eligibleLegit, r.eligibleLegitAdmitted,
-                r.legit - r.eligibleLegit, r.legitAdmitted - r.eligibleLegitAdmitted, r.abuse, r.abuseAdmitted,
-                r.eligibleAbuse, r.eligibleAbuseAdmitted, r.protectedPermits, r.openPermits, r.excessPermits);
+    private static void printResult(
+            PrintWriter report, Scenario scenario, Mode mode, long seed, String region, Result r) {
+        report.printf(
+                Locale.ROOT,
+                "%s,%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                scenario,
+                mode,
+                seed,
+                region,
+                r.legit,
+                r.legitAdmitted,
+                r.eligibleLegit,
+                r.eligibleLegitAdmitted,
+                r.legit - r.eligibleLegit,
+                r.legitAdmitted - r.eligibleLegitAdmitted,
+                r.abuse,
+                r.abuseAdmitted,
+                r.eligibleAbuse,
+                r.eligibleAbuseAdmitted,
+                r.protectedPermits,
+                r.openPermits,
+                r.excessPermits);
     }
 
     private static void verify(Scenario scenario, Mode mode, Result result, Result baseline) {
         require(result.legitAdmitted + result.abuseAdmitted <= 12_040, "global aggregate envelope");
-        require(result.legit == baseline.legit && result.abuse == baseline.abuse, "same offered trace");
-        require(result.protectedPermits + result.openPermits + result.excessPermits
-                == result.legitAdmitted + result.abuseAdmitted, "every admitted request charged one lane");
+        require(
+                result.legit == baseline.legit && result.abuse == baseline.abuse,
+                "same offered trace");
+        require(
+                result.protectedPermits + result.openPermits + result.excessPermits
+                        == result.legitAdmitted + result.abuseAdmitted,
+                "every admitted request charged one lane");
         if (scenario == Scenario.EXPECTED) {
             require(result.legitAdmitted >= result.legit * 0.98, "normal-load goodput");
         }
         if (scenario == Scenario.FLOOD || scenario == Scenario.SPIKY_FLOOD) {
             if (mode == Mode.RESERVED || mode == Mode.SHARED_EXCESS) {
-                require(result.eligibleLegitAdmitted >= result.eligibleLegit * 0.98, "eligible reserve goodput");
+                require(
+                        result.eligibleLegitAdmitted >= result.eligibleLegit * 0.98,
+                        "eligible reserve goodput");
                 require(result.legitAdmitted >= result.legit * 0.90, "overall legitimate goodput");
-                require(result.legitAdmitted >= baseline.legitAdmitted * 2, "reserve improves legitimate goodput");
+                require(
+                        result.legitAdmitted >= baseline.legitAdmitted * 2,
+                        "reserve improves legitimate goodput");
             }
             if (mode.leakage > 0) {
                 require(result.eligibleAbuse > 0, "leakage scenario exercised");
             }
         }
         if (scenario == Scenario.INDISTINGUISHABLE) {
-            require(result.legitAdmitted >= result.legit * 0.95, "normal-profile legitimate goodput");
-            require(result.abuseAdmitted >= result.abuse * 0.95, "indistinguishable labels are not detected");
+            require(
+                    result.legitAdmitted >= result.legit * 0.95,
+                    "normal-profile legitimate goodput");
+            require(
+                    result.abuseAdmitted >= result.abuse * 0.95,
+                    "indistinguishable labels are not detected");
         }
     }
 
-    private static Result replay(Scenario scenario, Mode mode, long seed, int region, boolean full) {
+    private static Result replay(
+            Scenario scenario, Mode mode, long seed, int region, boolean full) {
         long regionSeed = seed + 100_003L * region;
-        var benignShape = scenario == Scenario.BENIGN_SPIKY
-                ? TrafficShapeExperiment.Shape.SPIKY : TrafficShapeExperiment.Shape.EXPECTED;
-        int[] ordinary = TrafficShapeExperiment.counts(benignShape,
-                120 * WEIGHTS[region] * SECONDS / 100, regionSeed + 1);
+        var benignShape =
+                scenario == Scenario.BENIGN_SPIKY
+                        ? TrafficShapeExperiment.Shape.SPIKY
+                        : TrafficShapeExperiment.Shape.EXPECTED;
+        int[] ordinary =
+                TrafficShapeExperiment.counts(
+                        benignShape, 120 * WEIGHTS[region] * SECONDS / 100, regionSeed + 1);
         boolean flooding = scenario == Scenario.FLOOD || scenario == Scenario.SPIKY_FLOOD;
-        var floodShape = scenario == Scenario.SPIKY_FLOOD
-                ? TrafficShapeExperiment.Shape.SPIKY : TrafficShapeExperiment.Shape.EXPECTED;
-        int flood = flooding ? (full ? 2_400_000 : 180_000) * (region == 0 ? 80 : region == 1 ? 15 : 5) / 100 : 0;
+        var floodShape =
+                scenario == Scenario.SPIKY_FLOOD
+                        ? TrafficShapeExperiment.Shape.SPIKY
+                        : TrafficShapeExperiment.Shape.EXPECTED;
+        int flood =
+                flooding
+                        ? (full ? 2_400_000 : 180_000)
+                                * (region == 0 ? 80 : region == 1 ? 15 : 5)
+                                / 100
+                        : 0;
         int[] extra = TrafficShapeExperiment.counts(floodShape, flood, regionSeed + 2);
 
         var engine = new RegionEngine(mode, region);
@@ -155,23 +214,37 @@ public final class AdmissionLaneExperiment {
                     a--;
                     int ordinal = ordinaryOrdinal++;
                     int source = 1 + ordinal % 256;
-                    // Indistinguishable control changes the labels, not observed metadata or eligibility.
+                    // Indistinguishable control changes the labels, not observed metadata or
+                    // eligibility.
                     boolean abuse = scenario == Scenario.INDISTINGUISHABLE && (ordinal & 1) == 0;
-                    engine.process(abuse, signal(regionSeed, source) < 0.95, source, 1 + ordinal % 1024, now);
+                    engine.process(
+                            abuse,
+                            signal(regionSeed, source) < 0.95,
+                            source,
+                            1 + ordinal % 1024,
+                            now);
                 } else {
                     f--;
                     int ordinal = floodOrdinal++;
                     int source = 1000 + ordinal % 65_536;
-                    engine.process(true, signal(regionSeed, source) < mode.leakage,
-                            source, 2000 + ordinal % 65_536, now);
+                    engine.process(
+                            true,
+                            signal(regionSeed, source) < mode.leakage,
+                            source,
+                            2000 + ordinal % 65_536,
+                            now);
                 }
             }
             if (bin % 100 == 0) {
                 engine.gate.ingestClusterQps((ordinary[bin] + extra[bin]) * 100 + 1d, now);
-                require(engine.gate.quotaShare(now) == engine.share, "demand cannot change allocation");
+                require(
+                        engine.gate.quotaShare(now) == engine.share,
+                        "demand cannot change allocation");
             }
         }
-        require(engine.result.legitAdmitted + engine.result.abuseAdmitted <= Math.ceil(12_040 * engine.share),
+        require(
+                engine.result.legitAdmitted + engine.result.abuseAdmitted
+                        <= Math.ceil(12_040 * engine.share),
                 "regional aggregate envelope");
         return engine.result;
     }
@@ -204,21 +277,29 @@ public final class AdmissionLaneExperiment {
         RegionEngine(Mode mode, int region) {
             share = PLAN.shareFor(REGIONS[region]);
             boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
-            var builder = RatebraidLimiter.builder().withStaticQuotaPlan(PLAN, REGIONS[region])
-                    .withSketch(4, 65_536).withShardCapacity(4096);
+            var builder =
+                    RatebraidLimiter.builder()
+                            .withStaticQuotaPlan(PLAN, REGIONS[region])
+                            .withSketch(4, 65_536)
+                            .withShardCapacity(4096);
             int exactSlots = Integer.getInteger("ratebraid.exactSlots", 0);
             if (exactSlots > 0) {
                 int ticks = Integer.getInteger("ratebraid.packedTicks", -1);
-                if (ticks >= 0) builder.withPackedLedger(exactSlots, ticks, true);
-                else builder.withExactLedger(exactSlots);
+                if (ticks >= 0) {
+                    builder.withPackedLedger(exactSlots, ticks, true);
+                } else {
+                    builder.withExactLedger(exactSlots);
+                }
             }
             if (conservation) {
                 builder.withConservationLedger();
             }
             gate = builder.build();
             var parent = lane("anonymous", 200, 40);
-            root = conservation && mode != Mode.SHARED ? null
-                    : gate.bindPinned(parent.policy(), parent.canonicalKeyHash());
+            root =
+                    conservation && mode != Mode.SHARED
+                            ? null
+                            : gate.bindPinned(parent.policy(), parent.canonicalKeyHash());
             sourceBudget = gate.bind(new LimitPolicy("source", 40, 16, 60));
             accountBudget = gate.bind(new LimitPolicy("account", 20, 10, 60));
             batch = gate.newBatch();
@@ -231,12 +312,20 @@ public final class AdmissionLaneExperiment {
             } else {
                 var r = lane("protected", 2 * mode.reserved, 40 * mode.reserved / 100);
                 var o = lane("open", 2 * mode.open, 40 * mode.open / 100);
-                var e = mode.excess == 0 ? null : lane("excess", 2 * mode.excess, 40 * mode.excess / 100);
-                lanes = conservation ? AdmissionLanes.partitioned(gate, parent, r, o, e)
-                        : new AdmissionLanes(gate, parent, r, o, e);
+                var e =
+                        mode.excess == 0
+                                ? null
+                                : lane("excess", 2 * mode.excess, 40 * mode.excess / 100);
+                lanes =
+                        conservation
+                                ? AdmissionLanes.partitioned(gate, parent, r, o, e)
+                                : new AdmissionLanes(gate, parent, r, o, e);
                 reserved = bucket(r.policy().limitPerSecond(), r.policy().burstTokens(), 1);
                 open = bucket(o.policy().limitPerSecond(), o.policy().burstTokens(), 1);
-                excess = e == null ? null : bucket(e.policy().limitPerSecond(), e.policy().burstTokens(), 1);
+                excess =
+                        e == null
+                                ? null
+                                : bucket(e.policy().limitPerSecond(), e.policy().burstTokens(), 1);
             }
             // Establish the same empty epoch for both lanes without issuing a permit.
             admit(false, 0, 0, 0);
@@ -266,8 +355,10 @@ public final class AdmissionLaneExperiment {
             boolean t = accounts.prepare(account, now);
             ExactBucket branch = null;
             if (lanes != null) {
-                branch = batch.lastChoice() == RatebraidLimiter.AdmissionChoice.OVERFLOW
-                        ? excess : eligible ? reserved : open;
+                branch =
+                        batch.lastChoice() == RatebraidLimiter.AdmissionChoice.OVERFLOW
+                                ? excess
+                                : eligible ? reserved : open;
                 require(branch != null, "invalid branch selection");
                 boolean b = branch.prepare(0, now);
                 require(!allowed || b, "admitted outside exact lane envelope");

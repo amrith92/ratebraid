@@ -3,10 +3,10 @@ package io.ratebraid.core;
 import java.util.Objects;
 
 /**
- * Bounded, asynchronous dispatch from one ingress thread to existing owners.
- * Use one instance per ingress thread. Each lane has a single producer and
- * a single consumer. The owner executes the application callback directly.
- * An offer never grants permission. No worker creation or busy loop is hidden.
+ * Bounded, asynchronous dispatch from one ingress thread to existing owners. Use one instance per
+ * ingress thread. Each lane has a single producer and a single consumer. The owner executes the
+ * application callback directly. An offer never grants permission. No worker creation or busy loop
+ * is hidden.
  */
 public final class OwnerDispatch {
     public interface Handler extends OwnedAdmission.Handler {
@@ -27,26 +27,33 @@ public final class OwnerDispatch {
             keys = new long[capacity];
             times = new long[capacity];
             ids = new long[capacity];
-            mask = capacity-1;
+            mask = capacity - 1;
         }
     }
 
     public OwnerDispatch(OwnedAdmission budget, Thread producer, int capacityPerOwner) {
         this.budget = Objects.requireNonNull(budget);
         this.producer = Objects.requireNonNull(producer);
-        budget.validateChannel(0,producer);
-        if (capacityPerOwner <= 0 || Integer.bitCount(capacityPerOwner) != 1)
+        budget.validateChannel(0, producer);
+        if (capacityPerOwner <= 0 || Integer.bitCount(capacityPerOwner) != 1) {
             throw new IllegalArgumentException("positive power-of-two capacity required");
+        }
         lanes = new Lane[budget.partitions()];
-        for (int i=0;i<lanes.length;i++) lanes[i] = new Lane(capacityPerOwner);
+        for (int i = 0; i < lanes.length; i++) {
+            lanes[i] = new Lane(capacityPerOwner);
+        }
     }
 
     /** Return false when full. The caller retains responsibility for that request. */
     public boolean offer(long requestId, long keyHash, long nowNanos) {
-        if (Thread.currentThread() != producer) throw new IllegalStateException("wrong ingress");
+        if (Thread.currentThread() != producer) {
+            throw new IllegalStateException("wrong ingress");
+        }
         Lane q = lanes[budget.ownerIndex(keyHash)];
         long tail = q.tail;
-        if (tail - q.head == q.keys.length) return false;
+        if (tail - q.head == q.keys.length) {
+            return false;
+        }
         int index = (int) tail & q.mask;
         q.ids[index] = requestId;
         q.keys[index] = keyHash;
@@ -56,27 +63,35 @@ public final class OwnerDispatch {
     }
 
     /**
-     * Process up to limit arrivals in lane order. Removing a request before
-     * invoking user code prevents redelivery after an exception. A throwing
-     * callback leaves its debit in place. Only the designated owner may drain.
+     * Process up to limit arrivals in lane order. Removing a request before invoking user code
+     * prevents redelivery after an exception. A throwing callback leaves its debit in place. Only
+     * the designated owner may drain.
      */
     public int drain(int owner, int limit, Handler handler) {
         Objects.requireNonNull(handler);
-        if (limit < 0) throw new IllegalArgumentException("negative limit");
-        budget.requireOwner(Objects.checkIndex(owner,lanes.length));
+        if (limit < 0) {
+            throw new IllegalArgumentException("negative limit");
+        }
+        budget.requireOwner(Objects.checkIndex(owner, lanes.length));
         Lane q = lanes[owner];
-        if (q.draining) throw new IllegalStateException("recursive drain");
+        if (q.draining) {
+            throw new IllegalStateException("recursive drain");
+        }
         q.draining = true;
         try {
-            int n=0;
+            int n = 0;
             while (n < limit) {
-                long head=q.head;
-                if (head == q.tail) break;
-                int index=(int)head & q.mask;
-                long k=q.keys[index], time=q.times[index], id=q.ids[index];
-                q.head=head+1;
-                long delay=budget.dispatchNanos(k,time,id,handler);
-                if (delay != 0) handler.denied(id,k,delay);
+                long head = q.head;
+                if (head == q.tail) {
+                    break;
+                }
+                int index = (int) head & q.mask;
+                long k = q.keys[index], time = q.times[index], id = q.ids[index];
+                q.head = head + 1;
+                long delay = budget.dispatchNanos(k, time, id, handler);
+                if (delay != 0) {
+                    handler.denied(id, k, delay);
+                }
                 n++;
             }
             return n;

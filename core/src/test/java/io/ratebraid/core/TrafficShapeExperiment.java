@@ -20,8 +20,8 @@ import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * In-process logical-clock replay. No network, target URL, application payload,
- * real identity or request generator outside this JVM is involved.
+ * In-process logical-clock replay. No network, target URL, application payload, real identity or
+ * request generator outside this JVM is involved.
  */
 public final class TrafficShapeExperiment {
 
@@ -34,9 +34,11 @@ public final class TrafficShapeExperiment {
     private static final double EPSILON = 1e-7;
     private static final String[] REGION_NAMES = {"a", "b", "c"};
     private static final int[] WEIGHTS = {50, 30, 20};
-    private static final String[] LABELS = {"verified_legitimate", "anonymous_legitimate",
-        "attack_anonymous", "attack_verified"};
-    private static final StaticQuotaPlan PLAN = StaticQuotaPlan.weighted(Map.of("a", 5L, "b", 3L, "c", 2L));
+    private static final String[] LABELS = {
+        "verified_legitimate", "anonymous_legitimate", "attack_anonymous", "attack_verified"
+    };
+    private static final StaticQuotaPlan PLAN =
+            StaticQuotaPlan.weighted(Map.of("a", 5L, "b", 3L, "c", 2L));
 
     // Independent global rate/burst budgets. Class aggregates sum to 1000/s
     // and 200 burst tokens before conservative per-member rounding.
@@ -45,11 +47,14 @@ public final class TrafficShapeExperiment {
     private static final String[] CLASS_NAMES = {"verified", "anonymous"};
     private static final List<LimitPolicy> POLICIES = policies();
 
-    private TrafficShapeExperiment() {
-    }
+    private TrafficShapeExperiment() { }
 
     enum Shape {
-        EXPECTED, SPIKY, WEIBULL, LOG_NORMAL, STUDENT_T
+        EXPECTED,
+        SPIKY,
+        WEIBULL,
+        LOG_NORMAL,
+        STUDENT_T
     }
 
     enum Scenario {
@@ -74,8 +79,10 @@ public final class TrafficShapeExperiment {
     }
 
     enum Mode {
-        BOUND_CORE(false, false), COMPILED_SCOPES(true, false),
-        ADAPTIVE_ESCROW_BOUND(false, true), ADAPTIVE_ESCROW_COMPILED(true, true);
+        BOUND_CORE(false, false),
+        COMPILED_SCOPES(true, false),
+        ADAPTIVE_ESCROW_BOUND(false, true),
+        ADAPTIVE_ESCROW_COMPILED(true, true);
 
         final boolean compiled;
         final boolean escrow;
@@ -100,9 +107,10 @@ public final class TrafficShapeExperiment {
         Path output = Path.of(args[1]);
         Files.createDirectories(output.toAbsolutePath().getParent());
         try (PrintWriter report = new PrintWriter(Files.newBufferedWriter(output))) {
-            report.println("scenario,seed,mode,region,traffic,share,offered,admitted,ideal_admitted,"
-                    + "policy_denied,conservative_denied,unsafe_admitted,mean_rps,peak_10ms_rps,"
-                    + "p99_10ms_rps,latency_samples,p50_ns,p95_ns,p99_ns");
+            report.println(
+                    "scenario,seed,mode,region,traffic,share,offered,admitted,ideal_admitted,"
+                        + "policy_denied,conservative_denied,unsafe_admitted,mean_rps,peak_10ms_rps,"
+                        + "p99_10ms_rps,latency_samples,p50_ns,p95_ns,p99_ns");
             runSuite(true, report);
             if (report.checkError()) {
                 throw new IOException("traffic-shape report write failed");
@@ -136,13 +144,21 @@ public final class TrafficShapeExperiment {
         LimitPolicy[] policies = new LimitPolicy[RATES.length];
         for (int i = 0; i < policies.length; i++) {
             String classification = CLASS_NAMES[i / 3];
-            KeyDimension dimension = switch (i % 3) {
-                case 0 -> KeyDimension.policy();
-                case 1 -> KeyDimension.attribute("source");
-                default -> KeyDimension.attribute("account");
-            };
-            policies[i] = new LimitPolicy(classification + "-" + i % 3, RATES[i], BURSTS[i], 60,
-                    PolicyMatcher.scoped(c -> classification.equals(c.attribute("class")), List.of(dimension)));
+            KeyDimension dimension =
+                    switch (i % 3) {
+                        case 0 -> KeyDimension.policy();
+                        case 1 -> KeyDimension.attribute("source");
+                        default -> KeyDimension.attribute("account");
+                    };
+            policies[i] =
+                    new LimitPolicy(
+                            classification + "-" + i % 3,
+                            RATES[i],
+                            BURSTS[i],
+                            60,
+                            PolicyMatcher.scoped(
+                                    c -> classification.equals(c.attribute("class")),
+                                    List.of(dimension)));
         }
         return List.of(policies);
     }
@@ -157,7 +173,9 @@ public final class TrafficShapeExperiment {
             require(Arrays.stream(bins).min().orElseThrow() >= 0, "negative intensity");
             require(Arrays.equals(bins, counts(shape, total, 42L)), "non-reproducible trace");
             if (shape != Shape.EXPECTED) {
-                require(Arrays.stream(bins).max().orElseThrow() > expectedPeak, "shape lacks a burst");
+                require(
+                        Arrays.stream(bins).max().orElseThrow() > expectedPeak,
+                        "shape lacks a burst");
             }
         }
     }
@@ -168,20 +186,24 @@ public final class TrafficShapeExperiment {
         double[] weights = new double[BINS];
         double sum = 0;
         for (int i = 0; i < BINS; i++) {
-            double weight = switch (shape) {
-                case EXPECTED -> Math.max(0.1, 1 + 0.2 * normal(random));
-                case SPIKY -> i % 300 < 10 ? 8.0 : 0.4;
-                case WEIBULL -> Math.pow(-Math.log1p(-random.nextDouble()), 1 / 0.65);
-                case LOG_NORMAL -> Math.exp(1.3 * normal(random) - 1.3 * 1.3 / 2);
-                case STUDENT_T -> {
-                    double x = normal(random);
-                    double y = normal(random);
-                    double z = normal(random);
-                    double chiSquare = x * x + y * y + z * z;
-                    // Fold the signed t(3) variable to a nonnegative intensity.
-                    yield 0.1 + Math.abs(normal(random) / Math.sqrt(Math.max(chiSquare, 1e-15) / 3));
-                }
-            };
+            double weight =
+                    switch (shape) {
+                        case EXPECTED -> Math.max(0.1, 1 + 0.2 * normal(random));
+                        case SPIKY -> i % 300 < 10 ? 8.0 : 0.4;
+                        case WEIBULL -> Math.pow(-Math.log1p(-random.nextDouble()), 1 / 0.65);
+                        case LOG_NORMAL -> Math.exp(1.3 * normal(random) - 1.3 * 1.3 / 2);
+                        case STUDENT_T -> {
+                            double x = normal(random);
+                            double y = normal(random);
+                            double z = normal(random);
+                            double chiSquare = x * x + y * y + z * z;
+                            // Fold the signed t(3) variable to a nonnegative intensity.
+                            yield 0.1
+                                    + Math.abs(
+                                            normal(random)
+                                                    / Math.sqrt(Math.max(chiSquare, 1e-15) / 3));
+                        }
+                    };
             weights[i] = weight;
             sum += weight;
         }
@@ -190,7 +212,10 @@ public final class TrafficShapeExperiment {
         int assigned = 0;
         for (int i = 0; i < BINS; i++) {
             cumulative += weights[i];
-            int due = i == BINS - 1 ? total : Math.min(total, (int) Math.floor(total * cumulative / sum));
+            int due =
+                    i == BINS - 1
+                            ? total
+                            : Math.min(total, (int) Math.floor(total * cumulative / sum));
             counts[i] = due - assigned;
             assigned = due;
         }
@@ -205,13 +230,14 @@ public final class TrafficShapeExperiment {
     private static int floodTotal(Scenario scenario, int region, boolean full) {
         return switch (scenario) {
             case DOS_HIGH -> region == 0 ? (full ? 600_000 : 120_000) : 0;
-            case DDOS_HIGH, DDOS_HIGH_SPIKY -> (full ? 2_400_000 : 180_000)
-                    * (region == 0 ? 80 : region == 1 ? 15 : 5) / 100;
+            case DDOS_HIGH, DDOS_HIGH_SPIKY ->
+                    (full ? 2_400_000 : 180_000) * (region == 0 ? 80 : region == 1 ? 15 : 5) / 100;
             default -> 0;
         };
     }
 
-    private static Result replay(Scenario scenario, long seed, Mode mode, boolean full, PrintWriter report) {
+    private static Result replay(
+            Scenario scenario, long seed, Mode mode, boolean full, PrintWriter report) {
         Region[] regions = new Region[REGION_NAMES.length];
         for (int i = 0; i < regions.length; i++) {
             regions[i] = new Region(i, scenario, seed, mode, full);
@@ -266,23 +292,38 @@ public final class TrafficShapeExperiment {
             share = PLAN.shareFor(REGION_NAMES[region]);
             long regionSeed = seed + 100_003L * region;
             // Keep benign input identical in attack and EXPECTED control traces.
-            verified = counts(scenario.benignShape, 800 * WEIGHTS[region] * SECONDS * 7 / 1000, regionSeed);
-            anonymous = counts(scenario.benignShape, 200 * WEIGHTS[region] * SECONDS * 6 / 1000, regionSeed + 1);
+            verified =
+                    counts(
+                            scenario.benignShape,
+                            800 * WEIGHTS[region] * SECONDS * 7 / 1000,
+                            regionSeed);
+            anonymous =
+                    counts(
+                            scenario.benignShape,
+                            200 * WEIGHTS[region] * SECONDS * 6 / 1000,
+                            regionSeed + 1);
             Shape floodShape = scenario == Scenario.DDOS_HIGH_SPIKY ? Shape.SPIKY : Shape.EXPECTED;
             flood = counts(floodShape, floodTotal(scenario, region, full), regionSeed + 2);
             order = new SplittableRandom(regionSeed + 3);
             for (int i = 0; i < stats.length; i++) {
                 stats[i] = new Stats(regionSeed + 4 + i);
             }
-            var builder = RatebraidLimiter.builder().withPolicies(POLICIES)
-                    .withStaticQuotaPlan(PLAN, REGION_NAMES[region]).withShardCapacity(4096).withSketch(4, 65_536);
+            var builder =
+                    RatebraidLimiter.builder()
+                            .withPolicies(POLICIES)
+                            .withStaticQuotaPlan(PLAN, REGION_NAMES[region])
+                            .withShardCapacity(4096)
+                            .withSketch(4, 65_536);
             boolean coalesced = Boolean.getBoolean("ratebraid.coalescedReplay");
             boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
             int exactSlots = Integer.getInteger("ratebraid.exactSlots", 0);
             if (exactSlots > 0) {
                 int ticks = Integer.getInteger("ratebraid.packedTicks", -1);
-                if (ticks >= 0) builder.withPackedLedger(exactSlots, ticks, true);
-                else builder.withExactLedger(exactSlots);
+                if (ticks >= 0) {
+                    builder.withPackedLedger(exactSlots, ticks, true);
+                } else {
+                    builder.withExactLedger(exactSlots);
+                }
             }
             if (conservation || Boolean.getBoolean("ratebraid.fixedReplay")) {
                 builder.withConservationLedger();
@@ -299,17 +340,21 @@ public final class TrafficShapeExperiment {
                 } else {
                     builder.withLocalEscrow(4, 16, true);
                 }
-                builder.withEscrowClock(() -> {
-                    reads++;
-                    return clock.get();
-                });
+                builder.withEscrowClock(
+                        () -> {
+                            reads++;
+                            return clock.get();
+                        });
             }
             engine = builder.build();
             int workers = escrow ? 4 : 1;
             if (!mode.compiled) {
                 budgets = new RatebraidLimiter.Budget[POLICIES.size()];
                 for (int i = 0; i < budgets.length; i++) {
-                    budgets[i] = i % 3 == 0 ? engine.bindPinned(POLICIES.get(i), 1L) : engine.bind(POLICIES.get(i));
+                    budgets[i] =
+                            i % 3 == 0
+                                    ? engine.bindPinned(POLICIES.get(i), 1L)
+                                    : engine.bind(POLICIES.get(i));
                 }
                 batches = new RatebraidLimiter.AdmissionBatch[workers];
                 for (int w = 0; w < workers; w++) {
@@ -320,7 +365,9 @@ public final class TrafficShapeExperiment {
                 budgets = null;
                 batches = null;
                 sessions = new CompiledPolicySet.AdmissionSession[workers];
-                var plan = CompiledPolicySet.of(POLICIES).admissionPlan(engine, new KeyHasher("synthetic-test"));
+                var plan =
+                        CompiledPolicySet.of(POLICIES)
+                                .admissionPlan(engine, new KeyHasher("synthetic-test"));
                 for (int w = 0; w < workers; w++) {
                     sessions[w] = escrow ? plan.newSession(w) : plan.newSession();
                 }
@@ -356,19 +403,30 @@ public final class TrafficShapeExperiment {
                 if (next < v) {
                     v--;
                     int ordinal = verifiedOrdinal++;
-                    int label = scenario == Scenario.DDOS_EXPECTED_VERIFIED && (ordinal & 1) == 0 ? 3 : 0;
+                    int label =
+                            scenario == Scenario.DDOS_EXPECTED_VERIFIED && (ordinal & 1) == 0
+                                    ? 3
+                                    : 0;
                     process(0, label, ordinarySource(ordinal), ordinaryAccount(ordinal), bin, now);
                 } else if (next < v + a) {
                     a--;
                     int ordinal = anonymousOrdinal++;
-                    boolean dos = region == 0 && (scenario == Scenario.DOS_EXPECTED && (ordinal & 1) == 0
-                            || scenario == Scenario.DOS_IN_PROFILE && ordinal % 20 == 0);
+                    boolean dos =
+                            region == 0
+                                    && (scenario == Scenario.DOS_EXPECTED && (ordinal & 1) == 0
+                                            || scenario == Scenario.DOS_IN_PROFILE
+                                                    && ordinal % 20 == 0);
                     boolean ddos = scenario == Scenario.DDOS_EXPECTED && (ordinal & 1) == 0;
                     // At exactly the expected regional offered load, only the
                     // single-source case changes an observable input. Distributed
                     // expected-volume labels are never supplied to the limiter.
-                    process(1, dos || ddos ? 2 : 1, dos ? 40_000 : ordinarySource(ordinal),
-                            ordinaryAccount(ordinal), bin, now);
+                    process(
+                            1,
+                            dos || ddos ? 2 : 1,
+                            dos ? 40_000 : ordinarySource(ordinal),
+                            ordinaryAccount(ordinal),
+                            bin,
+                            now);
                 } else {
                     f--;
                     int ordinal = floodOrdinal++;
@@ -392,14 +450,25 @@ public final class TrafficShapeExperiment {
             if (escrow) {
                 // Observable tuple only: 95% worker skew, migrating every five seconds.
                 long hash = PrimitiveHotCache.mix(((long) source << 32) ^ account);
-                worker = Math.floorMod(hash, 100L) < 95 ? (int) (now / (5 * SECOND) % 4)
-                        : (int) (hash & 3);
+                worker =
+                        Math.floorMod(hash, 100L) < 95
+                                ? (int) (now / (5 * SECOND) % 4)
+                                : (int) (hash & 3);
             }
             selectedWorker = worker;
             if (sessions != null) {
                 // Inputs are synthetic metadata; class is trusted by the policy.
-                var context = new PolicyContext(null, "/synthetic", Map.of("class", CLASS_NAMES[trafficClass],
-                        "source", Integer.toString(source), "account", Integer.toString(account)));
+                var context =
+                        new PolicyContext(
+                                null,
+                                "/synthetic",
+                                Map.of(
+                                        "class",
+                                        CLASS_NAMES[trafficClass],
+                                        "source",
+                                        Integer.toString(source),
+                                        "account",
+                                        Integer.toString(account)));
                 return sessions[worker].checkNanos(context, now) == 0;
             }
             int offset = trafficClass * 3;
@@ -410,12 +479,17 @@ public final class TrafficShapeExperiment {
             return batch.checkNanos(now) == 0;
         }
 
-        private void process(int trafficClass, int label, int source, int account, int bin, long now) {
+        private void process(
+                int trafficClass, int label, int source, int account, int bin, long now) {
             // Hash only observable inputs, not ground-truth labels, to validate
             // the indistinguishable distributed controls against EXPECTED.
             observableTrace = PrimitiveHotCache.mix(observableTrace ^ now);
-            observableTrace = PrimitiveHotCache.mix(observableTrace ^ ((long) trafficClass << 48)
-                    ^ ((long) source << 24) ^ account);
+            observableTrace =
+                    PrimitiveHotCache.mix(
+                            observableTrace
+                                    ^ ((long) trafficClass << 48)
+                                    ^ ((long) source << 24)
+                                    ^ account);
             Stats stat = stats[label];
             boolean sample = (stat.offered & 15) == 0;
             long start = sample ? System.nanoTime() : 0;
@@ -438,8 +512,15 @@ public final class TrafficShapeExperiment {
             }
             stat.record(bin, accepted, wouldAllow, idealAllows);
             if (accepted && !wouldAllow) {
-                throw new AssertionError("admitted outside exact atomic envelope: " + scenario + " region="
-                        + REGION_NAMES[region] + " class=" + trafficClass + " bin=" + bin);
+                throw new AssertionError(
+                        "admitted outside exact atomic envelope: "
+                                + scenario
+                                + " region="
+                                + REGION_NAMES[region]
+                                + " class="
+                                + trafficClass
+                                + " bin="
+                                + bin);
             }
         }
 
@@ -461,10 +542,13 @@ public final class TrafficShapeExperiment {
                 total += stat.admitted;
                 result.add(region, i, stat);
                 if (report != null && stat.offered > 0) {
-                    stat.write(report, scenario, seed, mode, REGION_NAMES[region], LABELS[i], share);
+                    stat.write(
+                            report, scenario, seed, mode, REGION_NAMES[region], LABELS[i], share);
                 }
             }
-            require(total <= Math.ceil(1000 * share * SECONDS + 200 * share), "regional horizon envelope");
+            require(
+                    total <= Math.ceil(1000 * share * SECONDS + 200 * share),
+                    "regional horizon envelope");
         }
     }
 
@@ -474,8 +558,11 @@ public final class TrafficShapeExperiment {
 
         Oracle(double share) {
             for (int i = 0; i < buckets.length; i++) {
-                buckets[i] = new ExactBucket(i % 3 == 0 ? 1 : ID_SPACE,
-                        RATES[i] * share, Math.floor(Math.floor(BURSTS[i]) * share));
+                buckets[i] =
+                        new ExactBucket(
+                                i % 3 == 0 ? 1 : ID_SPACE,
+                                RATES[i] * share,
+                                Math.floor(Math.floor(BURSTS[i]) * share));
             }
         }
 
@@ -566,17 +653,40 @@ public final class TrafficShapeExperiment {
             }
         }
 
-        void write(PrintWriter report, Scenario scenario, long seed, Mode mode, String region,
-                   String label, double share) {
+        void write(
+                PrintWriter report,
+                Scenario scenario,
+                long seed,
+                Mode mode,
+                String region,
+                String label,
+                double share) {
             int retained = (int) Math.min(samples, latency.length);
             Arrays.sort(latency, 0, retained);
             int[] sorted = bins.clone();
             Arrays.sort(sorted);
-            report.printf(Locale.ROOT, "%s,%d,%s,%s,%s,%.9f,%d,%d,%d,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d%n",
-                    scenario, seed, mode, region, label, share, offered, admitted, ideal, policyDenied,
-                    conservativeDenied, unsafe, (double) offered / SECONDS, sorted[BINS - 1] * BINS_PER_SECOND,
-                    sorted[(int) Math.ceil(BINS * 0.99) - 1] * BINS_PER_SECOND, retained,
-                    percentile(retained, 0.50), percentile(retained, 0.95), percentile(retained, 0.99));
+            report.printf(
+                    Locale.ROOT,
+                    "%s,%d,%s,%s,%s,%.9f,%d,%d,%d,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d%n",
+                    scenario,
+                    seed,
+                    mode,
+                    region,
+                    label,
+                    share,
+                    offered,
+                    admitted,
+                    ideal,
+                    policyDenied,
+                    conservativeDenied,
+                    unsafe,
+                    (double) offered / SECONDS,
+                    sorted[BINS - 1] * BINS_PER_SECOND,
+                    sorted[(int) Math.ceil(BINS * 0.99) - 1] * BINS_PER_SECOND,
+                    retained,
+                    percentile(retained, 0.50),
+                    percentile(retained, 0.95),
+                    percentile(retained, 0.99));
         }
 
         private long percentile(int size, double quantile) {
@@ -605,15 +715,28 @@ public final class TrafficShapeExperiment {
                 combinedBins[region][bin] += stat.bins[bin];
             }
             require(stat.unsafe == 0, "unsafe admission");
-            require(stat.offered == stat.admitted + stat.policyDenied + stat.conservativeDenied,
+            require(
+                    stat.offered == stat.admitted + stat.policyDenied + stat.conservativeDenied,
                     "accounting mismatch");
         }
 
         void print(Scenario scenario, long seed, Mode mode) {
-            System.out.printf(Locale.ROOT, "%s seed=%d mode=%s verified=%d/%d (ideal=%d) "
-                            + "anonymous=%d/%d (ideal=%d) attack=%d/%d (ideal=%d) conservative=%d%n",
-                    scenario, seed, mode, admitted[0], offered[0], ideal[0], admitted[1], offered[1], ideal[1],
-                    admitted[2] + admitted[3], offered[2] + offered[3], ideal[2] + ideal[3],
+            System.out.printf(
+                    Locale.ROOT,
+                    "%s seed=%d mode=%s verified=%d/%d (ideal=%d) anonymous=%d/%d (ideal=%d)"
+                        + " attack=%d/%d (ideal=%d) conservative=%d%n",
+                    scenario,
+                    seed,
+                    mode,
+                    admitted[0],
+                    offered[0],
+                    ideal[0],
+                    admitted[1],
+                    offered[1],
+                    ideal[1],
+                    admitted[2] + admitted[3],
+                    offered[2] + offered[3],
+                    ideal[2] + ideal[3],
                     Arrays.stream(falseDenied).sum());
         }
     }
@@ -627,39 +750,57 @@ public final class TrafficShapeExperiment {
         // multiple labels competing for the same permit can exchange admissions.
         long ideal = Arrays.stream(result.ideal).sum();
         require(admitted >= ideal * 0.99, "more than 1% net reference goodput loss");
-        require(result.admitted[0] + result.admitted[3] >= (result.ideal[0] + result.ideal[3]) * 0.99,
+        require(
+                result.admitted[0] + result.admitted[3]
+                        >= (result.ideal[0] + result.ideal[3]) * 0.99,
                 "verified class net reference goodput loss");
-        require(result.admitted[1] + result.admitted[2] >= (result.ideal[1] + result.ideal[2]) * 0.99,
+        require(
+                result.admitted[1] + result.admitted[2]
+                        >= (result.ideal[1] + result.ideal[2]) * 0.99,
                 "anonymous class net reference goodput loss");
         if (scenario == Scenario.EXPECTED) {
             require(result.admitted[0] >= result.offered[0] * 0.99, "normal verified goodput");
         }
-        if (scenario == Scenario.DOS_HIGH || scenario == Scenario.DDOS_HIGH
+        if (scenario == Scenario.DOS_HIGH
+                || scenario == Scenario.DDOS_HIGH
                 || scenario == Scenario.DDOS_HIGH_SPIKY) {
             require(result.offered[2] > 10 * result.admitted[2], "significant load not contained");
             for (int region = 0; region < REGION_NAMES.length; region++) {
-                require(result.regionOffered[region][0] == baseline.regionOffered[region][0],
+                require(
+                        result.regionOffered[region][0] == baseline.regionOffered[region][0],
                         "verified control trace differs");
-                require(result.regionAdmitted[region][0] >= baseline.regionAdmitted[region][0] * 0.995,
+                require(
+                        result.regionAdmitted[region][0]
+                                >= baseline.regionAdmitted[region][0] * 0.995,
                         "anonymous flood degraded verified reserve");
             }
         }
-        if (scenario == Scenario.DOS_EXPECTED || scenario == Scenario.DOS_IN_PROFILE
-                || scenario == Scenario.DDOS_EXPECTED || scenario == Scenario.DDOS_EXPECTED_VERIFIED) {
-            require(offered == Arrays.stream(baseline.offered).sum(), "normal-looking total volume changed");
-            require(Arrays.deepEquals(result.combinedBins, baseline.combinedBins),
+        if (scenario == Scenario.DOS_EXPECTED
+                || scenario == Scenario.DOS_IN_PROFILE
+                || scenario == Scenario.DDOS_EXPECTED
+                || scenario == Scenario.DDOS_EXPECTED_VERIFIED) {
+            require(
+                    offered == Arrays.stream(baseline.offered).sum(),
+                    "normal-looking total volume changed");
+            require(
+                    Arrays.deepEquals(result.combinedBins, baseline.combinedBins),
                     "normal-looking per-region 10ms offered trace changed");
             require(result.offered[2] + result.offered[3] > 0, "no attack labels");
             if (scenario == Scenario.DDOS_EXPECTED || scenario == Scenario.DDOS_EXPECTED_VERIFIED) {
-                require(Arrays.equals(result.observableTraces, baseline.observableTraces),
+                require(
+                        Arrays.equals(result.observableTraces, baseline.observableTraces),
                         "indistinguishable observable trace changed");
             }
             if (scenario == Scenario.DOS_EXPECTED) {
-                require(result.admitted[2] < 0.85 * result.offered[2], "single-source budget not exercised");
+                require(
+                        result.admitted[2] < 0.85 * result.offered[2],
+                        "single-source budget not exercised");
             } else {
                 // This is a negative control: indistinguishable, in-quota work
                 // must not be claimed as detected merely because it was labeled attack.
-                require(result.admitted[2] + result.admitted[3] >= 0.95 * (result.offered[2] + result.offered[3]),
+                require(
+                        result.admitted[2] + result.admitted[3]
+                                >= 0.95 * (result.offered[2] + result.offered[3]),
                         "in-profile negative control unexpectedly throttled");
             }
         }

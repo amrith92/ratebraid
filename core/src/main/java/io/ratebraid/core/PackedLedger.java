@@ -6,10 +6,10 @@ import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Exact identity quotienting. The standard layout has two primary sets
- * and six alternates. PRIMARY uses one home and three alternates.
- * All choices carry individual deadlines, never a shared
- * estimate. Fail closed if no lawful slot exists. Serialized by a stripe lock or by exclusive thread ownership.
+ * Exact identity quotienting. The standard layout has two primary sets and six alternates. PRIMARY
+ * uses one home and three alternates. All choices carry individual deadlines, never a shared
+ * estimate. Fail closed if no lawful slot exists. Serialized by a stripe lock or by exclusive
+ * thread ownership.
  */
 final class PackedLedger {
     private static final long ONE = FixedPointQuota.ONE;
@@ -35,6 +35,8 @@ final class PackedLedger {
     private final int[] offsets;
     long homeOnly, lookups, probes, repairs, moves, localOnly;
     private final Plan transfer;
+    private final Reserve reserve;
+    long reserveWrites, reserveReuses, reserveFull;
 
     private final int[] directTimes;
     private final int[] parts, directory, protectedSlots;
@@ -57,6 +59,7 @@ final class PackedLedger {
         final int width, stride, start;
         final long mask;
         final long[] words;
+
         Bits(int size, int width) {
             this.width = width;
             stride = width;
@@ -64,6 +67,7 @@ final class PackedLedger {
             mask = -1L >>> (64 - width);
             words = new long[Math.toIntExact(((long) size * width + 63) >>> 6)];
         }
+
         Bits(long[] words, int stride, int start, int width) {
             this.words = words;
             this.stride = stride;
@@ -71,13 +75,17 @@ final class PackedLedger {
             this.width = width;
             mask = -1L >>> (64 - width);
         }
+
         long get(int slot) {
             long bit = (long) slot * stride + start;
             int index = (int) (bit >>> 6), offset = (int) bit & 63;
             long value = words[index] >>> offset;
-            if (offset + width > 64) value |= words[index + 1] << (64 - offset);
+            if (offset + width > 64) {
+                value |= words[index + 1] << (64 - offset);
+            }
             return value & mask;
         }
+
         void put(int slot, long value) {
             long bit = (long) slot * stride + start;
             int index = (int) (bit >>> 6), offset = (int) bit & 63;
@@ -94,18 +102,95 @@ final class PackedLedger {
         return Math.max(1, 64 - Long.numberOfLeadingZeros(n));
     }
 
-    PackedLedger(int slots, int stripeBits, long cap, boolean fractional, int ticks, int gracePercent, long staticRate, int historyBits) {
-        this(slots, stripeBits, cap, fractional, ticks, gracePercent, staticRate, historyBits, false);
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits) {
+        this(
+                slots,
+                stripeBits,
+                cap,
+                fractional,
+                ticks,
+                gracePercent,
+                staticRate,
+                historyBits,
+                false);
     }
 
-    PackedLedger(int slots, int stripeBits, long cap, boolean fractional, int ticks, int gracePercent, long staticRate, int historyBits, boolean aligned) {
-        this(slots,stripeBits,cap,fractional,ticks,gracePercent,staticRate,historyBits,aligned,false);
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned) {
+        this(
+                slots,
+                stripeBits,
+                cap,
+                fractional,
+                ticks,
+                gracePercent,
+                staticRate,
+                historyBits,
+                aligned,
+                false);
     }
 
-    PackedLedger(int slots, int stripeBits, long cap, boolean fractional, int ticks, int gracePercent, long staticRate, int historyBits, boolean aligned, boolean single) {
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned,
+            boolean single) {
+        this(
+                slots,
+                stripeBits,
+                cap,
+                fractional,
+                ticks,
+                gracePercent,
+                staticRate,
+                historyBits,
+                aligned,
+                single,
+                false);
+    }
+
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned,
+            boolean single,
+            boolean fixed) {
+        if (fixed && (!aligned || single)) {
+            throw new IllegalArgumentException("requires two aligned homes");
+        }
         // The builder stripes large tables 64 ways, so even Integer.MAX_VALUE
         // total slots puts at most 2^25 entries in any stripe.
-        if (slots < 1 || slots > ROUTES) throw new IllegalArgumentException("stripe size");
+        if (slots < 1 || slots > ROUTES) {
+            throw new IllegalArgumentException("stripe size");
+        }
         size = slots;
         shift = stripeBits;
         mask = -1L >>> shift;
@@ -119,7 +204,9 @@ final class PackedLedger {
         // Pad just the last group so four lane reads are always legal.
         groups = sets;
         reciprocal = reciprocal(sets);
-        for (int i = 0; i < CHOICES; i++) salts[i] = ThreadLocalRandom.current().nextLong();
+        for (int i = 0; i < CHOICES; i++) {
+            salts[i] = ThreadLocalRandom.current().nextLong();
+        }
         rounded = ticks != 0;
         quantum = rounded ? ONE / ticks : 1;
         // Burst one always starts a new busy period. The first legal
@@ -136,17 +223,31 @@ final class PackedLedger {
         // Preserve unsigned precision without a read/modify/write per pair.
         int highBits = Math.min(64, keyBits) - 8;
         int relativeBits = bits(cost + Local.GRID - 1);
-        boolean clustered = wall && gracePercent == 0 && historyBits == 0 && !raw
-                && slots >= 16384 && cost >= 2 * Local.GRID && relativeBits < timeBits;
-        if (aligned && !clustered) throw new IllegalArgumentException("aligned layout requires regional policy");
-        if (single && !aligned) throw new IllegalArgumentException("requires aligned header");
+        boolean clustered =
+                wall
+                        && gracePercent == 0
+                        && historyBits == 0
+                        && !raw
+                        && slots >= 16384
+                        && cost >= 2 * Local.GRID
+                        && relativeBits < timeBits;
+        if (aligned && !clustered) {
+            throw new IllegalArgumentException("aligned layout requires regional policy");
+        }
+        if (single && !aligned) {
+            throw new IllegalArgumentException("requires aligned header");
+        }
+        reserve = fixed ? new Reserve() : null;
         offsets = single ? routes(groups) : null;
         transfer = single ? new Plan() : null;
         span = aligned ? 8 : clustered ? 6 : 4;
         if (aligned) {
             // The final 16 bytes are either 32 nibbles or, for PRIMARY,
             // 32 two-bit choices, 32 suffix bits and 16 more counters.
-            lines = ByteBuffer.allocateDirect(64 * sets + 63).alignedSlice(64).order(ByteOrder.nativeOrder());
+            lines =
+                    ByteBuffer.allocateDirect(64 * sets + 63)
+                            .alignedSlice(64)
+                            .order(ByteOrder.nativeOrder());
             lanes = null;
             highBits -= 4;
         } else {
@@ -198,7 +299,9 @@ final class PackedLedger {
 
         void rotate(long now) {
             long age = now - start;
-            if (age < span) return;
+            if (age < span) {
+                return;
+            }
             if (age >= 2 * span) {
                 Arrays.fill(recent, 0L);
                 Arrays.fill(prior, 0L);
@@ -218,11 +321,14 @@ final class PackedLedger {
             for (int i = 0; i < 4; i++, h += step) {
                 int word = (int) ((h >>> 6) % recent.length);
                 long mask = 1L << (h & 63);
-                if (write) recent[word] |= mask;
-                else {
+                if (write) {
+                    recent[word] |= mask;
+                } else {
                     a &= (recent[word] & mask) != 0;
                     b &= (prior[word] & mask) != 0;
-                    if (!a && !b) return false;
+                    if (!a && !b) {
+                        return false;
+                    }
                 }
             }
             return a || b;
@@ -254,14 +360,18 @@ final class PackedLedger {
     // ceil(2^40 * floorPowerOfTwo(G) / G). For G <= 2^20 the
     // product error is strictly smaller than the nearest nonzero 1/G gap.
     static long reciprocal(int groups) {
-        if (groups > (1 << 20)) return 0;
+        if (groups > (1 << 20)) {
+            return 0;
+        }
         long numerator = ((long) Integer.highestOneBit(groups)) << 40;
         return (numerator + groups - 1) / groups;
     }
 
     private long restore(int set, long suffix) {
-        long block = reciprocal != 0 ? (set * reciprocal) >>> 40
-                : ((long) set << (64 - shift - suffixBits)) / groups;
+        long block =
+                reciprocal != 0
+                        ? (set * reciprocal) >>> 40
+                        : ((long) set << (64 - shift - suffixBits)) / groups;
         long a = (block << suffixBits) | suffix;
         return group(a) < set ? a + (1L << suffixBits) : a;
     }
@@ -271,18 +381,26 @@ final class PackedLedger {
     }
 
     private void header(int word, long value) {
-        if (lines == null) lanes[word] = value;
-        else lines.putLong(word << 3, value);
+        if (lines == null) {
+            lanes[word] = value;
+        } else {
+            lines.putLong(word << 3, value);
+        }
     }
 
-    private static int sideIndex(int i) { return ((i >>> 5) << 3) + 6 + ((i >>> 4) & 1); }
-    static int side(long tag, int suffix) { return (int) ((tag >>> suffix) << 1) | (int) (tag >>> 8) & 1; }
+    private static int sideIndex(int i) {
+        return ((i >>> 5) << 3) + 6 + ((i >>> 4) & 1);
+    }
+
+    static int side(long tag, int suffix) {
+        return (int) ((tag >>> suffix) << 1) | (int) (tag >>> 8) & 1;
+    }
 
     private int nibble(int i) {
         if (offsets != null) {
-            int w = (i >>> 5)*span;
-            int choice = (int)(header(w+6) >>> (2*(i & 31))) & 3;
-            return choice*2 + ((int)(header(w+7) >>> (i & 31)) & 1);
+            int w = (i >>> 5) * span;
+            int choice = (int) (header(w + 6) >>> (2 * (i & 31))) & 3;
+            return choice * 2 + ((int) (header(w + 7) >>> (i & 31)) & 1);
         }
         return (int) (header(sideIndex(i)) >>> ((i & 15) * 4)) & 15;
     }
@@ -295,14 +413,22 @@ final class PackedLedger {
     // source and nibble can be enumerated without the rest of the key.
     static int[] routes(int groups) {
         int[] v = new int[128];
-        for (int b=0;b<32;b++) {
-            for (int c=1;c<4;c++) {
-                int d = 1 + (int) Long.remainderUnsigned(PrimitiveHotCache.mix(b*4+c),groups-1);
-                for (int j=1;j<c;j++) if (v[4*b+j] == d) {
-                    if (++d == groups) d = 1;
-                    j = 0;
+        for (int b = 0; b < 32; b++) {
+            for (int c = 1; c < 4; c++) {
+                int d =
+                        1
+                                + (int)
+                                        Long.remainderUnsigned(
+                                                PrimitiveHotCache.mix(b * 4 + c), groups - 1);
+                for (int j = 1; j < c; j++) {
+                    if (v[4 * b + j] == d) {
+                        if (++d == groups) {
+                            d = 1;
+                        }
+                        j = 0;
+                    }
                 }
-                v[4*b+c] = d;
+                v[4 * b + c] = d;
             }
         }
         return v;
@@ -315,19 +441,25 @@ final class PackedLedger {
     }
 
     private int lowBucket(int i) {
-        return (int)(header(laneIndex(i)) >>> ((i & 7)*8)) & 31;
+        return (int) (header(laneIndex(i)) >>> ((i & 7) * 8)) & 31;
     }
 
     private int oldHome(int i) {
         if (lines != null) {
             int c = residentChoice(i);
-            if (offsets != null) return c == 0 ? -1 : rotate(i >>> 5,lowBucket(i),c,true);
-            return c < 2 ? -1 : neighbour(i >>> 5,c,groups,true);
+            if (offsets != null) {
+                return c == 0 ? -1 : rotate(i >>> 5, lowBucket(i), c, true);
+            }
+            return c < 2 ? -1 : neighbour(i >>> 5, c, groups, true);
         }
         long high = keys.get(i);
         int choice = (int) (high >>> (suffixBits - 8));
-        if (!raw && choice < 2) return -1;
-        if (local != null) return neighbour(i >>> 5,choice,groups,true);
+        if (!raw && choice < 2) {
+            return -1;
+        }
+        if (local != null) {
+            return neighbour(i >>> 5, choice, groups, true);
+        }
         long tag = (high << 8) | ((lanes[laneIndex(i)] >>> ((i & 7) << 3)) & 255);
         int set = i / WAYS;
         if (raw) {
@@ -346,13 +478,15 @@ final class PackedLedger {
     private void removeRoute(int i) {
         int home = oldHome(i);
         if (home >= 0) {
-            if ((directory[home] & ROUTES) == 0) throw new IllegalStateException("missing route");
+            if ((directory[home] & ROUTES) == 0) {
+                throw new IllegalStateException("missing route");
+            }
             directory[home]--;
         }
     }
 
     private int used(int set) {
-        return local == null ? directory[set] >>> 26 : lengthOf(header(set*span+4));
+        return local == null ? directory[set] >>> 26 : lengthOf(header(set * span + 4));
     }
 
     private int liveMask(int set) {
@@ -365,7 +499,7 @@ final class PackedLedger {
     }
 
     static int digit(long word, int bucket) {
-        return (int)(word >>> (2*bucket)) & 3;
+        return (int) (word >>> (2 * bucket)) & 3;
     }
 
     private static final long LOW = 0x7f7f7f7f7f7f7f7fL;
@@ -386,15 +520,19 @@ final class PackedLedger {
         header(word, (header(word) & ~(255L << offset)) | ((tag & 255) << offset));
         if (lines != null) {
             if (offsets != null) {
-                int w = (i >>> 5)*span, bit = i & 31;
-                header(w+6, (header(w+6) & ~(3L << (2*bit))) | ((tag >>> suffixBits) << (2*bit)));
-                header(w+7, (header(w+7) & ~(1L << bit)) | (((tag >>> 8) & 1) << bit));
+                int w = (i >>> 5) * span, bit = i & 31;
+                header(
+                        w + 6,
+                        (header(w + 6) & ~(3L << (2 * bit))) | ((tag >>> suffixBits) << (2 * bit)));
+                header(w + 7, (header(w + 7) & ~(1L << bit)) | (((tag >>> 8) & 1) << bit));
             } else {
                 int w = sideIndex(i), shift = (i & 15) * 4;
                 header(w, (header(w) & ~(15L << shift)) | ((long) side(tag, suffixBits) << shift));
             }
             keys.put(i, (tag & suffixMask) >>> 9);
-        } else keys.put(i, tag >>> 8);
+        } else {
+            keys.put(i, tag >>> 8);
+        }
     }
 
     private int verify(int start, long candidates, int live, long high) {
@@ -402,9 +540,13 @@ final class PackedLedger {
             int i = start + (Long.numberOfTrailingZeros(candidates) >>> 3);
             if ((live & (1 << (i & 31))) != 0) {
                 if (lines == null) {
-                    if (keys.get(i) == high) return i;
+                    if (keys.get(i) == high) {
+                        return i;
+                    }
                 } else if (nibble(i) == side(high << 8, suffixBits)
-                        && keys.get(i) == ((high << 8) & suffixMask) >>> 9) return i;
+                        && keys.get(i) == ((high << 8) & suffixMask) >>> 9) {
+                    return i;
+                }
             }
             candidates &= candidates - 1;
         }
@@ -418,22 +560,37 @@ final class PackedLedger {
         long b = zeroLanes(header(w + 1) ^ repeated);
         long c = zeroLanes(header(w + 2) ^ repeated);
         long d = zeroLanes(header(w + 3) ^ repeated);
-        if ((a | b | c | d) == 0) return -1;
+        if ((a | b | c | d) == 0) {
+            return -1;
+        }
         int start = set * WAYS, live = liveMask(set), hit;
         long high = tag >>> 8;
-        if (a != 0 && (hit = verify(start, a, live, high)) >= 0) return hit;
-        if (b != 0 && (hit = verify(start + 8, b, live, high)) >= 0) return hit;
-        if (c != 0 && (hit = verify(start + 16, c, live, high)) >= 0) return hit;
+        if (a != 0 && (hit = verify(start, a, live, high)) >= 0) {
+            return hit;
+        }
+        if (b != 0 && (hit = verify(start + 8, b, live, high)) >= 0) {
+            return hit;
+        }
+        if (c != 0 && (hit = verify(start + 16, c, live, high)) >= 0) {
+            return hit;
+        }
         return d == 0 ? -1 : verify(start + 24, d, live, high);
     }
 
     boolean contains(long key) {
         long payload = PrimitiveHotCache.mix(key) >>> shift;
-        if (local != null) return localContains(key,payload);
+        if (reserve != null && reserve.find(payload, group(address(payload, 0))) >= 0) {
+            return true;
+        }
+        if (local != null) {
+            return localContains(key, payload);
+        }
         int home = group(address(payload, 0));
         for (int c = 0; c < (routed(home) ? CHOICES : 2); c++) {
             long a = address(payload, c);
-            if (match(group(a), tag(key, a, c)) >= 0) return true;
+            if (match(group(a), tag(key, a, c)) >= 0) {
+                return true;
+            }
         }
         return false;
     }
@@ -442,6 +599,7 @@ final class PackedLedger {
     // residents. A choice is a permutation so it has exactly one possible
     // destination per source and no destination holds more than WAYS.
     static final long ROUTE_FIELDS = (1L << 33) - 1;
+
     static int references(long word, int c) {
         int field = (int) (word >>> (((c >>> 1) - 1) * 11)) & 2047;
         return (c & 1) == 0 ? field % 33 : field / 33;
@@ -472,43 +630,58 @@ final class PackedLedger {
     // Within a choice the destination and suffix still uniquely identify
     // the source group and therefore the original primary address.
     static final int REGION = 16;
+
     static int neighbour(int source, int c, int groups, boolean reverse) {
-        int delta = switch (c) {
-            case 2 -> 1;
-            case 3 -> 2;
-            case 4 -> 4;
-            case 5 -> 7;
-            case 6 -> 8;
-            case 7 -> 13;
-            default -> throw new IllegalArgumentException("non-fallback choice");
-        };
+        int delta =
+                switch (c) {
+                    case 2 -> 1;
+                    case 3 -> 2;
+                    case 4 -> 4;
+                    case 5 -> 7;
+                    case 6 -> 8;
+                    case 7 -> 13;
+                    default -> throw new IllegalArgumentException("non-fallback choice");
+                };
         int tail = (groups / REGION - 1) * REGION;
         if (source < tail || groups % REGION == 0) {
-            return (source & -REGION) | ((source + (reverse ? -delta : delta)) & (REGION-1));
+            return (source & -REGION) | ((source + (reverse ? -delta : delta)) & (REGION - 1));
         }
         int result = reverse ? source - delta : source + delta;
-        if (result < tail) return result + (groups - tail);
+        if (result < tail) {
+            return result + (groups - tail);
+        }
         return result < groups ? result : result - (groups - tail);
     }
 
     private boolean localContains(long key, long payload) {
         if (offsets != null) {
-            long a = address(payload,0);
-            int home = group(a), b = (int)a & 31;
-            if (match(home,tag(key,a,0)) >= 0) return true;
-            if (digit(header(home*span+(b<16?4:7)),b) == 0) return false;
-            for (int c=1; c<4; c++)
-                if (match(rotate(home,b,c,false),tag(key,a,c)) >= 0) return true;
+            long a = address(payload, 0);
+            int home = group(a), b = (int) a & 31;
+            if (match(home, tag(key, a, 0)) >= 0) {
+                return true;
+            }
+            if (digit(header(home * span + (b < 16 ? 4 : 7)), b) == 0) {
+                return false;
+            }
+            for (int c = 1; c < 4; c++) {
+                if (match(rotate(home, b, c, false), tag(key, a, c)) >= 0) {
+                    return true;
+                }
+            }
             return false;
         }
         for (int j = 0; j < 2; j++) {
-            long a = address(payload,j);
+            long a = address(payload, j);
             int source = group(a);
-            if (match(source, tag(key,a,j)) >= 0) return true;
-            long word = header(source*span+4);
-            for (int c=j+2; c<CHOICES; c+=2) {
-                if (references(word,c) != 0 &&
-                        match(neighbour(source,c,groups,false), tag(key,a,c)) >= 0) return true;
+            if (match(source, tag(key, a, j)) >= 0) {
+                return true;
+            }
+            long word = header(source * span + 4);
+            for (int c = j + 2; c < CHOICES; c += 2) {
+                if (references(word, c) != 0
+                        && match(neighbour(source, c, groups, false), tag(key, a, c)) >= 0) {
+                    return true;
+                }
             }
         }
         return false;
@@ -521,27 +694,155 @@ final class PackedLedger {
     // mixed key instead of hashing again after the dispatch decision.
     long ownedPrimary(long mixed, Plan p) {
         assert offsets != null && nclaims == 0;
-        long retry = local.primary(mixed,p);
-        if (retry == 0) local.publish(p);
+        long retry = local.primary(mixed, p);
+        if (retry == 0) {
+            local.publish(p);
+        }
         return retry;
     }
 
-    boolean clustered() { return local != null; }
+    // Fixed placement. One 16-entry reserve set covers 512 home groups.
+    // Each byte counts physical reserve rows from four possible homes.
+    // Expiration is lazy and cannot clear a sibling's route.
+    private final class Reserve {
+        static final int LIMIT = 16;
+        final byte[] counts = new byte[(groups + 3) >>> 2];
+        final long[] rows = new long[((groups + 511) >>> 9) * 2 * LIMIT];
+
+        int start(int home) {
+            return (home >>> 9) * 2 * LIMIT;
+        }
+
+        int find(long payload, int home) {
+            if (counts[home >>> 2] == 0) {
+                return -1;
+            }
+            int first = start(home);
+            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+                if (rows[i] == payload && rows[i + 1] != 0) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        long insert(long payload, int home, long retry) {
+            int first = start(home);
+            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+                long due = rows[i + 1];
+                if (due > clock) {
+                    retry = Math.min(retry, due - clock);
+                    continue;
+                }
+                if (due != 0) {
+                    int old = group(address(rows[i], 0)) >>> 2;
+                    assert counts[old] > 0;
+                    counts[old]--;
+                    reserveReuses++;
+                }
+                rows[i] = payload;
+                rows[i + 1] = clock + cost;
+                counts[home >>> 2]++;
+                reserveWrites++;
+                return 0;
+            }
+            reserveFull++;
+            refused++;
+            return retry;
+        }
+
+        void translate(long delta) {
+            Arrays.fill(counts, (byte) 0);
+            for (int i = 0; i < rows.length; i += 2) {
+                long t = Math.max(0, rows[i + 1] - delta);
+                rows[i + 1] = t;
+                if (t != 0) {
+                    counts[group(address(rows[i], 0)) >>> 2]++;
+                }
+            }
+        }
+
+        void clear() {
+            Arrays.fill(counts, (byte) 0);
+            Arrays.fill(rows, 0);
+        }
+    }
+
+    // A window caches only immutable addresses. Opaque reads are hints.
+    // The cursor, all routing metadata and membership are reread at commit.
+    private static final java.lang.invoke.VarHandle HEADER =
+            java.lang.invoke.MethodHandles.byteBufferViewVarHandle(
+                    long[].class, ByteOrder.nativeOrder());
+
+    long fixedAddress(long mixed, int c) {
+        return address(mixed >>> shift, c);
+    }
+
+    void hintHeader(long a) {
+        HEADER.getOpaque(lines, (group(a) << 6) + 32);
+    }
+
+    void hintRow(long a) {
+        int set = group(a);
+        long word = (long) HEADER.getOpaque(lines, (set << 6) + 32);
+        int n = lengthOf(word);
+        int slot = n == WAYS ? headOf(word) : n;
+        int i = set * WAYS + slot;
+        if (slot < WAYS && i < size) {
+            LONGS.getOpaque(keys.words, (int) (((long) i * keys.stride) >>> 6));
+        }
+    }
+
+    long ownedFixed(long mixed, long first, long second, Plan p) {
+        assert reserve != null && nclaims == 0;
+        long payload = mixed >>> shift;
+        int home = group(first);
+        int found = reserve.find(payload, home);
+        if (found >= 0) {
+            long wait = reserve.rows[found + 1] - clock;
+            if (wait > 0) {
+                return wait;
+            }
+            reserve.rows[found + 1] = clock + cost;
+            reserveWrites++;
+            return 0;
+        }
+        long wait = local.two(first, second, home, p);
+        if (wait < 0) {
+            return reserve.insert(payload, home, -wait);
+        }
+        if (wait == 0) {
+            local.publish(p);
+        }
+        return wait;
+    }
+
+    boolean clustered() {
+        return local != null;
+    }
 
     // Hints may race a writer. They can only choose which in-bounds word
     // to warm. No hint escapes into membership, rate or placement checks.
     void warm(long key, boolean rows) {
-        if (local == null || lines != null) return;
+        if (local == null || lines != null) {
+            return;
+        }
         long payload = PrimitiveHotCache.mix(key) >>> shift;
-        for (int c=0; c<2; c++) {
-            int set = group(address(payload,c));
-            long word = (long) LONGS.getOpaque(lanes,set*6+4);
-            if (!rows) continue;
+        for (int c = 0; c < 2; c++) {
+            int set = group(address(payload, c));
+            long word = (long) LONGS.getOpaque(lanes, set * 6 + 4);
+            if (!rows) {
+                continue;
+            }
             int n = lengthOf(word);
             int pos = n == WAYS ? headOf(word) : n;
-            if (pos >= WAYS) continue;
-            int i = set*WAYS+pos;
-            if (i < size) LONGS.getOpaque(keys.words,(int)(((long)i*keys.stride) >>> 6));
+            if (pos >= WAYS) {
+                continue;
+            }
+            int i = set * WAYS + pos;
+            if (i < size) {
+                LONGS.getOpaque(keys.words, (int) (((long) i * keys.stride) >>> 6));
+            }
         }
     }
 
@@ -552,6 +853,9 @@ final class PackedLedger {
                 if (local != null) {
                     long delta = clock & -Local.GRID;
                     local.translateAll(delta);
+                    if (reserve != null) {
+                        reserve.translate(delta);
+                    }
                     clock -= delta;
                 } else {
                     translate(clock);
@@ -565,15 +869,27 @@ final class PackedLedger {
         nclaims = 0;
         if (reset) {
             if (local != null) {
-                if (lines == null) Arrays.fill(lanes, 0);
-                else for (int j=0; j<groups*span; j++) header(j,0);
+                if (reserve != null) {
+                    reserve.clear();
+                }
+                if (lines == null) {
+                    Arrays.fill(lanes, 0);
+                } else {
+                    for (int j = 0; j < groups * span; j++) {
+                        header(j, 0);
+                    }
+                }
                 return;
             }
-            if (history != null) history.reset();
+            if (history != null) {
+                history.reset();
+            }
             Arrays.fill(directory, 0);
             Arrays.fill(metadata, (byte) 0);
             Arrays.fill(origins, 0);
-            if (protectedSlots != null) Arrays.fill(protectedSlots, 0);
+            if (protectedSlots != null) {
+                Arrays.fill(protectedSlots, 0);
+            }
         }
     }
 
@@ -590,14 +906,20 @@ final class PackedLedger {
     // Subtract a whole number of quanta so encoded times remain on-grid.
     private void normalize(int set, long now) {
         long age = now - origins[set];
-        if (age < 2 * cost) return;
+        if (age < 2 * cost) {
+            return;
+        }
         long delta = ((age - cost) / quantum) * quantum;
         if (age > (burst + 3L) * cost) {
             int end = set * WAYS + used(set);
-            for (int i = set * WAYS; i < end; i++) removeRoute(i);
+            for (int i = set * WAYS; i < end; i++) {
+                removeRoute(i);
+            }
             directory[set] &= ROUTES; // Preserve routes to other sets.
             metadata[set] = 0;
-            if (protectedSlots != null) protectedSlots[set] = 0;
+            if (protectedSlots != null) {
+                protectedSlots[set] = 0;
+            }
         } else if (directTimes != null && parts == null && directory[set] < 0) {
             long d = delta / quantum;
             int start = set * WAYS;
@@ -608,8 +930,11 @@ final class PackedLedger {
             long d = sub ? delta * ONE : delta / quantum;
             for (int m = liveMask(set); m != 0; m &= m - 1) {
                 int i = set * WAYS + Integer.numberOfTrailingZeros(m);
-                long v = directTimes == null ? times.get(i) : Integer.toUnsignedLong(directTimes[i]);
-                if (v < d && parts != null) parts[i] = 0;
+                long v =
+                        directTimes == null ? times.get(i) : Integer.toUnsignedLong(directTimes[i]);
+                if (v < d && parts != null) {
+                    parts[i] = 0;
+                }
                 putTime(i, Math.max(0, v - d));
             }
         }
@@ -617,15 +942,18 @@ final class PackedLedger {
     }
 
     private void putTime(int i, long value) {
-        if (directTimes == null) times.put(i, value);
-        else {
+        if (directTimes == null) {
+            times.put(i, value);
+        } else {
             assert value == Integer.toUnsignedLong((int) value);
             directTimes[i] = (int) value;
         }
     }
 
     void rebase(long now) {
-        if (!wall) translate(now);
+        if (!wall) {
+            translate(now);
+        }
     }
 
     private void translate(long now) {
@@ -650,7 +978,9 @@ final class PackedLedger {
         int live = liveMask(set);
         int head = metadata[set];
         if (head >= CACHED || burst != 1 || grace != 0) {
-            if (head != UNKNOWN) hint(set, UNKNOWN);
+            if (head != UNKNOWN) {
+                hint(set, UNKNOWN);
+            }
         } else if (live == -1 && head == index) {
             hint(set, (head + 1) & 31);
         } else if (live != bit - 1) {
@@ -659,12 +989,18 @@ final class PackedLedger {
     }
 
     private boolean reserved(int i) {
-        for (int x = 0; x < nclaims; x++) if (claims[x] == i) return true;
+        for (int x = 0; x < nclaims; x++) {
+            if (claims[x] == i) {
+                return true;
+            }
+        }
         return false;
     }
 
     private void reserve(int slot) {
-        if (nclaims == claims.length) claims = Arrays.copyOf(claims, nclaims * 2);
+        if (nclaims == claims.length) {
+            claims = Arrays.copyOf(claims, nclaims * 2);
+        }
         claims[nclaims++] = slot;
     }
 
@@ -676,19 +1012,29 @@ final class PackedLedger {
     // non-full groups. Keep the same choice and defer the actual writes
     // to commit, even for a single request. Any doubt takes the full path.
     private boolean newPrimary(long key, long payload, int home, long now, Plan p) {
-        if (routed(home) || directory[home] < 0) return false;
+        if (routed(home) || directory[home] < 0) {
+            return false;
+        }
         long b = address(payload, 1);
         int other = group(b);
         int last = size / WAYS;
-        if (home >= last || other >= last || directory[other] < 0) return false;
+        if (home >= last || other >= last || directory[other] < 0) {
+            return false;
+        }
         long left = origins[home], right = origins[other];
-        if (now - left >= 2 * cost || now - right >= 2 * cost) return false;
+        if (now - left >= 2 * cost || now - right >= 2 * cost) {
+            return false;
+        }
         long first = tag(key, address(payload, 0), 0);
         long second = tag(key, b, 1);
-        if (match(home, first) >= 0 || match(other, second) >= 0) return false;
+        if (match(home, first) >= 0 || match(other, second) >= 0) {
+            return false;
+        }
         int aFree = ~liveMask(home), bFree = ~liveMask(other);
         boolean takeA = Integer.bitCount(aFree) >= Integer.bitCount(bFree);
-        p.slot = (takeA ? home : other) * WAYS + Integer.numberOfTrailingZeros(takeA ? aFree : bFree);
+        p.slot =
+                (takeA ? home : other) * WAYS
+                        + Integer.numberOfTrailingZeros(takeA ? aFree : bFree);
         p.tag = takeA ? first : second;
         p.time = now + cost - (takeA ? left : right);
         p.residue = p.count = 0;
@@ -704,20 +1050,28 @@ final class PackedLedger {
         long alt = address(payload, 1);
         int other = group(alt);
         int x = metadata[home], y = metadata[other];
-        if ((x | y) >= CACHED || directory[other] >= 0) return false;
+        if ((x | y) >= CACHED || directory[other] >= 0) {
+            return false;
+        }
         long left = origins[home], right = origins[other];
         int i = home * WAYS + x, j = other * WAYS + y;
         long a = left + Integer.toUnsignedLong(directTimes[i]);
         long b = right + Integer.toUnsignedLong(directTimes[j]);
-        if (Math.min(a, b) > now) return false;
+        if (Math.min(a, b) > now) {
+            return false;
+        }
         long first = tag(key, address(payload, 0), 0);
         long second = tag(key, alt, 1);
-        if (match(home, first) >= 0 || match(other, second) >= 0) return false;
+        if (match(home, first) >= 0 || match(other, second) >= 0) {
+            return false;
+        }
         boolean takeFirst = a <= b;
         int set = takeFirst ? home : other;
         long age = now - (takeFirst ? left : right);
         if (age >= 2 * cost) {
-            if (age > 4 * cost) return false;
+            if (age > 4 * cost) {
+                return false;
+            }
             normalize(set, now);
             age = now - origins[set];
         }
@@ -739,14 +1093,22 @@ final class PackedLedger {
         long earliest = Long.MAX_VALUE, bestTag = 0;
         boolean extended = routed(home);
         for (int c = 0; c < CHOICES; c++) {
-            if (c == 2 && best >= 0 && !extended) break;
+            if (c == 2 && best >= 0 && !extended) {
+                break;
+            }
             long a = address(payload, c);
             int set = c == 0 ? home : group(a);
             long code = tag(key, a, c);
-            if (match(set, code) >= 0) return -1;
-            if (c >= 2 && best >= 0) continue;
+            if (match(set, code) >= 0) {
+                return -1;
+            }
+            if (c >= 2 && best >= 0) {
+                continue;
+            }
             int head = metadata[set];
-            if (directory[set] >= 0 || head >= CACHED) return -1;
+            if (directory[set] >= 0 || head >= CACHED) {
+                return -1;
+            }
             int i = set * WAYS + head;
             long due = origins[set] + Integer.toUnsignedLong(directTimes[i]);
             if (due < earliest) {
@@ -764,7 +1126,9 @@ final class PackedLedger {
         }
         int set = best / WAYS;
         if (now - origins[set] >= 2 * cost) {
-            if (now - origins[set] > 4 * cost) return -1;
+            if (now - origins[set] > 4 * cost) {
+                return -1;
+            }
             normalize(set, now);
         }
         p.slot = best;
@@ -780,8 +1144,12 @@ final class PackedLedger {
 
     long prepare(long key, long now, long part, long floor, long cap, long rate, Plan p) {
         if (wall) {
-            if (floor > now) return FixedPointQuota.retryPermit(floor - now, -part, rate);
-            if (local != null) return local.plan(key, p);
+            if (floor > now) {
+                return FixedPointQuota.retryPermit(floor - now, -part, rate);
+            }
+            if (local != null) {
+                return local.plan(key, p);
+            }
             now = clock;
             part = 0;
             floor = 0;
@@ -789,20 +1157,38 @@ final class PackedLedger {
         }
         long payload = PrimitiveHotCache.mix(key) >>> shift;
         int home = group(address(payload, 0));
-        if (directTimes != null && burst == 1 && !rounded && !sub && parts == null
-                && grace == 0 && history == null && nclaims == 0 && floor <= now && directory[home] < 0) {
-            if (!routed(home) && pair(key, payload, home, now, p)) return 0;
+        if (directTimes != null
+                && burst == 1
+                && !rounded
+                && !sub
+                && parts == null
+                && grace == 0
+                && history == null
+                && nclaims == 0
+                && floor <= now
+                && directory[home] < 0) {
+            if (!routed(home) && pair(key, payload, home, now, p)) {
+                return 0;
+            }
             long result = ordered(key, payload, home, now, rate, p);
-            if (result >= 0) return result;
+            if (result >= 0) {
+                return result;
+            }
         }
-        if (wall && history == null && nclaims == 0 && newPrimary(key, payload, home, now, p)) return 0;
-        if (history != null) history.rotate(now);
+        if (wall && history == null && nclaims == 0 && newPrimary(key, payload, home, now, p)) {
+            return 0;
+        }
+        if (history != null) {
+            history.rotate(now);
+        }
         int best = -1, choice = 0, most = 0;
         long bestTag = 0, earliest = Long.MAX_VALUE;
         boolean hit = false;
         long firstReady = Long.MIN_VALUE;
         for (int c = 0; c < CHOICES; c++) {
-            if (c == 2 && best >= 0 && !routed(home)) break;
+            if (c == 2 && best >= 0 && !routed(home)) {
+                break;
+            }
             long a = address(payload, c);
             int set = c == 0 ? home : group(a);
             normalize(set, now);
@@ -819,13 +1205,17 @@ final class PackedLedger {
                 hit = true;
                 break;
             }
-            if (c >= 2 && best >= 0) continue;
+            if (c >= 2 && best >= 0) {
+                continue;
+            }
             int start = set * WAYS;
             int length = Math.min(WAYS, size - start);
             int vacancies = ~liveMask(set) & (-1 >>> (WAYS - length));
             for (int x = 0; x < nclaims; x++) {
                 int r = claims[x] - start;
-                if (r >= 0 && r < length) vacancies &= ~(1 << r);
+                if (r >= 0 && r < length) {
+                    vacancies &= ~(1 << r);
+                }
             }
             int free = Integer.bitCount(vacancies);
             int candidate = free == 0 ? -1 : start + Integer.numberOfTrailingZeros(vacancies);
@@ -840,14 +1230,18 @@ final class PackedLedger {
                     earliest = Math.min(earliest, due);
                     continue;
                 }
-                if (most == 1 && due < firstReady) most = 0;
+                if (most == 1 && due < firstReady) {
+                    most = 0;
+                }
                 firstReady = due;
                 free = 1;
             } else if (free == 0) {
                 if (full && head < UNKNOWN) {
                     int i = start + (head & 31);
                     long due = deadline(i);
-                    if (protectedSlots != null && (protectedSlots[set] & (1 << (head & 31))) != 0) due += grace;
+                    if (protectedSlots != null && (protectedSlots[set] & (1 << (head & 31))) != 0) {
+                        due += grace;
+                    }
                     // Strict comparison so ties with different residues are scanned.
                     if (due > now) {
                         earliest = Math.min(earliest, due);
@@ -858,9 +1252,13 @@ final class PackedLedger {
                 int minIndex = -1;
                 for (int m = liveMask(set); m != 0; m &= m - 1) {
                     int i = start + Integer.numberOfTrailingZeros(m);
-                    if (reserved(i)) continue;
+                    if (reserved(i)) {
+                        continue;
+                    }
                     long due = deadline(i);
-                    if (protectedSlots != null && (protectedSlots[set] & (1 << (i % WAYS))) != 0) due += grace;
+                    if (protectedSlots != null && (protectedSlots[set] & (1 << (i % WAYS))) != 0) {
+                        due += grace;
+                    }
                     if (later(due, residue(i), now, part)) {
                         if (due < minimum) {
                             minimum = due;
@@ -875,7 +1273,9 @@ final class PackedLedger {
                     }
                 }
                 earliest = Math.min(earliest, minimum);
-                if (full && free == 0) hint(set, CACHED + (minIndex & 31));
+                if (full && free == 0) {
+                    hint(set, CACHED + (minIndex & 31));
+                }
             }
             if (free > most) {
                 most = free;
@@ -886,8 +1286,12 @@ final class PackedLedger {
         }
         if (best < 0) {
             refused++;
-            if (wall && earliest != Long.MAX_VALUE) return Math.max(1, earliest - now);
-            return earliest == Long.MAX_VALUE ? 1 : Math.max(1, FixedPointQuota.retry(earliest - now + 1, rate));
+            if (wall && earliest != Long.MAX_VALUE) {
+                return Math.max(1, earliest - now);
+            }
+            return earliest == Long.MAX_VALUE
+                    ? 1
+                    : Math.max(1, FixedPointQuota.retry(earliest - now + 1, rate));
         }
         long tat = hit ? deadline(best) : 0;
         int fraction = hit ? residue(best) : 0;
@@ -908,19 +1312,30 @@ final class PackedLedger {
         // During a run of fewer than B debits since an empty anchor,
         // admission is always legal even if the anchor was rounded up.
         if (wall) {
-            if (tat > now) return tat - now;
+            if (tat > now) {
+                return tat - now;
+            }
         } else if (k >= cap / ONE) {
             long wait = FixedPointQuota.retryPermit(next - now - cap, fraction - part, rate);
-            if (wait != 0) return wait;
+            if (wait != 0) {
+                return wait;
+            }
         }
         int set = best / WAYS;
         long relative = next - origins[set];
-        p.time = sub ? relative * ONE + fraction : !rounded ? relative :
-                (relative + quantum - 1 + (rounded && fraction > 0 ? 1 : 0)) / quantum;
+        p.time =
+                sub
+                        ? relative * ONE + fraction
+                        : !rounded
+                                ? relative
+                                : (relative + quantum - 1 + (rounded && fraction > 0 ? 1 : 0))
+                                        / quantum;
         p.residue = fraction;
         p.count = Math.min(k, burst - 1);
-        p.repeat = fresh && ((hit && later(deadline(best) + grace, residue(best), now, part))
-                || (history != null && history.touch(key, false)));
+        p.repeat =
+                fresh
+                        && ((hit && later(deadline(best) + grace, residue(best), now, part))
+                                || (history != null && history.touch(key, false)));
         p.insert = !hit;
         p.replace = !hit && (best & 31) < used(set);
         p.slot = best;
@@ -939,34 +1354,49 @@ final class PackedLedger {
         // A batch may skip an unselected alternative. Append the selected
         // records densely in the SAME set. Replacements and hits never move.
         boolean append = p.insert && !p.replace;
-        if (append) i = set * WAYS + used(set);
+        if (append) {
+            i = set * WAYS + used(set);
+        }
         int bit = 1 << (i % WAYS);
-        if (p.replace) removeRoute(i);
+        if (p.replace) {
+            removeRoute(i);
+        }
         if (p.insert && p.secondary) {
             int home = group(address(PrimitiveHotCache.mix(key) >>> shift, 0));
             directory[home]++;
         }
-        if (history != null) history.touch(key, true);
+        if (history != null) {
+            history.touch(key, true);
+        }
         storeKey(i, p.tag);
         putTime(i, p.time);
-        if (parts != null) parts[i] = p.residue;
-        if (counts != null) counts.put(i, p.count);
+        if (parts != null) {
+            parts[i] = p.residue;
+        }
+        if (counts != null) {
+            counts.put(i, p.count);
+        }
         appending(set, i & 31, bit);
-        if (append) directory[set] += ONE_SLOT;
+        if (append) {
+            directory[set] += ONE_SLOT;
+        }
         if (protectedSlots != null) {
             protectedSlots[set] = (protectedSlots[set] & ~bit) | (p.repeat ? bit : 0);
         }
-        if (p.replace) reclaims++;
-        if (p.secondary) overflow++;
+        if (p.replace) {
+            reclaims++;
+        }
+        if (p.secondary) {
+            overflow++;
+        }
         writes++;
     }
 
     /**
-     * Large static wall clocks, burst one, no grace. Four tag words, a
-     * descriptor and the absolute FIFO head deadline are contiguous. Bits
-     * 0..32 hold six counts, 33..39 the prefix/head, 40..63 the base
-     * in 2^40 ns units. A global translation resets all bases to zero.
-     * The rest of each identity and its exact deadline share one packed row.
+     * Large static wall clocks, burst one, no grace. Four tag words, a descriptor and the absolute
+     * FIFO head deadline are contiguous. Bits 0..32 hold six counts, 33..39 the prefix/head, 40..63
+     * the base in 2^40 ns units. A global translation resets all bases to zero. The rest of each
+     * identity and its exact deadline share one packed row.
      */
     private final class Local {
         static final long GRID = 1L << 40;
@@ -981,25 +1411,36 @@ final class PackedLedger {
         private long moveBase(int set, long word, long base) {
             long delta = base - (word & -GRID);
             int start = set * WAYS, end = start + lengthOf(word);
-            for (int i = start; i < end; i++) times.put(i, Math.max(0L, times.get(i) - delta));
+            for (int i = start; i < end; i++) {
+                times.put(i, Math.max(0L, times.get(i) - delta));
+            }
             return base | (word & FLAGS);
         }
 
         void translateAll(long delta) {
             for (int s = 0; s < groups; s++) {
-                int k = s*span+4;
+                int k = s * span + 4;
                 long word = moveBase(s, header(k), delta);
                 header(k, word & FLAGS);
-                header(k+1, Math.max(0L, header(k+1) - delta));
+                header(k + 1, Math.max(0L, header(k + 1) - delta));
             }
         }
 
         long plan(long key, Plan p) {
-            if (offsets != null) return primary(PrimitiveHotCache.mix(key),p);
+            if (reserve != null) {
+                throw new IllegalStateException("fixed placement requires its owner");
+            }
+            if (offsets != null) {
+                return primary(PrimitiveHotCache.mix(key), p);
+            }
             long payload = PrimitiveHotCache.mix(key) >>> shift;
             long first = address(payload, 0), second = address(payload, 1);
-            int home = group(first), other = group(second);
-            long left = header(home*span+4), right = header(other*span+4);
+            return two(first, second, group(first), p);
+        }
+
+        private long two(long first, long second, int home, Plan p) {
+            int other = group(second);
+            long left = header(home * span + 4), right = header(other * span + 4);
             boolean extended = ((left | right) & ROUTE_FIELDS) != 0;
             long now = clock;
             int best = -1, most = 0, choice = 0;
@@ -1007,33 +1448,44 @@ final class PackedLedger {
             for (int c = 0; c < CHOICES; c++) {
                 boolean firstSide = (c & 1) == 0;
                 long src = firstSide ? left : right;
-                boolean check = c < 2 || references(src,c) != 0;
+                boolean check = c < 2 || references(src, c) != 0;
                 if (c >= 2 && best >= 0) {
-                    if (!extended) break;
-                    if (!check) continue;
+                    if (!extended) {
+                        break;
+                    }
+                    if (!check) {
+                        continue;
+                    }
                 }
                 long a = firstSide ? first : second;
                 int source = firstSide ? home : other;
-                int set = c < 2 ? source : neighbour(source,c,groups,false);
-                long word = c < 2 ? src : header(set*span+4);
-                long code = tag(key, a, c);
+                int set = c < 2 ? source : neighbour(source, c, groups, false);
+                long word = c < 2 ? src : header(set * span + 4);
+                long code = (a & suffixMask) | ((long) c << suffixBits);
                 if (check) {
                     int index = match(set, code);
                     if (index >= 0) {
-                        if (reserved(index)) { refused++; return 1; }
+                        if (reserved(index)) {
+                            refused++;
+                            return 1;
+                        }
                         long wait = due(index, word) - now;
-                        if (wait > 0) return wait;
+                        if (wait > 0) {
+                            return wait;
+                        }
                         return select(p, index, code, c, false, false);
                     }
                 }
-                if (c >= 2 && best >= 0) continue;
+                if (c >= 2 && best >= 0) {
+                    continue;
+                }
                 int start = set * WAYS;
                 int used = lengthOf(word);
                 int head = headOf(word);
                 int candidate, free;
                 long oldest = Long.MAX_VALUE;
                 if (used == WAYS && head < CACHED && nclaims == 0) {
-                    oldest = header(set*span+5);
+                    oldest = header(set * span + 5);
                     if (oldest > now) {
                         earliest = Math.min(earliest, oldest);
                         continue;
@@ -1045,18 +1497,26 @@ final class PackedLedger {
                     int empty = (int) ((1L << length) - (1L << used));
                     for (int j = 0; j < nclaims; j++) {
                         int rel = claims[j] - start;
-                        if (rel >= 0 && rel < length) empty &= ~(1 << rel);
+                        if (rel >= 0 && rel < length) {
+                            empty &= ~(1 << rel);
+                        }
                     }
                     free = Integer.bitCount(empty);
                     candidate = start + Integer.numberOfTrailingZeros(empty);
                     if (free == 0) {
                         for (int i = start; i < start + used; i++) {
-                            if (reserved(i)) continue;
+                            if (reserved(i)) {
+                                continue;
+                            }
                             long when = due(i, word);
-                            if (when > now) earliest = Math.min(earliest, when);
-                            else {
+                            if (when > now) {
+                                earliest = Math.min(earliest, when);
+                            } else {
                                 free++;
-                                if (when < oldest) { oldest = when; candidate = i; }
+                                if (when < oldest) {
+                                    oldest = when;
+                                    candidate = i;
+                                }
                             }
                         }
                     }
@@ -1070,8 +1530,14 @@ final class PackedLedger {
                 }
             }
             if (best < 0) {
+                long retry = earliest == Long.MAX_VALUE ? 1 : earliest - now;
+                // Only exhaustion can consult the reserve. A resident's
+                // positive delay must never become a second grant.
+                if (reserve != null) {
+                    return -retry;
+                }
                 refused++;
-                return earliest == Long.MAX_VALUE ? 1 : earliest - now;
+                return retry;
             }
             return select(p, best, bestTag, choice, true, (best & 31) < used(best >>> 5));
         }
@@ -1079,43 +1545,55 @@ final class PackedLedger {
         // A zero bucket proves absence outside home. An occupied
         // bucket requires checking every possible alternative for a hit.
         private long primary(long mixed, Plan p) {
-            long a = address(mixed >>> shift,0);
-            int home = group(a), bucket = (int)a & 31;
-            long first = header(home*span+4);
-            boolean extended = digit(bucket<16 ? first : header(home*span+7),bucket) != 0;
+            long a = address(mixed >>> shift, 0);
+            int home = group(a), bucket = (int) a & 31;
+            long first = header(home * span + 4);
+            boolean extended = digit(bucket < 16 ? first : header(home * span + 7), bucket) != 0;
             long now = clock;
             int best = -1, most = 0, choice = 0;
             long bestTag = 0, earliest = Long.MAX_VALUE, chosenTime = Long.MAX_VALUE;
             lookups++;
             p.relocate = false;
-            for (int c=0; c<4; c++) {
+            for (int c = 0; c < 4; c++) {
                 if (c == 1 && !extended && best >= 0) {
                     homeOnly++;
-                    if ((best & 31) >= lengthOf(first) || residentChoice(best) == 0) localOnly++;
+                    if ((best & 31) >= lengthOf(first) || residentChoice(best) == 0) {
+                        localOnly++;
+                    }
                     break;
                 }
-                int set = c == 0 ? home : rotate(home,bucket,c,false);
-                long word = c == 0 ? first : header(set*span+4);
-                long code = (a & suffixMask) | ((long)c << suffixBits);
+                int set = c == 0 ? home : rotate(home, bucket, c, false);
+                long word = c == 0 ? first : header(set * span + 4);
+                long code = (a & suffixMask) | ((long) c << suffixBits);
                 probes++;
                 if (c == 0 || extended) {
-                    int index = match(set,code);
+                    int index = match(set, code);
                     if (index >= 0) {
-                        if (c == 0) { homeOnly++; localOnly++; }
-                        if (reserved(index)) { refused++; return 1; }
-                        long wait = due(index,word) - now;
-                        if (wait > 0) return wait;
-                        return select(p,index,code,c,false,false);
+                        if (c == 0) {
+                            homeOnly++;
+                            localOnly++;
+                        }
+                        if (reserved(index)) {
+                            refused++;
+                            return 1;
+                        }
+                        long wait = due(index, word) - now;
+                        if (wait > 0) {
+                            return wait;
+                        }
+                        return select(p, index, code, c, false, false);
                     }
                 }
-                if (c != 0 && best >= 0 && choice == 0) continue;
+                if (c != 0 && best >= 0 && choice == 0) {
+                    continue;
+                }
                 int start = set * WAYS;
                 int used = lengthOf(word);
                 int head = headOf(word);
                 int candidate, free;
                 long oldest = Long.MAX_VALUE;
                 if (used == WAYS && head < CACHED && nclaims == 0) {
-                    oldest = header(set*span+5);
+                    oldest = header(set * span + 5);
                     if (oldest > now) {
                         earliest = Math.min(earliest, oldest);
                         continue;
@@ -1127,18 +1605,26 @@ final class PackedLedger {
                     int empty = (int) ((1L << length) - (1L << used));
                     for (int j = 0; j < nclaims; j++) {
                         int rel = claims[j] - start;
-                        if (rel >= 0 && rel < length) empty &= ~(1 << rel);
+                        if (rel >= 0 && rel < length) {
+                            empty &= ~(1 << rel);
+                        }
                     }
                     free = Integer.bitCount(empty);
                     candidate = start + Integer.numberOfTrailingZeros(empty);
                     if (free == 0) {
                         for (int i = start; i < start + used; i++) {
-                            if (reserved(i)) continue;
+                            if (reserved(i)) {
+                                continue;
+                            }
                             long when = due(i, word);
-                            if (when > now) earliest = Math.min(earliest, when);
-                            else {
+                            if (when > now) {
+                                earliest = Math.min(earliest, when);
+                            } else {
                                 free++;
-                                if (when < oldest) { oldest = when; candidate = i; }
+                                if (when < oldest) {
+                                    oldest = when;
+                                    candidate = i;
+                                }
                             }
                         }
                     }
@@ -1151,7 +1637,9 @@ final class PackedLedger {
                     chosenTime = used == WAYS ? oldest : Long.MIN_VALUE;
                 }
             }
-            if (best < 0 && nclaims == 0 && relocate(home,bucket,a,p)) return 0;
+            if (best < 0 && nclaims == 0 && relocate(home, bucket, a, p)) {
+                return 0;
+            }
             if (best < 0) {
                 refused++;
                 return earliest == Long.MAX_VALUE ? 1 : earliest - now;
@@ -1163,41 +1651,61 @@ final class PackedLedger {
         // Copy a primary resident to one legal alternate and reuse its
         // exact slot. A failed bounded search leaves the table unchanged.
         private boolean relocate(int home, int bucket, long address, Plan p) {
-            for (int c=0; c<4; c++) {
-                int set = rotate(home,bucket,c,false);
-                int first = set*32, n = used(set);
-                int head = headOf(header(set*span+4));
-                for (int j=0;j<n;j++) {
-                    int i = first + ((j + (head<32 ? head : 0)) & 31);
-                    if (residentChoice(i) != 0) continue;
+            for (int c = 0; c < 4; c++) {
+                int set = rotate(home, bucket, c, false);
+                int first = set * 32, n = used(set);
+                int head = headOf(header(set * span + 4));
+                for (int j = 0; j < n; j++) {
+                    int i = first + ((j + (head < 32 ? head : 0)) & 31);
+                    if (residentChoice(i) != 0) {
+                        continue;
+                    }
                     int b = lowBucket(i);
-                    if (c == 0 && b == bucket) continue;
-                    for (int d=1;d<4;d++) {
-                        int alt = rotate(set,b,d,false);
+                    if (c == 0 && b == bucket) {
+                        continue;
+                    }
+                    for (int d = 1; d < 4; d++) {
+                        int alt = rotate(set, b, d, false);
                         int dest = alt * 32;
-                        long word = header(alt*span+4);
+                        long word = header(alt * span + 4);
                         int used = lengthOf(word);
-                        boolean replace = used == Math.min(32,size-dest);
+                        boolean replace = used == Math.min(32, size - dest);
                         if (replace) {
                             int x = headOf(word);
                             if (used == 32 && x < 32) {
-                                if (header(alt*span+5)>clock) continue;
+                                if (header(alt * span + 5) > clock) {
+                                    continue;
+                                }
                                 dest += x;
                             } else {
-                                int k=0;
-                                while (k < used && due(dest+k,word)>clock) k++;
-                                if (k==used) continue;
+                                int k = 0;
+                                while (k < used && due(dest + k, word) > clock) {
+                                    k++;
+                                }
+                                if (k == used) {
+                                    continue;
+                                }
                                 dest += k;
                             }
-                        } else dest += used;
-                        long suffix = (keys.get(i)<<9) | ((long)(nibble(i)&1)<<8)
-                                | ((header(laneIndex(i)) >>> ((i&7)*8)) & 255);
+                        } else {
+                            dest += used;
+                        }
+                        long suffix =
+                                (keys.get(i) << 9)
+                                        | ((long) (nibble(i) & 1) << 8)
+                                        | ((header(laneIndex(i)) >>> ((i & 7) * 8)) & 255);
                         transfer.slot = dest;
-                        transfer.tag = suffix | ((long)d << suffixBits);
-                        transfer.time = due(i,header(set*span+4));
+                        transfer.tag = suffix | ((long) d << suffixBits);
+                        transfer.time = due(i, header(set * span + 4));
                         transfer.secondary = transfer.insert = true;
                         transfer.replace = replace;
-                        select(p,i,(address & suffixMask) | ((long)c << suffixBits),c,true,true);
+                        select(
+                                p,
+                                i,
+                                (address & suffixMask) | ((long) c << suffixBits),
+                                c,
+                                true,
+                                true);
                         p.relocate = true;
                         return true;
                     }
@@ -1218,10 +1726,12 @@ final class PackedLedger {
         }
 
         private void change(int set, int choice, boolean add) {
-            int k = neighbour(set,choice,groups,true)*span+4;
+            int k = neighbour(set, choice, groups, true) * span + 4;
             long word = header(k);
-            int count = references(word,choice);
-            if (add ? count >= WAYS : count == 0) throw new IllegalStateException("invalid routing count");
+            int count = references(word, choice);
+            if (add ? count >= WAYS : count == 0) {
+                throw new IllegalStateException("invalid routing count");
+            }
             long step = linkUnit(choice);
             header(k, add ? word + step : word - step);
         }
@@ -1231,37 +1741,45 @@ final class PackedLedger {
         private int recount(int home, int bucket, int victim) {
             int found = 0;
             repairs++;
-            for (int c=1;c<4;c++) {
-                int set = rotate(home,bucket,c,false);
-                int end = set*32 + used(set);
-                for (int i=set*32;i<end;i++) {
-                    if (i != victim && lowBucket(i) == bucket && residentChoice(i) == c)
-                        if (++found == 3) return 3;
+            for (int c = 1; c < 4; c++) {
+                int set = rotate(home, bucket, c, false);
+                int end = set * 32 + used(set);
+                for (int i = set * 32; i < end; i++) {
+                    if (i != victim && lowBucket(i) == bucket && residentChoice(i) == c) {
+                        if (++found == 3) {
+                            return 3;
+                        }
+                    }
                 }
             }
             return found;
         }
 
         private void adjust(int set, int bucket, int choice, int victim, boolean add) {
-            int home = rotate(set,bucket,choice,true), k = home*span+(bucket<16?4:7);
+            int home = rotate(set, bucket, choice, true), k = home * span + (bucket < 16 ? 4 : 7);
             long word = header(k);
-            int count = digit(word,bucket);
-            if (!add && count == 0) throw new IllegalStateException("missing spill");
-            int next = add ? Math.min(3,count+1) :
-                    count == 3 ? recount(home,bucket,victim) : count-1;
-            header(k,(word & ~(3L << (bucket*2))) | ((long) next << (bucket*2)));
+            int count = digit(word, bucket);
+            if (!add && count == 0) {
+                throw new IllegalStateException("missing spill");
+            }
+            int next =
+                    add
+                            ? Math.min(3, count + 1)
+                            : count == 3 ? recount(home, bucket, victim) : count - 1;
+            header(k, (word & ~(3L << (bucket * 2))) | ((long) next << (bucket * 2)));
         }
 
         // A shift never changes a resident's group, bucket or route.
         // Copy all fields before filling the final hole. There is no
         // observer inside this single-owner commit.
         private void copyRow(int src, int dst) {
-            long code = (keys.get(src) << 9)
-                    | ((long)(nibble(src)&1) << 8)
-                    | ((header(laneIndex(src)) >>> ((src&7)*8)) & 255)
-                    | ((long)residentChoice(src) << suffixBits);
-            storeKey(dst,code);
-            times.put(dst,times.get(src));
+            long code =
+                    (keys.get(src) << 9)
+                            | ((long) (nibble(src) & 1) << 8)
+                            | ((header(laneIndex(src)) >>> ((src & 7) * 8)) & 255)
+                            | ((long) residentChoice(src) << suffixBits);
+            storeKey(dst, code);
+            times.put(dst, times.get(src));
         }
 
         // The other n-1 rows are ordered. The replacement can have
@@ -1269,18 +1787,22 @@ final class PackedLedger {
         // slow path. No shift may cross a partial group's prefix.
         private int insertionHole(int set, int i, int n, int head, long time) {
             int start = set * WAYS;
-            int rank = (i-head) & 31;
+            int rank = (i - head) & 31;
             while (rank > 0) {
-                int prev = start + ((i-1) & 31);
-                if (times.get(prev) <= time) break;
-                copyRow(prev,i);
+                int prev = start + ((i - 1) & 31);
+                if (times.get(prev) <= time) {
+                    break;
+                }
+                copyRow(prev, i);
                 i = prev;
                 rank--;
             }
-            while (rank+1 < n) {
-                int next = start + ((i+1) & 31);
-                if (times.get(next) >= time) break;
-                copyRow(next,i);
+            while (rank + 1 < n) {
+                int next = start + ((i + 1) & 31);
+                if (times.get(next) >= time) {
+                    break;
+                }
+                copyRow(next, i);
                 i = next;
                 rank++;
             }
@@ -1298,14 +1820,22 @@ final class PackedLedger {
             int before = p.replace ? residentChoice(i) : 0;
             int after = (int) (p.tag >>> suffixBits);
             if (p.insert && offsets != null) {
-                int old = before == 0 ? 0 : lowBucket(i), fresh = (int)p.tag & 31;
+                int old = before == 0 ? 0 : lowBucket(i), fresh = (int) p.tag & 31;
                 if (before != after || old != fresh) {
-                    if (before != 0) adjust(set,old,before,i,false);
-                    if (after != 0) adjust(set,fresh,after,i,true);
+                    if (before != 0) {
+                        adjust(set, old, before, i, false);
+                    }
+                    if (after != 0) {
+                        adjust(set, fresh, after, i, true);
+                    }
                 }
             } else if (p.insert && before != after) {
-                if (before >= 2) change(set,before,false);
-                if (after >= 2) change(set,after,true);
+                if (before >= 2) {
+                    change(set, before, false);
+                }
+                if (after >= 2) {
+                    change(set, after, true);
+                }
             }
             long word = header(k);
             long base = word & -GRID;
@@ -1317,21 +1847,25 @@ final class PackedLedger {
             int head = headOf(word);
             if (offsets != null) {
                 assert head < CACHED;
-                if (append) n++;
+                if (append) {
+                    n++;
+                }
                 if (p == transfer) {
                     // A moved debt can precede existing debts.
-                    i = insertionHole(set,i,n,head,p.time-base);
+                    i = insertionHole(set, i, n, head, p.time - base);
                 } else if (!append) {
                     // New debits are newest. Advance a full ring cheaply
                     // even when a relocation left a near-head hole.
                     if (n == WAYS) {
                         while ((i & 31) != head) {
-                            int prev = set * WAYS + ((i-1) & 31);
-                            copyRow(prev,i);
+                            int prev = set * WAYS + ((i - 1) & 31);
+                            copyRow(prev, i);
                             i = prev;
                         }
-                        head = (head+1) & 31;
-                    } else i = insertionHole(set,i,n,head,p.time-base);
+                        head = (head + 1) & 31;
+                    } else {
+                        i = insertionHole(set, i, n, head, p.time - base);
+                    }
                 }
             } else if (append) {
                 n++;
@@ -1342,11 +1876,17 @@ final class PackedLedger {
             }
             storeKey(i, p.tag);
             times.put(i, p.time - base);
-            if (n == WAYS && head < CACHED) header(k+1, due(set*WAYS+head, word));
-            header(k, (word & ~(127L << 33)) | stateOf(n,head));
+            if (n == WAYS && head < CACHED) {
+                header(k + 1, due(set * WAYS + head, word));
+            }
+            header(k, (word & ~(127L << 33)) | stateOf(n, head));
             if (p != transfer) {
-                if (p.replace && (!p.relocate || transfer.replace)) reclaims++;
-                if (p.secondary) overflow++;
+                if (p.replace && (!p.relocate || transfer.replace)) {
+                    reclaims++;
+                }
+                if (p.secondary) {
+                    overflow++;
+                }
                 writes++;
             }
         }

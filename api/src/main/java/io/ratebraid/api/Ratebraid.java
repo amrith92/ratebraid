@@ -40,12 +40,13 @@ public final class Ratebraid {
         }
 
         this.policySet = compiled;
-        RatebraidLimiter.Builder engineBuilder = RatebraidLimiter.builder()
-                .withShardCapacity(builder.shardCapacity)
-                .withSketch(builder.sketchDepth, builder.sketchWidth)
-                .withRotationPeriod(builder.rotationPeriod)
-                .withEmptyStart(builder.emptyOnStart)
-                .withMaxPolicies(builder.maxPolicies);
+        RatebraidLimiter.Builder engineBuilder =
+                RatebraidLimiter.builder()
+                        .withShardCapacity(builder.shardCapacity)
+                        .withSketch(builder.sketchDepth, builder.sketchWidth)
+                        .withRotationPeriod(builder.rotationPeriod)
+                        .withEmptyStart(builder.emptyOnStart)
+                        .withMaxPolicies(builder.maxPolicies);
         if (builder.eliminateBudgets) {
             engineBuilder.withPolicies(List.of());
         } else {
@@ -60,7 +61,11 @@ public final class Ratebraid {
             engineBuilder.withPinnedWaitSpins(builder.pinnedWaitSpins);
         }
         if (builder.packedTicks >= 0) {
-            engineBuilder.withPackedLedger(builder.exactSlots, builder.packedTicks, builder.returnGrace, builder.historyBits);
+            engineBuilder.withPackedLedger(
+                    builder.exactSlots,
+                    builder.packedTicks,
+                    builder.returnGrace,
+                    builder.historyBits);
         } else if (builder.exactSlots > 0) {
             engineBuilder.withExactLedger(builder.exactSlots);
         }
@@ -76,17 +81,24 @@ public final class Ratebraid {
         } else if (builder.conservationEscrow) {
             engineBuilder.withConservationEscrow(builder.escrowWorkers);
         } else if (builder.escrowWorkers > 0) {
-            engineBuilder.withLocalEscrow(builder.escrowWorkers, builder.escrowReclaim, builder.adaptiveEscrow,
+            engineBuilder.withLocalEscrow(
+                    builder.escrowWorkers,
+                    builder.escrowReclaim,
+                    builder.adaptiveEscrow,
                     builder.minimumBurstPerWorker);
         }
         this.limiter = engineBuilder.build();
-        this.admissionPlan = builder.eliminateBudgets
-                ? compiled.optimizedAdmissionPlan(limiter, hasher) : compiled.admissionPlan(limiter, hasher);
+        this.admissionPlan =
+                builder.eliminateBudgets
+                        ? compiled.optimizedAdmissionPlan(limiter, hasher)
+                        : compiled.admissionPlan(limiter, hasher);
     }
 
     public RateLimitResult check(RequestContext ctx) {
         long retry = checkNanos(ctx);
-        return retry == 0L ? RateLimitResult.allowed() : RateLimitResult.blocked(RetryAfter.ofNanos(retry));
+        return retry == 0L
+                ? RateLimitResult.allowed()
+                : RateLimitResult.blocked(RetryAfter.ofNanos(retry));
     }
 
     /** Primitive result: zero means admitted, positive is retry delay. */
@@ -117,17 +129,24 @@ public final class Ratebraid {
     }
 
     private static PolicyContext context(RequestContext ctx) {
-        return new PolicyContext(ctx.ip(), ctx.route(), ctx.attributes(), ctx.headers(), ctx.geo(), ctx.routeGroups());
-    }
-
-    public List<PolicyDecision> evaluatePolicies(RequestContext ctx) {
-        PolicyContext context = new PolicyContext(
+        return new PolicyContext(
                 ctx.ip(),
                 ctx.route(),
                 ctx.attributes(),
                 ctx.headers(),
                 ctx.geo(),
                 ctx.routeGroups());
+    }
+
+    public List<PolicyDecision> evaluatePolicies(RequestContext ctx) {
+        PolicyContext context =
+                new PolicyContext(
+                        ctx.ip(),
+                        ctx.route(),
+                        ctx.attributes(),
+                        ctx.headers(),
+                        ctx.geo(),
+                        ctx.routeGroups());
         return policySet.evaluate(context);
     }
 
@@ -232,21 +251,22 @@ public final class Ratebraid {
         }
 
         /**
-         * Opt into fixed-point keyed storage. Slots are per policy across stripes,
-         * overriding withShardCapacity. withSketch sizes the overflow ledger.
+         * Opt into fixed-point keyed storage. Slots are per policy across stripes, overriding
+         * withShardCapacity. withSketch sizes the overflow ledger.
          */
         public Builder withExactLedger(int slots) {
-            if (slots <= 0) throw new IllegalArgumentException("exact slots must be positive");
+            if (slots <= 0) {
+                throw new IllegalArgumentException("exact slots must be positive");
+            }
             packedTicks = -1;
             exactSlots = slots;
             return withConservationLedger();
         }
 
         /**
-         * Exact identities and bounded secondary placement. Zero ticks preserves
-         * full clock precision. A positive divisor of one billion rounds the
-         * debt anchor up to that many ticks per permit. Optional grace reserves
-         * a recurring key for a quarter permit beyond expiry.
+         * Exact identities and bounded secondary placement. Zero ticks preserves full clock
+         * precision. A positive divisor of one billion rounds the debt anchor up to that many ticks
+         * per permit. Optional grace reserves a recurring key for a quarter permit beyond expiry.
          */
         public Builder withPackedLedger(int slots, int ticksPerPermit, boolean protectReturns) {
             return withPackedLedger(slots, ticksPerPermit, protectReturns ? 25 : 0);
@@ -257,18 +277,24 @@ public final class Ratebraid {
             return withPackedLedger(slots, ticksPerPermit, gracePercent, 0);
         }
 
-        /** Optional two-epoch admission history. Bits are per slot per epoch.
-         * A hit can retain a repaid slot. It never changes the quota test. */
-        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
+        /**
+         * Optional two-epoch admission history. Bits are per slot per epoch. A hit can retain a
+         * repaid slot. It never changes the quota test.
+         */
+        public Builder withPackedLedger(
+                int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
             if (bitsPerEpoch < 0 || bitsPerEpoch > 32 || (gracePercent == 0 && bitsPerEpoch != 0)) {
-                throw new IllegalArgumentException("history needs grace and 0..32 bits per slot per epoch");
+                throw new IllegalArgumentException(
+                        "history needs grace and 0..32 bits per slot per epoch");
             }
             if (gracePercent < 0 || gracePercent > 100) {
                 throw new IllegalArgumentException("grace percent outside [0,100]");
             }
-            if (slots <= 0 || ticksPerPermit < 0 ||
-                    (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
-                throw new IllegalArgumentException("positive slots and zero or a divisor of 1e9 ticks required");
+            if (slots <= 0
+                    || ticksPerPermit < 0
+                    || (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
+                throw new IllegalArgumentException(
+                        "positive slots and zero or a divisor of 1e9 ticks required");
             }
             exactSlots = slots;
             packedTicks = ticksPerPermit;
@@ -316,8 +342,8 @@ public final class Ratebraid {
         }
 
         /**
-         * Enable exact accounting and compile out proven redundant YAML aggregate budgets.
-         * Dynamic grants, escrow and unproven scopes retain their physical budgets.
+         * Enable exact accounting and compile out proven redundant YAML aggregate budgets. Dynamic
+         * grants, escrow and unproven scopes retain their physical budgets.
          */
         public Builder withBudgetElimination() {
             eliminateBudgets = true;
@@ -353,7 +379,9 @@ public final class Ratebraid {
             return this;
         }
 
-        /** Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger. */
+        /**
+         * Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger.
+         */
         public Builder withCoalescedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
             coalescedEscrow = true;
@@ -372,10 +400,14 @@ public final class Ratebraid {
             return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
         }
 
-        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive,
-                                       long minimumBurstPerWorker) {
-            if (workers < 1 || workers > 64 || reclaimTokens < 0 || reclaimTokens > 1_000_000_000L
-                    || minimumBurstPerWorker < 0 || minimumBurstPerWorker > 1_000_000_000L) {
+        public Builder withLocalEscrow(
+                int workers, long reclaimTokens, boolean adaptive, long minimumBurstPerWorker) {
+            if (workers < 1
+                    || workers > 64
+                    || reclaimTokens < 0
+                    || reclaimTokens > 1_000_000_000L
+                    || minimumBurstPerWorker < 0
+                    || minimumBurstPerWorker > 1_000_000_000L) {
                 throw new IllegalArgumentException("invalid local escrow configuration");
             }
             escrowWorkers = workers;
