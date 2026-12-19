@@ -39,6 +39,10 @@ public final class RatebraidLimiter {
     private final LimitScaler limitScaler;
     private final QuotaAllocation allocation;
     private final int capacity;
+    private final boolean exactFirst;
+    private final int packedTicks;
+    private final int returnGrace;
+    private final int historyBits;
     private final int depth;
     private final int width;
     private final int pinnedWaitSpins;
@@ -56,7 +60,11 @@ public final class RatebraidLimiter {
 
     public RatebraidLimiter(Builder builder) {
         maxPolicies = builder.maxPolicies;
-        capacity = builder.shardCapacity;
+        exactFirst = builder.exactSlots > 0;
+        packedTicks = builder.packedTicks;
+        returnGrace = builder.returnGrace;
+        historyBits = builder.historyBits;
+        capacity = exactFirst ? builder.exactSlots : builder.shardCapacity;
         depth = builder.sketchDepth;
         width = builder.sketchWidth;
         pinnedWaitSpins = builder.pinnedWaitSpins;
@@ -228,6 +236,40 @@ public final class RatebraidLimiter {
 
         public long checkNanos(long keyHash, long nowNanos) {
             return RatebraidLimiter.this.checkNanos(keyHash, ledger, nowNanos);
+        }
+
+        /**
+         * Check count independent, already available requests in input order.
+         * Each output is the corresponding checkNanos delay. No request waits
+         * for another window to form. The window is not atomic. Concurrent
+         * callers may interleave between items. Keep all arrays caller-owned
+         * during execution. A failure after a check can leave a committed prefix.
+         */
+        public void checkWindowNanos(long[] keys, long[] times, long[] delays, int count) {
+            Objects.checkFromIndexSize(0, count, keys.length);
+            Objects.checkFromIndexSize(0, count, times.length);
+            Objects.checkFromIndexSize(0, count, delays.length);
+            if (delays == times || delays == keys) throw new IllegalArgumentException("output aliases input");
+            if (ledger.closedChild) {
+                for (int i=0; i<count; i++) ledger.validateKey(keys[i]);
+            }
+            // No decisions or quota writes in the lookahead stages.
+            if (count >= 8 && packedTicks >= 0 && !ledger.hasPinned && !leasedQuota
+                    && ledger.shards[0].packed.clustered()) {
+                for (int i=-16; i<count; i++) {
+                    if (i < count-16) {
+                        long k = keys[i+16];
+                        ledger.forKey(k).packed.warm(k,false);
+                    }
+                    if (i >= -6 && i < count-6) {
+                        long k = keys[i+6];
+                        ledger.forKey(k).packed.warm(k,true);
+                    }
+                    if (i >= 0) delays[i] = checkNanos(keys[i], times[i]);
+                }
+            } else {
+                for (int i=0; i<count; i++) delays[i] = checkNanos(keys[i], times[i]);
+            }
         }
 
         public boolean isPinned(long keyHash) {
@@ -878,7 +920,10 @@ public final class RatebraidLimiter {
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
             fixedStatic = owner.conservationLedger
                     ? FixedPointQuota.grant(policy, owner.allocation.ceiling(), -1L) : null;
-            stripeCount = Integer.highestOneBit(Math.min(64, Math.min(owner.width, Math.max(1, owner.capacity / 16))));
+            // Avoid fragmenting small packed ledgers into tiny, uneven stripes.
+            int stripeLimit = owner.packedTicks >= 0 ? owner.capacity / 1024
+                    : Math.min(owner.width, owner.capacity / 16);
+            stripeCount = Integer.highestOneBit(Math.min(64, Math.max(1, stripeLimit)));
             // A pure aggregate never allocates sketch arrays. If a caller later
             // uses another key in this policy, create the ordinary stripes once.
             if (!hasPinned) {
@@ -921,9 +966,15 @@ public final class RatebraidLimiter {
             for (int i = 0; i < stripeCount; i++) {
                 int shardCapacity = owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
                 int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
+                boolean fractional = fixedStatic != null &&
+                        (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0);
+                PackedLedger packed = owner.packedTicks < 0 ? null :
+                        new PackedLedger(shardCapacity, Integer.numberOfTrailingZeros(stripeCount),
+                                fixedStatic.cap(), fractional, owner.packedTicks, owner.returnGrace,
+                                owner.leasedQuota ? 0 : fixedStatic.rate(), owner.historyBits);
                 result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
-                        owner.observationWindow, owner.conservationLedger,
-                        fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0));
+                        owner.observationWindow, owner.conservationLedger, fractional,
+                        owner.exactFirst && packed == null, packed);
             }
             return result;
         }
@@ -1182,6 +1233,38 @@ public final class RatebraidLimiter {
         return false;
     }
 
+    /** Cumulative keyed counters, sampled one stripe at a time. */
+    public record StorageStats(long exactWrites, long expiredReuses, long overflowWrites, long deniedMisses) {}
+
+    public StorageStats storageStats(String policyId) {
+        PolicyLedger policy = ledgers.get(policyId);
+        PermitLedger[] stripes = policy == null ? null : policy.shards;
+        long writes = 0, reused = 0, overflow = 0, denied = 0;
+        if (exactFirst && stripes != null) {
+            for (PermitLedger stripe : stripes) {
+                stripe.lock.lock();
+                try {
+                    if (stripe.packed != null) {
+                        PackedLedger p = stripe.packed;
+                        writes += p.writes - p.overflow;
+                        reused += p.reclaims;
+                        overflow += p.overflow;
+                        denied += p.refused;
+                        continue;
+                    }
+                    writes += stripe.exact.writes;
+                    reused += stripe.exact.reclaims;
+                    overflow += stripe.spills;
+                    denied += stripe.spillDenials;
+                } finally {
+                    stripe.lock.unlock();
+                }
+            }
+        }
+        return new StorageStats(writes, reused, overflow, denied);
+    }
+
+    /** Keyed exact-first policies omit frequency counters and contribute zero. */
     public long sketchEstimate(long keyHash) {
         long estimate = 0;
         for (PolicyLedger policyLedger : ledgers.values()) {
@@ -1232,6 +1315,10 @@ public final class RatebraidLimiter {
         private boolean gatedEscrow;
         private boolean incrementalEscrow;
         private boolean conservationLedger;
+        private int exactSlots;
+        private int packedTicks = -1;
+        private int returnGrace;
+        private int historyBits;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
         private Duration rotationPeriod = Duration.ofSeconds(1);
@@ -1326,6 +1413,52 @@ public final class RatebraidLimiter {
         Builder withEscrowClock(LongSupplier clock) {
             escrowClock = Objects.requireNonNull(clock);
             return this;
+        }
+
+        /**
+         * Opt into fixed-point keyed storage. Slots are per policy across stripes,
+         * overriding withShardCapacity. withSketch sizes the overflow ledger.
+         */
+        public Builder withExactLedger(int slots) {
+            if (slots <= 0) throw new IllegalArgumentException("exact slots must be positive");
+            packedTicks = -1;
+            exactSlots = slots;
+            return withConservationLedger();
+        }
+
+        /**
+         * Exact identities and bounded secondary placement. Zero ticks preserves
+         * full clock precision. A positive divisor of one billion rounds the
+         * debt anchor up to that many ticks per permit. Optional grace reserves
+         * a recurring key for a quarter permit beyond expiry.
+         */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, boolean protectReturns) {
+            return withPackedLedger(slots, ticksPerPermit, protectReturns ? 25 : 0);
+        }
+
+        /** Grace is a percentage of one permit interval, from 0 through 100. */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent) {
+            return withPackedLedger(slots, ticksPerPermit, gracePercent, 0);
+        }
+
+        /** Optional two-epoch admission history. Bits are per slot per epoch.
+         * A hit can retain a repaid slot. It never changes the quota test. */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
+            if (bitsPerEpoch < 0 || bitsPerEpoch > 32 || (gracePercent == 0 && bitsPerEpoch != 0)) {
+                throw new IllegalArgumentException("history needs grace and 0..32 bits per slot per epoch");
+            }
+            if (gracePercent < 0 || gracePercent > 100) {
+                throw new IllegalArgumentException("grace percent outside [0,100]");
+            }
+            if (slots <= 0 || ticksPerPermit < 0 ||
+                    (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
+                throw new IllegalArgumentException("positive slots and zero or a divisor of 1e9 ticks required");
+            }
+            exactSlots = slots;
+            packedTicks = ticksPerPermit;
+            returnGrace = gracePercent;
+            historyBits = bitsPerEpoch;
+            return withConservationLedger();
         }
 
         public Builder withShardCapacity(int shardCapacity) {

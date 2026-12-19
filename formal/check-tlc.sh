@@ -34,3 +34,31 @@ run EscrowGate EscrowGateBrokenPublish Conservation
 run Incremental Incremental success
 run Incremental IncrementalBrokenDrain Conservation
 run Incremental IncrementalBrokenRefund Conservation
+run Storage Storage success
+for failure in evict forget lose overwrite; do
+    run Storage "StorageBroken$failure" DebtPreserved
+done
+run Packed Packedgood success
+run Packed Packedsticky Recovery
+for failure in replace forget down; do
+    run Packed "Packed$failure" Safety
+done
+run Routing Routinggood success
+run Routing Routingpremature Conservation
+run Routing Routingleak Directory
+run Routing Routingabort Directory
+run Locality Localitygood success
+run Locality Localityearly Conservation
+run Locality Localitystale Conservation
+run Regional Regionalgood success
+run Regional Regionalstale Conservation
+run Regional Regionalwrong Conservation
+run Regional Regionalclear Conservation
+run Owner Ownergood success
+for fault in split stale forget;do
+    run Owner "Owner$fault" Conservation
+done
+run Primary Primarygood success
+for fault in under full skip move;do
+    run Primary "Primary$fault" Conservation
+done

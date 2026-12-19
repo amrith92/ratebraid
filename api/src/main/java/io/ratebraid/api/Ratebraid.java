@@ -59,6 +59,11 @@ public final class Ratebraid {
         if (builder.pinnedWaitSpins >= 0) {
             engineBuilder.withPinnedWaitSpins(builder.pinnedWaitSpins);
         }
+        if (builder.packedTicks >= 0) {
+            engineBuilder.withPackedLedger(builder.exactSlots, builder.packedTicks, builder.returnGrace, builder.historyBits);
+        } else if (builder.exactSlots > 0) {
+            engineBuilder.withExactLedger(builder.exactSlots);
+        }
         if (builder.conservationLedger) {
             engineBuilder.withConservationLedger();
         }
@@ -177,6 +182,10 @@ public final class Ratebraid {
         private long escrowReclaim;
         private boolean adaptiveEscrow;
         private boolean conservationLedger;
+        private int exactSlots;
+        private int packedTicks = -1;
+        private int returnGrace;
+        private int historyBits;
         private boolean eliminateBudgets;
         private boolean conservationEscrow;
         private boolean coalescedEscrow;
@@ -220,6 +229,52 @@ public final class Ratebraid {
                 throw new IllegalArgumentException("secret must not be empty");
             }
             return this;
+        }
+
+        /**
+         * Opt into fixed-point keyed storage. Slots are per policy across stripes,
+         * overriding withShardCapacity. withSketch sizes the overflow ledger.
+         */
+        public Builder withExactLedger(int slots) {
+            if (slots <= 0) throw new IllegalArgumentException("exact slots must be positive");
+            packedTicks = -1;
+            exactSlots = slots;
+            return withConservationLedger();
+        }
+
+        /**
+         * Exact identities and bounded secondary placement. Zero ticks preserves
+         * full clock precision. A positive divisor of one billion rounds the
+         * debt anchor up to that many ticks per permit. Optional grace reserves
+         * a recurring key for a quarter permit beyond expiry.
+         */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, boolean protectReturns) {
+            return withPackedLedger(slots, ticksPerPermit, protectReturns ? 25 : 0);
+        }
+
+        /** Grace is a percentage of one permit interval, from 0 through 100. */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent) {
+            return withPackedLedger(slots, ticksPerPermit, gracePercent, 0);
+        }
+
+        /** Optional two-epoch admission history. Bits are per slot per epoch.
+         * A hit can retain a repaid slot. It never changes the quota test. */
+        public Builder withPackedLedger(int slots, int ticksPerPermit, int gracePercent, int bitsPerEpoch) {
+            if (bitsPerEpoch < 0 || bitsPerEpoch > 32 || (gracePercent == 0 && bitsPerEpoch != 0)) {
+                throw new IllegalArgumentException("history needs grace and 0..32 bits per slot per epoch");
+            }
+            if (gracePercent < 0 || gracePercent > 100) {
+                throw new IllegalArgumentException("grace percent outside [0,100]");
+            }
+            if (slots <= 0 || ticksPerPermit < 0 ||
+                    (ticksPerPermit > 0 && 1_000_000_000 % ticksPerPermit != 0)) {
+                throw new IllegalArgumentException("positive slots and zero or a divisor of 1e9 ticks required");
+            }
+            exactSlots = slots;
+            packedTicks = ticksPerPermit;
+            returnGrace = gracePercent;
+            historyBits = bitsPerEpoch;
+            return withConservationLedger();
         }
 
         public Builder withShardCapacity(int shardCapacity) {

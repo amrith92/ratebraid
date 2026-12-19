@@ -1,9 +1,15 @@
 name = "ratebraid-formal"
 version = "0.1.0"
-defaultTargets = ["RatebraidFormal", "Synchronization"]
+defaultTargets = ["RatebraidFormal", "Synchronization", "Storage", "Packed"]
 
 [[lean_lib]]
 name = "RatebraidFormal"
 
 [[lean_lib]]
 name = "Synchronization"
+
+[[lean_lib]]
+name = "Storage"
+
+[[lean_lib]]
+name = "Packed"

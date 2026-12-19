@@ -206,6 +206,12 @@ public final class AdmissionLaneExperiment {
             boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
             var builder = RatebraidLimiter.builder().withStaticQuotaPlan(PLAN, REGIONS[region])
                     .withSketch(4, 65_536).withShardCapacity(4096);
+            int exactSlots = Integer.getInteger("ratebraid.exactSlots", 0);
+            if (exactSlots > 0) {
+                int ticks = Integer.getInteger("ratebraid.packedTicks", -1);
+                if (ticks >= 0) builder.withPackedLedger(exactSlots, ticks, true);
+                else builder.withExactLedger(exactSlots);
+            }
             if (conservation) {
                 builder.withConservationLedger();
             }

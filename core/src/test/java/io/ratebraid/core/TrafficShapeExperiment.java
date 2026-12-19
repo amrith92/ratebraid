@@ -278,6 +278,12 @@ public final class TrafficShapeExperiment {
                     .withStaticQuotaPlan(PLAN, REGION_NAMES[region]).withShardCapacity(4096).withSketch(4, 65_536);
             boolean coalesced = Boolean.getBoolean("ratebraid.coalescedReplay");
             boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
+            int exactSlots = Integer.getInteger("ratebraid.exactSlots", 0);
+            if (exactSlots > 0) {
+                int ticks = Integer.getInteger("ratebraid.packedTicks", -1);
+                if (ticks >= 0) builder.withPackedLedger(exactSlots, ticks, true);
+                else builder.withExactLedger(exactSlots);
+            }
             if (conservation || Boolean.getBoolean("ratebraid.fixedReplay")) {
                 builder.withConservationLedger();
             }
