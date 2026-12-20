@@ -138,6 +138,32 @@ public final class DebtPlan {
             return Math.max(0, unlocked - spent);
         }
 
+        // Earliest possible release. Stop at the next bin or epoch boundary
+        // even when neither releases any inventory. Never extrapolate past it.
+        long blockedNanos() {
+            if (capacity == 0) {
+                return Long.MAX_VALUE;
+            }
+            int room = capacity - live;
+            long boundary = width - partial;
+            if (continuous) {
+                long wait = tokens == 0 ? spacing - fraction : 0;
+                return room == 0 ? Math.max(boundary, wait) : wait;
+            }
+            if (room == 0) {
+                return boundary;
+            }
+            int inventory = room + spent;
+            if (inventory <= burst || spent < burst) {
+                return 0;
+            }
+            long pace = 1 + (horizon - 1) / (inventory - burst);
+            if (elapsed / pace > spent - burst) {
+                return 0;
+            }
+            return Math.min(Math.min(boundary, horizon - elapsed), pace - elapsed % pace);
+        }
+
         int shared(int reservePercent) {
             long unlocked = (long) available() + spent;
             return Math.max(0, (int) (unlocked * (100 - reservePercent) / 100) - openSpent);

@@ -10,6 +10,38 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FixedPlacementTest {
     private static final OwnedAdmission.Layout FIXED = OwnedAdmission.Layout.FIXED;
+    @Test
+    void freshAdmissionCannotTakeHeldOverflowOrExpiredRenewalAtTheTie() throws Exception {
+        var p = new PackedLedger(16384, 0, U, true, 0, 0, 1, 0, true, false, true);
+        var plan = new PackedLedger.Plan();
+        Random r = new Random(44);
+        Arrays.setAll((long[]) field(p, "salts"), i -> r.nextLong());
+        for (int i = 0; i < 26000; i++) {
+            long h = PrimitiveHotCache.mix(i);
+            p.begin(false);
+            p.freshFixed(h, p.fixedAddress(h, 0), p.fixedAddress(h, 1), plan, 100, 1);
+        }
+        assertEquals(15, p.reserveWrites);
+        assertTrue(p.reserveFull > 0);
+        for (int i = 26000; i < 28000 && p.reserveWrites < 16; i++) {
+            check(p, i, plan);
+        }
+        assertEquals(16, p.reserveWrites);
+        audit(p);
+        p.advanceWall(FixedPointQuota.MAX);
+        long h = PrimitiveHotCache.mix(30000);
+        long first = p.fixedAddress(h, 0), second = p.fixedAddress(h, 1);
+        p.begin(false);
+        assertEquals(100, p.freshFixed(h, first, second, plan, 100, 1));
+        assertEquals(0, check(p, 0, plan));
+        p.advanceWall(100);
+        p.begin(false);
+        assertEquals(0, p.freshFixed(h, first, second, plan, 100, 1));
+        assertEquals(FixedPointQuota.MAX, check(p, 30000, plan));
+        assertTrue(check(p, 0, plan) > 0);
+        audit(p);
+    }
+
 
     private static long check(PackedLedger p, long id, PackedLedger.Plan plan) {
         p.begin(false);

@@ -145,6 +145,34 @@ public final class OwnedAdmission {
         return wait;
     }
 
+    /**
+     * A restrictive view of this same ledger for new identities. Keep overflow
+     * available to the ordinary renewal path and defer reuse of a different
+     * principal's expired row by a grace interval. A refusal can be conservative
+     * even if another row exists. Bind once per policy and use on the key owner.
+     */
+    public ReadyAdmission.KeyGate freshGate(long graceNanos) {
+        return freshGate(graceNanos, 16);
+    }
+
+    /** Hold the last 0..16 overflow rows in each local region for ordinary checks.
+     * The withheld rows are still searched for matches. No live debt is displaced.
+     */
+    public ReadyAdmission.KeyGate freshGate(long graceNanos, int heldRows) {
+        if (!staging || graceNanos < 0 || heldRows < 0 || heldRows > 16) {
+            throw new IllegalArgumentException("requires FIXED, WORDS or BLOCKED, grace >= 0 and 0..16 rows");
+        }
+        return (key, now) -> {
+            long mixed = PrimitiveHotCache.mix(key);
+            int index = (int) mixed & (STRIPES - 1);
+            requireOwner(index & (owners.length - 1));
+            Stripe s = shards[index];
+            advance(s, now);
+            return s.packed.freshFixed(mixed, s.packed.fixedAddress(mixed, 0),
+                    s.packed.fixedAddress(mixed, 1), s.plan, graceNanos, heldRows);
+        };
+    }
+
     private static void advance(Stripe s, long nowNanos) {
         s.staged = false;
         PackedLedger p = s.packed;

@@ -86,7 +86,8 @@ public final class SurvivalAdmission {
     }
 
     private final OutcomeAudit auditWindow;
-    private final int openFloorPercent, verifiedBurst;
+    private final int adaptiveMaximum;
+    private int openFloorPercent, verifiedBurst;
     private long verifiedCredit;
     private final Thread owner = Thread.currentThread();
     private final Policy policy;
@@ -118,7 +119,7 @@ public final class SurvivalAdmission {
 
         private long check(long index, long now) {
             int i = (int) index;
-            boolean capped = !credential && ranked[i] && openFloorPercent > 0;
+            boolean capped = !credential && ranked[i] && tracksVerified();
             if (capped && (verifiedLeft == 0 || verifiedCredit < policy.ordinary.periodNanos)) {
                 floorHeld[i] = true;
                 return 1;
@@ -138,6 +139,10 @@ public final class SurvivalAdmission {
             return delay;
         }
 
+        long blockedNanos() {
+            return Math.max(budget.blockedNanos(), service.blockedNanos(time));
+        }
+
         int execute(byte[] result) {
             if (size == 0) {
                 return 0;
@@ -145,7 +150,7 @@ public final class SurvivalAdmission {
             int allowance = budget.available();
             boolean rank = !credential && prioritizing;
             int open = rank ? budget.shared(policy.verifiedReservePercent) : Integer.MAX_VALUE;
-            if (!credential && openFloorPercent > 0) {
+            if (!credential && tracksVerified()) {
                 verifiedLeft = budget.verifiedRoom(openFloorPercent);
             }
             int grants;
@@ -186,14 +191,30 @@ public final class SurvivalAdmission {
      */
     public SurvivalAdmission(Policy policy, Authority authority, ReadyAdmission.KeyGate ledger,
                              long origin, RandomGenerator random, int openFloorPercent, OutcomeAudit auditWindow) {
+        this(policy, authority, ledger, origin, random, openFloorPercent, auditWindow, false);
+    }
+
+    /** Apply a floor only when post-ticket open quality demonstrably exceeds verified quality. */
+    public static SurvivalAdmission adaptive(Policy policy, Authority authority, ReadyAdmission.KeyGate ledger,
+            long origin, RandomGenerator random, int maximum, OutcomeAudit audit) {
+        return new SurvivalAdmission(policy, authority, ledger, origin, random, maximum,
+                Objects.requireNonNull(audit), true);
+    }
+
+    private SurvivalAdmission(Policy policy, Authority authority, ReadyAdmission.KeyGate ledger, long origin,
+            RandomGenerator random, int openFloorPercent, OutcomeAudit auditWindow, boolean adaptive) {
         this.policy = Objects.requireNonNull(policy);
         if (openFloorPercent < 0 || openFloorPercent > 100 - policy.verifiedReservePercent) {
             throw new IllegalArgumentException("incompatible open and verified shares");
         }
-        this.openFloorPercent = openFloorPercent;
+        adaptiveMaximum = adaptive ? openFloorPercent : 0;
+        this.openFloorPercent = adaptive ? 0 : openFloorPercent;
         verifiedBurst = (int) ((long) policy.ordinary.burst * (100 - openFloorPercent) / 100);
-        if (verifiedBurst == 0 && openFloorPercent != 100) {
+        if (verifiedBurst == 0 && (openFloorPercent != 100 || adaptive)) {
             throw new IllegalArgumentException("ordinary burst is too small for both classes");
+        }
+        if (adaptive) {
+            verifiedBurst = policy.ordinary.burst;
         }
         verifiedCredit = verifiedBurst * policy.ordinary.periodNanos;
         this.auditWindow = auditWindow;
@@ -233,7 +254,7 @@ public final class SurvivalAdmission {
             throw new IllegalArgumentException("non-monotonic clock");
         }
         if (dt > 0) {
-            if (openFloorPercent > 0) {
+            if (tracksVerified()) {
                 long period = policy.ordinary.periodNanos;
                 verifiedCredit += Math.min(verifiedBurst * period - verifiedCredit,
                         verifiedBurst * Math.min(dt, period));
@@ -244,7 +265,38 @@ public final class SurvivalAdmission {
         }
         if (audited && (time - sampled < 0 || time - sampled >= policy.auditTtlNanos)) {
             prioritizing = false;
+            if (adaptiveMaximum > 0) {
+                resize(0);
+            }
         }
+    }
+
+    private boolean tracksVerified() {
+        return openFloorPercent > 0 || adaptiveMaximum > 0;
+    }
+
+    private void resize(int floor) {
+        openFloorPercent = floor;
+        verifiedBurst = (int) ((long) policy.ordinary.burst * (100 - floor) / 100);
+        verifiedCredit = Math.min(verifiedCredit, verifiedBurst * policy.ordinary.periodNanos);
+    }
+
+    public int openFloorPercent(long now) {
+        exclusive();
+        advance(now);
+        return openFloorPercent;
+    }
+
+    /**
+     * No request can commit in [now, now + result) through this guard.
+     * A zero result says nothing about eligibility. This advances only time.
+     * Valid for this static owner and ledger, never across resets or transfers.
+     */
+    public long blockedNanos(long now) {
+        exclusive();
+        advance(now);
+        long first = ordinary.blockedNanos();
+        return first == 0 ? 0 : Math.min(first, newcomers.blockedNanos());
     }
 
     public State state(long now) {
@@ -282,7 +334,11 @@ public final class SurvivalAdmission {
         Audit audit = report.decision();
         sampled = audit.sampledAt;
         audited = true;
-        prioritizing = now - sampled < policy.auditTtlNanos && audit.separates();
+        boolean fresh = now - sampled < policy.auditTtlNanos;
+        prioritizing = fresh && audit.separates();
+        if (adaptiveMaximum > 0) {
+            resize(fresh ? report.floor(adaptiveMaximum) : 0);
+        }
         return report;
     }
 
@@ -375,7 +431,7 @@ public final class SurvivalAdmission {
                     if (auditWindow != null) {
                         auditWindow.observe(verified ? OutcomeAudit.Lane.VERIFIED : OutcomeAudit.Lane.OPEN, key, time);
                     }
-                    ranked[i] = verified && (prioritizing || openFloorPercent > 0);
+                    ranked[i] = verified && (prioritizing || tracksVerified());
                     trusted[ordinary.size] = ranked[i];
                     ordinary.indexes[ordinary.size++] = i;
                 }

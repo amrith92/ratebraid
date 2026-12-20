@@ -1,6 +1,6 @@
 name = "ratebraid-formal"
 version = "0.1.0"
-defaultTargets = ["RatebraidFormal", "Synchronization", "Storage", "Packed", "Frontier", "Ceiling", "Survival", "Incident"]
+defaultTargets = ["RatebraidFormal", "Synchronization", "Storage", "Packed", "Frontier", "Ceiling", "Survival", "Incident", "Deadline"]
 
 [[lean_lib]]
 name = "RatebraidFormal"
@@ -25,3 +25,6 @@ name = "Survival"
 
 [[lean_lib]]
 name = "Incident"
+
+[[lean_lib]]
+name = "Deadline"

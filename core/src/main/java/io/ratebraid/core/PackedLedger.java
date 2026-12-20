@@ -1068,14 +1068,22 @@ final class PackedLedger {
         }
 
         long insert(long payload, int home, long retry) {
+            return insert(payload, home, retry, 0, 0);
+        }
+
+        long insert(long payload, int home, long retry, int held, long grace) {
             int first = start(home);
-            for (int i = first; i < first + 2 * limit; i += 2) {
+            for (int i = first; i < first + 2 * (limit - held); i += 2) {
                 long due = rows[i + 1];
                 if (due > clock) {
                     retry = Math.min(retry, due - clock);
                     continue;
                 }
                 if (due != 0) {
+                    if (clock - due < grace) {
+                        retry = Math.min(retry, grace - (clock - due));
+                        continue;
+                    }
                     retire(group(address(rows[i], 0)), i);
                     reserveReuses++;
                 }
@@ -1197,6 +1205,30 @@ final class PackedLedger {
             return local.routed(payload, first, home, left, p);
         }
         return finishFixed(payload, first, second, home, other, left, right, p);
+    }
+
+    // Same exact lookup as ownedFixed. Fresh traffic may refresh a matching
+    // resident, but may never allocate a held row or steal a just-expired row.
+    long freshFixed(long mixed, long first, long second, Plan p, long grace, int held) {
+        assert reserve != null && routes == null && nclaims == 0;
+        int home = group(first), other = group(second);
+        long left = header(home * span + 4);
+        if (left < 0 && reserve.scan(mixed >>> shift, home) >= 0) {
+            return ownedFixed(mixed, first, second, p);
+        }
+        long right = header(other * span + 4);
+        long wait = local.two(first, second, home, other, left, right, p, clock);
+        if (wait != 0) {
+            return wait < 0 ? reserve.insert(mixed >>> shift, home, -wait, held, grace) : wait;
+        }
+        if (p.replace && grace > 0) {
+            long age = clock - local.due(p.slot, p.descriptor);
+            if (age < grace) {
+                return grace - age;
+            }
+        }
+        local.publish(p);
+        return 0;
     }
 
     long fixedWithHeaders(

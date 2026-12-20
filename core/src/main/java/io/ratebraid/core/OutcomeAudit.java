@@ -48,6 +48,20 @@ public final class OutcomeAudit {
     public record Report(SurvivalAdmission.Audit decision, int sampled, int missing,
                          int tickets, int ticketGood, int ticketMissing, boolean overflow,
                          int verifiedMissing, int openMissing) {
+        // Opposite pessimistic completion to the verified-priority test.
+        // Open quality must dominate even with all missing verified labels good.
+        int floor(int maximum) {
+            int v = decision.verifiedTotal(), o = decision.openTotal();
+            if (overflow || v == 0 || o == 0) {
+                return 0;
+            }
+            double upper = (decision.verifiedGood() + verifiedMissing) / (double) v
+                    + Math.sqrt(Math.log(200) / (2.0 * v));
+            double lower = (decision.openGood() - openMissing) / (double) o
+                    - Math.sqrt(Math.log(200) / (2.0 * o));
+            return (int) Math.floor(maximum * Math.max(0, lower - upper));
+        }
+
         private Range bounds(int bad, int uncertain, int other, int otherUncertain) {
             if (overflow || bad + uncertain + other + otherUncertain == 0) {
                 return new Range(0, 1);

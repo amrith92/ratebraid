@@ -31,7 +31,9 @@ public final class RenewalTrial {
             public boolean verified(long k,long t){return false;}
             public boolean eligibleNewcomer(long k,long t){return false;}
         };
-        var gate=new SurvivalAdmission(policy,auth,ledger::checkNanos,Scale.period,new SplittableRandom(owner+33));
+        int held=Integer.getInteger("held",-1);
+        ReadyAdmission.KeyGate keysForFresh=held<0?ledger::checkNanos:ledger.freshGate(1_000_000,held);
+        var gate=new SurvivalAdmission(policy,auth,keysForFresh,Scale.period,new SplittableRandom(owner+33));
         int next=N;
         for(int day=1;day<=DAYS;day++){
             int offered=0,added=0,renewed=0,denied=0,checks=0,min=Integer.MAX_VALUE,max=0,hour=0,last=0;

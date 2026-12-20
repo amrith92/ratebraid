@@ -140,6 +140,17 @@ public final class ReadyAdmission {
         }
     }
 
+    // Read-only forecast for a single shared bucket. A stale time or
+    // an unsupported layout yields no negative certificate.
+    long blockedNanos(long now) {
+        long dt = now - last;
+        if (reserved != 0 || !started || dt < 0 || sharedBalance >= period) {
+            return 0;
+        }
+        long refill = 1 + (period - sharedBalance - 1) / shared;
+        return Math.max(0, refill - dt);
+    }
+
     private boolean grant(long[] keys, byte[] result, int i, boolean verified) {
         if (ledger.checkNanos(keys[i], last) != 0) {
             result[i] = KEY_LIMIT;

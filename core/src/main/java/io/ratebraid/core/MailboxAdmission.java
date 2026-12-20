@@ -26,6 +26,9 @@ public final class MailboxAdmission {
         this.guard = Objects.requireNonNull(guard);
         this.candidate = Objects.requireNonNull(candidate);
         guard.checkWidth(width);
+        if (mailbox.controlled()) {
+            mailbox.bind(guard);
+        }
         batch = new OwnerMailbox.Batch(width);
         keys = new long[width];
         positions = new int[width];
@@ -43,6 +46,7 @@ public final class MailboxAdmission {
         if (active) {
             throw new IllegalStateException("recursive drain");
         }
+        long start = mailbox.controlled() ? System.nanoTime() : 0;
         int n = mailbox.drain(batch, now);
         count = n;
         if (n == 0) {
@@ -65,6 +69,9 @@ public final class MailboxAdmission {
             }
             if (fresh > 0) {
                 guard.admit(keys, tickets, scratch, fresh, now);
+            }
+            if (mailbox.controlled()) {
+                mailbox.completed(now, System.nanoTime() - start, n);
             }
             return n;
         } finally {
