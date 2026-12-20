@@ -1,0 +1,14 @@
+event,status,raw,enabled_ns,running_ns
+cycles,No such file or directory,0,0,0
+instructions,No such file or directory,0,0,0
+cache-references,No such file or directory,0,0,0
+cache-misses,No such file or directory,0,0,0
+branches,No such file or directory,0,0,0
+branch-misses,No such file or directory,0,0,0
+frontend-stalls,No such file or directory,0,0,0
+backend-stalls,No such file or directory,0,0,0
+task-clock-ns,ok,108341626303,108341626303,108341626303
+minor-faults,ok,69,108341627154,108341627154
+major-faults,ok,0,108341615174,108341615174
+switches,ok,0,108341615503,108341615503
+migrations,ok,0,108341615630,108341615630

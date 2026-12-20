@@ -1,0 +1,2 @@
+live_start,offered,admitted,forbidden,unsafe,cpu_ns_call,elapsed_ns_call,samples,p50_ns,p99_ns,p999_ns,hash
+100000000,100000000,100000000,3906172,0,1126.830875946426,449.75819580765614,781250,836,2376,64473,0

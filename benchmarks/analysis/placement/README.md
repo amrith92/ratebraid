@@ -1,5 +1,7 @@
 # Fixed placement experiments
 
+Read the [100M paired revision results and profiling limits](profile/results/measurements.md). The earlier layout comparison remains in [results.md](results.md).
+
 Run in a full checkout from the repository root with Bash, Python 3, Linux, JDK 21, curl, Git, tar and GNU coreutils. Allow at least 6 GiB for the largest individual process. Each command launches its own JVM or sequence of JVMs. Use an idle dedicated machine for timing.
 
 ```bash
