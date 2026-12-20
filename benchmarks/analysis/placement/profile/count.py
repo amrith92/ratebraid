@@ -14,9 +14,9 @@ add('private void header(int word, long value) {','headerWrites++;')
 add('static int references(long word, int c) {','routeDecodes++;')
 if 'if (counts[home' in s:
  s=s.replace('if (counts[home','reserveReads++;if (counts[home')
-add('long get(int slot) {','packedReads++;')
+add('long get(int slot) {','packedReads++;',2 if 'class LineBits' in s else 1)
 add('value |= words[index + 1] << (64 - offset);','packedReads++;')
-add('void put(int slot, long value) {','packedReads++;packedWrites++;')
+add('void put(int slot, long value) {','packedReads++;packedWrites++;',2 if 'class LineBits' in s else 1)
 add('int cut = 64 - offset;','packedReads++;packedWrites++;')
 if 'private long slide(' in s:
  add('private long slide(int set, long word, long next) {','slides++;')
