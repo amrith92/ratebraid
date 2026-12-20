@@ -984,6 +984,12 @@ final class PackedLedger {
         local.publish(p, true);
     }
 
+    // Any clock advance is bounded by two costs. A translation can
+    // rewrite both descriptors, so decline reuse near that boundary.
+    boolean mayTranslate() {
+        return clock >= 4 * FixedPointQuota.MAX - 2 * cost;
+    }
+
     long ownedFixed(long mixed, long first, long second, Plan p) {
         assert reserve != null && nclaims == 0;
         long payload = mixed >>> shift;
@@ -1000,6 +1006,18 @@ final class PackedLedger {
             reserveWrites++;
             return 0;
         }
+        return finishFixed(payload, first, second, home, other, left, right, p);
+    }
+
+    long fixedWithHeaders(
+            long mixed, long first, long second, long left, long right, Plan p) {
+        assert left >= 0 && reserve != null && nclaims == 0;
+        return finishFixed(mixed >>> shift, first, second, group(first), group(second), left, right, p);
+    }
+
+    private long finishFixed(
+            long payload, long first, long second, int home, int other, long left, long right,
+            Plan p) {
         long wait = local.two(first, second, home, other, left, right, p, clock);
         if (wait < 0) {
             return reserve.insert(payload, home, -wait);

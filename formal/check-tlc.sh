@@ -79,3 +79,7 @@ run Staged Stagedgood success
 for fault in stale skip release;do
     run Staged "Staged$fault" Refinement
 done
+run Three Threegood success
+for fault in collision release stale reserve translation;do
+    run Three "Three$fault" Conservation
+done

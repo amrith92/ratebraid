@@ -162,6 +162,109 @@ public final class OwnedAdmission {
         return s.packed.ownedFixed(mixed, a, b, s.plan);
     }
 
+    /**
+     * Dispatch exactly three ready entries at offset, in order. On WORDS or FIXED
+     * all six descriptors can be read ahead. Other layouts and stripe conflicts
+     * take the scalar path. Retry results use the same offset as the inputs.
+     * A throwing callback leaves its decision in place and stops the suffix.
+     */
+    public void dispatchThreeNanos(
+            long[] keys, long[] times, long[] ids, long[] retries, int offset,
+            OwnerDispatch.Handler handler) {
+        Objects.checkFromIndexSize(offset, 3, ids.length);
+        Objects.checkFromIndexSize(offset, 3, retries.length);
+        three(keys, times, ids, retries, offset, -1, Objects.requireNonNull(handler));
+    }
+
+    /** Three ordered checks without callbacks. Inputs may alias the retry array. */
+    public void checkThreeNanos(long[] keys, long[] times, long[] retries, int offset) {
+        Objects.checkFromIndexSize(offset, 3, retries.length);
+        three(keys, times, null, retries, offset, -1, null);
+    }
+
+    private static void deliver(
+            long wait, long key, long id, int index, long[] out, OwnerDispatch.Handler handler) {
+        if (out != null) {
+            out[index] = wait;
+        }
+        if (handler != null) {
+            if (wait == 0) {
+                handler.execute(id, key);
+            } else {
+                handler.denied(id, key, wait);
+            }
+        }
+    }
+
+    // No speculative clock advance. The owner is now at the actual commit
+    // point, so all tag checks and the sole write use the current time.
+    private static long observed(
+            Stripe s, long h, long time, long a, long b, long left, long right) {
+        if (left < 0 || s.packed.mayTranslate()) {
+            return fixed(s, h, time, a, b);
+        }
+        advance(s, time);
+        return s.packed.fixedWithHeaders(h, a, b, left, right, s.plan);
+    }
+
+    // The ring passes a wrapping head only after observing three ready slots.
+    void three(
+            long[] keys, long[] times, long[] ids, long[] out, int offset, int mask,
+            OwnerDispatch.Handler handler) {
+        if (mask == -1) {
+            Objects.checkFromIndexSize(offset, 3, keys.length);
+            Objects.checkFromIndexSize(offset, 3, times.length);
+        }
+        int i = offset & mask, j = (offset + 1) & mask, k = (offset + 2) & mask;
+        long x = keys[i], y = keys[j], z = keys[k];
+        long h = PrimitiveHotCache.mix(x), g = PrimitiveHotCache.mix(y), f = PrimitiveHotCache.mix(z);
+        int ownerMask = owners.length - 1, owner = (int) h & ownerMask;
+        requireOwner(owner);
+        if ((((int) g ^ owner) & ownerMask) != 0 || (((int) f ^ owner) & ownerMask) != 0) {
+            throw new IllegalStateException("mixed owners");
+        }
+        Window w = windows == null ? null : windows[owner];
+        if (w != null && w.active) {
+            throw new IllegalStateException("recursive window");
+        }
+        long tx = times[i], ty = times[j], tz = times[k];
+        long ix = ids == null ? 0 : ids[i];
+        long iy = ids == null ? 0 : ids[j];
+        long iz = ids == null ? 0 : ids[k];
+        Stripe p = shards[(int) h & 63], q = shards[(int) g & 63], r = shards[(int) f & 63];
+        if (w != null) {
+            w.active = true;
+        }
+        try {
+            if (!staging || p == q || p == r || q == r) {
+                deliver(checkNanos(x, tx), x, ix, i, out, handler);
+                deliver(checkNanos(y, ty), y, iy, j, out, handler);
+                deliver(checkNanos(z, tz), z, iz, k, out, handler);
+                return;
+            }
+            PackedLedger a = p.packed, b = q.packed, c = r.packed;
+            long a0 = a.fixedAddress(h, 0), a1 = a.fixedAddress(h, 1);
+            long b0 = b.fixedAddress(g, 0), b1 = b.fixedAddress(g, 1);
+            long c0 = c.fixedAddress(f, 0), c1 = c.fixedAddress(f, 1);
+            long al = a.descriptor(a0), ar = a.descriptor(a1);
+            long bl = b.descriptor(b0), br = b.descriptor(b1);
+            long cl = c.descriptor(c0), cr = c.descriptor(c1);
+            // The window guard excludes other plans. Reuse the existing
+            // invalidation flags for the two pending descriptor pairs only.
+            q.staged = true;
+            r.staged = true;
+            deliver(observed(p, h, tx, a0, a1, al, ar), x, ix, i, out, handler);
+            deliver(observed(q, g, ty, b0, b1, q.staged ? bl : -1, br), y, iy, j, out, handler);
+            deliver(observed(r, f, tz, c0, c1, r.staged ? cl : -1, cr), z, iz, k, out, handler);
+        } finally {
+            q.staged = false;
+            r.staged = false;
+            if (w != null) {
+                w.active = false;
+            }
+        }
+    }
+
     public static final int MAX_WINDOW = 32;
 
     private static final class Window {

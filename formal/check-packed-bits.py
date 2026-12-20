@@ -147,4 +147,25 @@ from z3 import If
 elapsed, cost = v('elapsed'), v('cost')
 check("stage-clock", If(elapsed>0,If(elapsed<2*cost,elapsed,2*cost),0) ==
       If(elapsed<0,0,If(elapsed>2*cost,2*cost,elapsed)), cost>0, ULT(cost,1<<62))
+# A saved header pair can be used only before an advance that cannot
+# translate the stripe. The signed subtraction and sum cannot wrap.
+now, span, projected = v("three_clock"), v("three_cost"), v("three_elapsed")
+limit = 4 * 10**18
+add = If(projected > 0, If(projected < 2*span, projected, 2*span), 0)
+check("three-no-translation", (now+add >= now) & (now+add < limit),
+      now >= 0, now < limit-2*span, span > 0, span <= 10**18)
+saved, flag = v("three_saved"), v("three_live")
+check("three-invalidation-sentinel",
+      ((If(flag == 1, saved, -1) < 0) == ((flag != 1) | (LShR(saved,63) == 1))))
+h0,h1,h2 = [v("three_hash"+str(i)) for i in range(3)]
+for bits in range(7):
+    mask = (1<<bits)-1
+    owner = Extract(31,0,h0) & mask
+    same = (((Extract(31,0,h1)^owner)&mask)==0) & (((Extract(31,0,h2)^owner)&mask)==0)
+    check(f"three-owner-{bits}", same == (((h1&mask)==(h0&mask)) & ((h2&mask)==(h0&mask))))
+    check(f"three-stripe-{bits}", ((h0&63)&mask)==ZeroExt(32,owner))
+for bits in range(2,31):
+    mask = (1<<bits)-1
+    a,b,c = [(Extract(31,0,head)+i)&mask for i in range(3)]
+    check(f"three-distinct-{bits}", (a!=b) & (b!=c) & (a!=c))
 print("All packed bit-vector checks passed.")

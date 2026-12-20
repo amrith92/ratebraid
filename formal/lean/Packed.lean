@@ -1345,6 +1345,88 @@ theorem stagedClock (clock cost elapsed : Nat) :
       (if elapsed = 0 then clock else clock + min elapsed (2*cost)) := by
   split <;> omega
 
+/-- Track one pending descriptor pair. The stripe state includes routing and
+    debit rows. Changes from earlier commits or callbacks must invalidate
+    observations of that stripe. A collision starts in scalar mode. -/
+inductive ThreeHistory {α β : Type} (readPair : α → β) (stripe : Nat) (saved : β) :
+    α → Bool → Prop
+  | observe (s : α) (h : saved = readPair s) : ThreeHistory readPair stripe saved s true
+  | fallback (s : α) : ThreeHistory readPair stripe saved s false
+  | event {s : α} {live : Bool} (past : ThreeHistory readPair stripe saved s live)
+      (writer : Nat) (v : α) : ThreeHistory readPair stripe saved
+        (if writer = stripe then v else s) (if writer = stripe then false else live)
+
+theorem threeFresh {α β : Type} {readPair : α → β} {stripe : Nat} {saved : β}
+    {s : α} {live : Bool} (past : ThreeHistory readPair stripe saved s live) :
+    live = true → saved = readPair s := by
+  induction past with
+  | observe _ h => exact fun _ => h
+  | fallback _ => simp
+  | event _ writer _ ih =>
+    by_cases e : writer = stripe
+    · simp [e]
+    · simpa [e] using ih
+
+theorem threeNoTranslation (clock cost elapsed limit : Nat)
+    (guard : clock < limit - 2*cost) :
+    clock + min elapsed (2*cost) < limit := by omega
+
+/-- The clock advances only at the front. A rewrite, a marked reserve
+    or an invalidated observation requires a fresh read. -/
+def threeRead {α β : Type} (readPair : α → β) (after : α) (saved : β)
+    (live reuse : Bool) : β :=
+  if live && reuse then saved else readPair after
+
+theorem threeRefines {α β γ : Type} {readPair : α → β} {stripe : Nat} {saved : β}
+    {before after : α} {live reuse : Bool}
+    (past : ThreeHistory readPair stripe saved before live)
+    (stable : reuse = true → readPair before = readPair after)
+    (finish : α → β → γ) :
+    finish after (threeRead readPair after saved live reuse) =
+      finish after (readPair after) := by
+  cases live <;> cases reuse <;> simp [threeRead]
+  rw [threeFresh past rfl, stable rfl]
+
+/-- Project any number of triples, scalar tails and callback events onto
+    one identity. A zero delay requires an actual unit charge. Refill steps
+    precede the decision. An exception can stop after any prefix. -/
+inductive ThreeRun (U : Nat) : State → State → Nat → Nat → Prop
+  | start (s) : ThreeRun U s s 0 0
+  | scalar {s t v p d} : ThreeRun U s t p d → Step 1 U 0 t v → ThreeRun U s v p d
+  | checked {s t p d} {α β : Type} {readPair : α → β} {stripe : Nat} {saved : β}
+      {before after : α} {live reuse : Bool}
+      (past : ThreeHistory readPair stripe saved before live)
+      (stable : reuse = true → readPair before = readPair after)
+      (finish : α → β → State × Nat)
+      (prior : ThreeRun U s t p d)
+      (scalarStep : Step 1 U 0 t (finish after (readPair after)).1)
+      (debit : (finish after (readPair after)).2 = 0 →
+        (finish after (readPair after)).1.spent = t.spent + U) :
+      ThreeRun U s (finish after (threeRead readPair after saved live reuse)).1
+        (if (finish after (threeRead readPair after saved live reuse)).2 = 0 then p+1 else p) d
+  | execute {s t p d} : ThreeRun U s t (p+1) d → ThreeRun U s t p (d+1)
+  | abandon {s t p d} : ThreeRun U s t (p+1) d → ThreeRun U s t p d
+
+theorem threeErases {U p d : Nat} {s t : State} (tr : ThreeRun U s t p d) :
+    Delivery U s t p d := by
+  induction tr with
+  | start => exact .start _
+  | scalar _ step ih => exact .step ih step
+  | checked past stable finish _ step debit ih =>
+    rw [threeRefines past stable finish]
+    split
+    · rename_i ok
+      exact .debit ih step (debit ok)
+    · exact .step ih step
+  | execute _ ih => exact .execute ih
+  | abandon _ ih => exact .abandon ih
+
+theorem threeConservation {U p d : Nat} {s t : State} (tr : ThreeRun U s t p d)
+    (safe : Safe 1 U 0 s) :
+    Safe 1 U 0 t ∧ (p+d)*U + (1*U-t.debt) + s.earned ≤
+      (1*U-s.debt) + t.earned :=
+  dispatchConservation (threeErases tr) safe
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1464,3 +1546,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.stageRefinement
 #print axioms RatebraidFormal.Packed.stageConservation
 #print axioms RatebraidFormal.Packed.stagedClock
+#print axioms RatebraidFormal.Packed.threeFresh
+#print axioms RatebraidFormal.Packed.threeNoTranslation
+#print axioms RatebraidFormal.Packed.threeRefines
+#print axioms RatebraidFormal.Packed.threeErases
+#print axioms RatebraidFormal.Packed.threeConservation

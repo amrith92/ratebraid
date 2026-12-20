@@ -76,6 +76,49 @@ public final class OwnerDispatch {
     }
 
     /**
+     * Drain ready triples without waiting. Any partial tail runs immediately
+     * through scalar dispatch. Release each slot just before its callback.
+     */
+    public int drainThree(int owner, int limit, Handler handler) {
+        if (limit < 0) {
+            throw new IllegalArgumentException("negative limit");
+        }
+        Objects.requireNonNull(handler);
+        budget.requireOwner(Objects.checkIndex(owner, lanes.length));
+        Lane q = lanes[owner];
+        if (q.draining) {
+            throw new IllegalStateException("recursive drain");
+        }
+        q.draining = true;
+        q.target = handler;
+        try {
+            int n = 0;
+            while (n < limit) {
+                long head = q.head, ready = q.tail - head;
+                if (ready == 0) {
+                    break;
+                }
+                if (ready >= 3 && limit - n >= 3) {
+                    budget.three(q.keys, q.times, q.ids, null, (int) head, q.mask, q);
+                    n += 3;
+                } else {
+                    int i = (int) head & q.mask;
+                    long id = q.ids[i], key = q.keys[i];
+                    long delay = budget.dispatchNanos(key, q.times[i], id, q);
+                    if (delay != 0) {
+                        q.denied(id, key, delay);
+                    }
+                    n++;
+                }
+            }
+            return n;
+        } finally {
+            q.target = null;
+            q.draining = false;
+        }
+    }
+
+    /**
      * Process up to limit ready arrivals in windows no larger than width.
      * Never wait for a full window. Each slot is released after its decision
      * and before user code. A throwing callback leaves the suffix queued.
