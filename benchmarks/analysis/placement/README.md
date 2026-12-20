@@ -77,3 +77,26 @@ INSTRUCTION_LAYOUT=WORDS INSTRUCTION_OUT=results/words/instructions bash "$drive
 The first command executes prepare, pair 4, pair 17, measure, resident and ingress in order. Run individual steps with e.g. `bash "$driver" words pair 17` after `bash "$driver" words prepare`. Prepared classes live in WORK/words-pair. The reference ledger is compiled with distinct class names for same-process trials. Both arms use the same routed keys, clocks and salts. Each tick swaps the first arm. The two seeds start with opposite arm order. Outputs are under WORK/results/words. The second command needs the optional distribution configured above.
 
 Use the test and formal tasks for the new regression tests and the full logical checks. The measured [results](word-results/report.md) include timing and model limitations.
+
+## PIPELINED versus the preceding WORDS revision
+
+Use a new WORK, following the setup instructions above. The prior implementation is e5cc2e138e34c39d88a7897abd2a6ff6208eaeb6. Set PIPELINE_BASE only when substituting a local equivalent. Run on an idle host. Each 105M-slot PIPELINED instance needs approximately 1.26 GB of direct buffers, plus Java heap. The paired task holds two complete ledgers simultaneously. Configure PAIR_CPUS, SCALAR_CPUS, INGRESS_CPUS, COUNT_CPUS and INSTRUCTION_CPUS for the host.
+
+```bash
+bash "$driver" pipeline
+INSTRUCTION_LAYOUT=PIPELINED INSTRUCTION_OUT=results/pipeline/instructions bash "$driver" instructions
+```
+
+The second command uses the optional Instructive distribution described above. To run a subset, start with `bash "$driver" pipeline prepare` instead of the first command. The following subcommands use the prepared WORK.
+
+| Subcommand | Measurement |
+| --- | --- |
+| `pipeline pair 4` and `pipeline pair 17` | Original WORDS versus PIPELINED, identical routing and keys within each pair |
+| `pipeline repeat 17` | Repeat the pair on an idle host, saving output under isolated/ |
+| `pipeline measure` | Allocations and all six uninstrumented scalar runs |
+| `pipeline scalar combined` | One scalar run. Other choices are words, overlap, colocated, centered and guarded |
+| `pipeline counts` | Source counters on the combined and guarded paths, reset after priming |
+| `pipeline resident` | Exact denials and due renewals on a populated ledger |
+| `pipeline ingress` | Queued callback delivery, backpressure and recovery |
+
+The harness uses temporary class overrides for four diagnostics. The overlap and colocated builds disable one optimization each. Centered uses 40-byte blocks. Guarded reads after both primary homes when the broad route summary is nonempty and a slide cannot occur. These diagnostic variants are absent from the public enum. They each run in a separate JVM. Counts are logical operations. Use the uninstrumented runs for timing. See [results and limitations](pipeline-results/report.md).

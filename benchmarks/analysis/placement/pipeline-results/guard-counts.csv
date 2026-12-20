@@ -1,0 +1,11 @@
+metric,count
+reads,59222980
+matchedRoutes,265964487
+savedReads,59222935
+savedWithLaterMatch,42823127
+reloadedAfterSlide,6439506
+fullCacheUpdates,97918103
+pairedStores,99998978
+sameLineStores,80345798
+nextInVictimLine,50650204
+secondaryReads,0

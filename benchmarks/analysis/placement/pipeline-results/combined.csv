@@ -1,0 +1,2 @@
+live_start,slots,period_ns,total_bytes,offered,admitted,live_end,forbidden,unsafe,reuses,cpu_ns_call,samples,p50_ns,p99_ns,p999_ns,retained_heap,direct_bytes,home,checks,reads,repairs,moves,local,fill_local,reserve_writes,reserve_reuses,reserve_full
+100000000,105000000,86400552963539,1261821976,100000000,100000000,100000000,3906250,0,94998978,1137.1272766075188,781250,875,1709,83348,1802392,1260019584,0,0,0,0,0,0,0,1022,0,0
