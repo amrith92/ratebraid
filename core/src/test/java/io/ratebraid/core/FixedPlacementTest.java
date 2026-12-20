@@ -11,6 +11,32 @@ import static org.junit.jupiter.api.Assertions.*;
 class FixedPlacementTest {
     private static final OwnedAdmission.Layout FIXED = OwnedAdmission.Layout.FIXED;
     @Test
+    void graceOnlyUsesInclusiveDelayAndSharesTheCanonicalLedger() throws Exception {
+        var ledger = new OwnedAdmission(POLICY, N, FIXED, Thread.currentThread());
+        seed(ledger);
+        assertThrows(IllegalArgumentException.class, () -> ledger.freshGateForRenewalDelay(-1));
+        assertThrows(IllegalArgumentException.class, () -> ledger.freshGateForRenewalDelay(Long.MAX_VALUE));
+        var ties = ledger.freshGateForRenewalDelay(0);
+        var fresh = ledger.freshGateForRenewalDelay(100);
+        for (int i = 0; i < 1_500_000; i++) {
+            fresh.checkNanos(i, 0);
+        }
+        int seen = 0;
+        for (int i = 1_500_000; i < 1_501_000; i++) {
+            if (ties.checkNanos(i, DAY) == 1) {
+                assertEquals(101, fresh.checkNanos(i, DAY));
+                seen++;
+            }
+        }
+        assertTrue(seen > 0);
+        assertEquals(1, fresh.checkNanos(1_500_000, DAY + 100));
+        assertEquals(0, fresh.checkNanos(1_500_000, DAY + 101));
+        assertEquals(DAY, ledger.checkNanos(1_500_000, DAY + 101));
+        assertEquals(0, ledger.checkNanos(1_500_000, 2 * DAY + 101));
+        assertEquals(DAY, fresh.checkNanos(1_500_000, 2 * DAY + 101));
+    }
+
+    @Test
     void freshAdmissionCannotTakeHeldOverflowOrExpiredRenewalAtTheTie() throws Exception {
         var p = new PackedLedger(16384, 0, U, true, 0, 0, 1, 0, true, false, true);
         var plan = new PackedLedger.Plan();

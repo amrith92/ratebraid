@@ -73,6 +73,19 @@ For each new period, shift the whole arrival schedule by an additional 1 ms rela
 
 The ledger allows reuse at equality. All ten missed renewals had a displacement witness. The extra nanosecond tests the comparison operator. Real delays vary, so size grace above measured renewal lateness and test the cost at that setting. The small fresh-grant difference is specific to this placement history. Neither arm demonstrates a guarantee with arbitrary jitter, concurrent unrestricted writers or failover. [Lag counters](results/lag.csv) · [Integration guide](../../../../docs/INCIDENT_CONTROL.md)
 
+### Grace alone under variable delay
+
+Use `owned.freshGateForRenewalDelay(1_000_000L)` for an inclusive bound of 1 ms. This adds one nanosecond to the exclusive grace threshold and holds zero overflow rows. The original overloads keep their previous behavior. An unrestricted renewal can still reuse another expired row. The API provides a conditional placement safeguard, not guaranteed renewal service.
+
+The [paired replay](results/jitter/) starts with 100M identities per JVM. Both arms use the same deterministic schedule. For each block of 1,000 incumbents and 100 fresh identities, shift the schedule by day × 500 µs plus a seeded offset from 0 to 500 µs. Successive shifts differ by at most 1 ms and preserve order. Recorded inter-period delays ranged from 4,265 to 999,997 ns. Within each block, fresh offers still come first. There is no independent per-request jitter.
+
+| Two simulated days per arm | Renewal misses / 200M | Boundary displacements | Fresh grants / 20M |
+|---|---:|---:|---:|
+| Unrestricted | 13 | 20 | 9,708,829 |
+| Inclusive 1 ms, no held rows | 0 | 0 | 9,708,594 |
+
+The guarded arm lost 235 fresh grants (0.00242% of control grants). All 13 misses had displacement witnesses. Both arms checked immediate retries on a sample of successes. These are counts from a single trace, not tail-latency measurements. Recheck with `python3 jitter.py results/jitter 2` from this directory. After compiling the normal suite, run `WORK=/path/to/compiled/work DAYS=10 bash jitter.sh` for longer coverage.
+
 ## What the checks establish
 
 * The [Lean module](../../../../formal/lean/Deadline.lean) checks 12 results including credit bounds, pressure accounting, and a conditional tie rule. It does not verify the complete Java implementation.

@@ -146,6 +146,20 @@ public final class OwnedAdmission {
     }
 
     /**
+     * Fresh-traffic view that defers reuse through the inclusive renewal delay,
+     * measured in ledger nanoseconds after expiry. No overflow rows are held.
+     * Even a zero delay protects a same-timestamp tie. Route every unrelated
+     * new identity through this view. A reset, an unrestricted writer or a
+     * later renewal can still displace an incumbent. Bind once on setup.
+     */
+    public ReadyAdmission.KeyGate freshGateForRenewalDelay(long maximumDelayNanos) {
+        if (maximumDelayNanos < 0 || maximumDelayNanos == Long.MAX_VALUE) {
+            throw new IllegalArgumentException("renewal delay must admit a positive exclusive bound");
+        }
+        return freshGate(maximumDelayNanos + 1, 0);
+    }
+
+    /**
      * A restrictive view of this same ledger for new identities. Keep overflow
      * available to the ordinary renewal path and defer reuse of a different
      * principal's expired row by a grace interval. A refusal can be conservative
