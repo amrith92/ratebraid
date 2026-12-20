@@ -1090,6 +1090,75 @@ theorem prefetchedConservation {U p e : Nat} {s t : State}
     Safe 1 U 0 t ∧ (p+e)*U + (1*U-t.debt) + s.earned ≤ (1*U-s.debt) + t.earned :=
   dispatchConservation (eraseReads tr) safe
 
+
+/-- Decode relative to a group origin. All coordinates are absolute except
+    the stored residue. The origin is never later than a represented row. -/
+def liftDue (m b raw : Nat) := b + (raw + (m - b%m)) % m
+
+theorem residueExact (m b d : Nat) (lo : b ≤ d) (hi : d < b+m) :
+    liftDue m b (d%m) = d := by
+  have pos : 0 < m := by omega
+  have small := Nat.mod_lt b pos
+  have eq : (d+(m-b%m))%m = ((d-b)+m)%m := by
+    have e : d+(m-b%m) = (d-b)+(b+(m-b%m)) := by omega
+    rw [e, Nat.add_mod, ← Nat.mod_add_mod b, Nat.add_sub_of_le (Nat.le_of_lt small)]
+    rw [← Nat.add_mod]
+  unfold liftDue
+  rw [Nat.mod_add_mod, eq, Nat.add_mod_right, Nat.mod_eq_of_lt (show d-b < m by omega)]
+  omega
+
+/-- A certified FIFO minimum and an upper bound on the newest deadline
+    suffice to slide without reading or rewriting any other row. -/
+theorem fifoSlide (m b d oldest newest : Nat)
+    (ordered : oldest ≤ d) (latest : d ≤ newest)
+    (floor : b ≤ oldest) (fits : newest < b+m) :
+    liftDue m b (d%m) = d :=
+  residueExact m b d (by omega) (by omega)
+
+/-- Sweeping to a later base coalesces only fully paid deadlines. -/
+theorem sweepDue (m b d now : Nat) (pos : 0 < m) (paid : b ≤ now) (fits : d < b+m) :
+    liftDue m b ((max b d)%m) - now = d - now := by
+  rw [residueExact m b _ (by omega) (by omega)]
+  omega
+
+theorem sweepRepays {s : Slots} {d : Nat → Nat} {now b : Nat}
+    (h : Repays s d now) (paid : b ≤ now) :
+    Repays (fun i => ((s i).1, max b (s i).2)) d now := by
+  intro k t future
+  change d k = t ↔ ∃ i, ((s i).1, max b (s i).2) = (k,t)
+  rw [h k t future]
+  apply exists_congr
+  intro i
+  rw [Prod.ext_iff, Prod.ext_iff]
+  simp only
+  omega
+
+theorem markRetire (rows : List Nat) (home x : Nat)
+    (other : home ≠ x) : (x ∈ home :: rows ↔ x ∈ rows) := by
+  simp [Ne.symm other]
+
+theorem markReplace (pre post : List Nat) (home old fresh : Nat) :
+    home ∈ pre ++ fresh :: post ↔
+    (home = fresh ∨ (if home = old then home ∈ pre ++ post
+                      else home ∈ pre ++ old :: post)) := by
+  by_cases same : home = old <;> simp [same, or_comm, or_left_comm, or_assoc]
+
+theorem descriptorStable (s : Nat → Nat) (dest source value : Nat)
+    (apart : dest ≠ source) :
+    (fun i => if i = source then value else s i) dest = s dest := by simp [apart]
+
+/-- Replacing time storage by a lossless lift does not change the ledger
+    representation used by the placement and conservation lemmas. -/
+theorem encodedRepays {s : Slots} {d : Nat → Nat} {now m : Nat}
+    (b : Nat → Nat) (h : Repays s d now)
+    (window : ∀ i, b i ≤ (s i).2 ∧ (s i).2 < b i+m) :
+    Repays (fun i => ((s i).1, liftDue m (b i) ((s i).2 % m))) d now := by
+  have eq : (fun i => ((s i).1, liftDue m (b i) ((s i).2 % m))) = s := by
+    funext i
+    rw [residueExact m (b i) _ (window i).1 (window i).2]
+  rw [eq]
+  exact h
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1183,3 +1252,11 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.reserveByte
 #print axioms RatebraidFormal.Packed.eraseReads
 #print axioms RatebraidFormal.Packed.prefetchedConservation
+#print axioms RatebraidFormal.Packed.residueExact
+#print axioms RatebraidFormal.Packed.fifoSlide
+#print axioms RatebraidFormal.Packed.sweepDue
+#print axioms RatebraidFormal.Packed.sweepRepays
+#print axioms RatebraidFormal.Packed.markRetire
+#print axioms RatebraidFormal.Packed.markReplace
+#print axioms RatebraidFormal.Packed.descriptorStable
+#print axioms RatebraidFormal.Packed.encodedRepays

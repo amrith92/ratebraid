@@ -50,7 +50,7 @@ final class PackedLedger {
 
     static final class Plan {
         int slot, residue, count;
-        long tag, time;
+        long tag, time, descriptor;
         boolean relocate;
         boolean repeat, secondary, replace, insert;
     }
@@ -554,6 +554,10 @@ final class PackedLedger {
     }
 
     private int match(int set, long tag) {
+        return match(set, tag, -1);
+    }
+
+    private int match(int set, long tag, int known) {
         long repeated = (tag & 255) * ONES;
         int w = set * span;
         long a = zeroLanes(header(w) ^ repeated);
@@ -563,7 +567,7 @@ final class PackedLedger {
         if ((a | b | c | d) == 0) {
             return -1;
         }
-        int start = set * WAYS, live = liveMask(set), hit;
+        int start = set * WAYS, live = known < 0 ? liveMask(set) : (int) ((1L << known) - 1), hit;
         long high = tag >>> 8;
         if (a != 0 && (hit = verify(start, a, live, high)) >= 0) {
             return hit;
@@ -579,7 +583,7 @@ final class PackedLedger {
 
     boolean contains(long key) {
         long payload = PrimitiveHotCache.mix(key) >>> shift;
-        if (reserve != null && reserve.find(payload, group(address(payload, 0))) >= 0) {
+        if (reserve != null && reserve.scan(payload, group(address(payload, 0))) >= 0) {
             return true;
         }
         if (local != null) {
@@ -702,21 +706,34 @@ final class PackedLedger {
     }
 
     // Fixed placement. One 16-entry reserve set covers 512 home groups.
-    // Each byte counts physical reserve rows from four possible homes.
-    // Expiration is lazy and cannot clear a sibling's route.
+    // The home descriptor's sign bit marks physical reserve rows. An expired
+    // row stays marked until replaced or cleared by a clock translation.
     private final class Reserve {
         static final int LIMIT = 16;
-        final byte[] counts = new byte[(groups + 3) >>> 2];
         final long[] rows = new long[((groups + 511) >>> 9) * 2 * LIMIT];
 
         int start(int home) {
             return (home >>> 9) * 2 * LIMIT;
         }
 
-        int find(long payload, int home) {
-            if (counts[home >>> 2] == 0) {
-                return -1;
+        private void mark(int home) {
+            int k = home * span + 4;
+            header(k, header(k) | Long.MIN_VALUE);
+        }
+
+        // No back pointers. Recount only the previous home on a rare reuse.
+        private void retire(int home, int victim) {
+            int first = start(home);
+            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+                if (i != victim && rows[i + 1] != 0 && group(address(rows[i], 0)) == home) {
+                    return;
+                }
             }
+            int k = home * span + 4;
+            header(k, header(k) & Long.MAX_VALUE);
+        }
+
+        int scan(long payload, int home) {
             int first = start(home);
             for (int i = first; i < first + 2 * LIMIT; i += 2) {
                 if (rows[i] == payload && rows[i + 1] != 0) {
@@ -735,14 +752,12 @@ final class PackedLedger {
                     continue;
                 }
                 if (due != 0) {
-                    int old = group(address(rows[i], 0)) >>> 2;
-                    assert counts[old] > 0;
-                    counts[old]--;
+                    retire(group(address(rows[i], 0)), i);
                     reserveReuses++;
                 }
                 rows[i] = payload;
                 rows[i + 1] = clock + cost;
-                counts[home >>> 2]++;
+                mark(home);
                 reserveWrites++;
                 return 0;
             }
@@ -752,18 +767,16 @@ final class PackedLedger {
         }
 
         void translate(long delta) {
-            Arrays.fill(counts, (byte) 0);
             for (int i = 0; i < rows.length; i += 2) {
                 long t = Math.max(0, rows[i + 1] - delta);
                 rows[i + 1] = t;
                 if (t != 0) {
-                    counts[group(address(rows[i], 0)) >>> 2]++;
+                    mark(group(address(rows[i], 0)));
                 }
             }
         }
 
         void clear() {
-            Arrays.fill(counts, (byte) 0);
             Arrays.fill(rows, 0);
         }
     }
@@ -797,7 +810,9 @@ final class PackedLedger {
         assert reserve != null && nclaims == 0;
         long payload = mixed >>> shift;
         int home = group(first);
-        int found = reserve.find(payload, home);
+        int other = group(second);
+        long left = header(home * span + 4), right = header(other * span + 4);
+        int found = left < 0 ? reserve.scan(payload, home) : -1;
         if (found >= 0) {
             long wait = reserve.rows[found + 1] - clock;
             if (wait > 0) {
@@ -807,7 +822,7 @@ final class PackedLedger {
             reserveWrites++;
             return 0;
         }
-        long wait = local.two(first, second, home, p);
+        long wait = local.two(first, second, home, other, left, right, p);
         if (wait < 0) {
             return reserve.insert(payload, home, -wait);
         }
@@ -1394,33 +1409,63 @@ final class PackedLedger {
 
     /**
      * Large static wall clocks, burst one, no grace. Four tag words, a descriptor and the absolute
-     * FIFO head deadline are contiguous. Bits 0..32 hold six counts, 33..39 the prefix/head, 40..63
-     * the base in 2^40 ns units. A global translation resets all bases to zero. The rest of each
+     * FIFO head deadline are contiguous. Bits 0..32 hold six counts, 33..39 the prefix/head, 40..62
+     * the base in 2^40 ns units. Bit 63 marks a reserve row for this home. The rest of each
      * identity and its exact deadline share one packed row.
      */
     private final class Local {
         static final long GRID = 1L << 40;
         private static final long FLAGS = GRID - 1;
+        // The clock is below 4 * MAX at each commit. Reserve visibility
+        // occupies bit 63 and must never participate in deadline arithmetic.
+        private static final long BASE = Long.MAX_VALUE & -GRID;
 
         long due(int i, long descriptor) {
-            return (descriptor & -GRID) + times.get(i);
+            long base = descriptor & BASE;
+            long raw = times.get(i);
+            return base + (reserve == null ? raw : (raw - base) & times.mask);
+        }
+
+        // Fixed owners store absolute residues in [base, base + mask].
+        // Moving the origin up to the oldest resident requires no row writes.
+        // Unknown order and long idle gaps use a checked sweep instead.
+        private long slide(int set, long word, long next) {
+            int n = lengthOf(word);
+            long base = clock & -GRID;
+            if (n == 0) {
+                return base | (word & ~BASE);
+            }
+            int start = set * WAYS;
+            if (headOf(word) < CACHED) {
+                long oldest = n == WAYS ? header(set * span + 5) : due(start, word);
+                long safe = Math.min(base, oldest & -GRID);
+                if (next - safe <= times.mask) {
+                    return safe | (word & ~BASE);
+                }
+            }
+            for (int i = start; i < start + n; i++) {
+                if (due(i, word) < base) {
+                    times.put(i, base & times.mask);
+                }
+            }
+            return base | (word & ~BASE);
         }
 
         // Advance the base only on a committed write, never on a speculative
         // reservation. Expired deadlines may clamp to base <= clock.
         private long moveBase(int set, long word, long base) {
-            long delta = base - (word & -GRID);
             int start = set * WAYS, end = start + lengthOf(word);
             for (int i = start; i < end; i++) {
-                times.put(i, Math.max(0L, times.get(i) - delta));
+                times.put(i, Math.max(0L, due(i, word) - base));
             }
-            return base | (word & FLAGS);
+            return base | (word & ~BASE);
         }
 
         void translateAll(long delta) {
             for (int s = 0; s < groups; s++) {
                 int k = s * span + 4;
                 long word = moveBase(s, header(k), delta);
+                // Drop all marks before Reserve.translate rebuilds the live ones.
                 header(k, word & FLAGS);
                 header(k + 1, Math.max(0L, header(k + 1) - delta));
             }
@@ -1441,21 +1486,24 @@ final class PackedLedger {
         private long two(long first, long second, int home, Plan p) {
             int other = group(second);
             long left = header(home * span + 4), right = header(other * span + 4);
+            return two(first, second, home, other, left, right, p);
+        }
+
+        private long two(
+                long first, long second, int home, int other, long left, long right, Plan p) {
             boolean extended = ((left | right) & ROUTE_FIELDS) != 0;
             long now = clock;
             int best = -1, most = 0, choice = 0;
-            long bestTag = 0, earliest = Long.MAX_VALUE, chosenTime = Long.MAX_VALUE;
+            long chosenWord = 0, bestTag = 0, earliest = Long.MAX_VALUE, chosenTime = Long.MAX_VALUE;
             for (int c = 0; c < CHOICES; c++) {
                 boolean firstSide = (c & 1) == 0;
                 long src = firstSide ? left : right;
-                boolean check = c < 2 || references(src, c) != 0;
-                if (c >= 2 && best >= 0) {
-                    if (!extended) {
-                        break;
-                    }
-                    if (!check) {
-                        continue;
-                    }
+                if (c >= 2 && best >= 0 && !extended) {
+                    break;
+                }
+                boolean check = c < 2 || (extended && references(src, c) != 0);
+                if (c >= 2 && best >= 0 && !check) {
+                    continue;
                 }
                 long a = firstSide ? first : second;
                 int source = firstSide ? home : other;
@@ -1463,7 +1511,7 @@ final class PackedLedger {
                 long word = c < 2 ? src : header(set * span + 4);
                 long code = (a & suffixMask) | ((long) c << suffixBits);
                 if (check) {
-                    int index = match(set, code);
+                    int index = match(set, code, lengthOf(word));
                     if (index >= 0) {
                         if (reserved(index)) {
                             refused++;
@@ -1473,6 +1521,7 @@ final class PackedLedger {
                         if (wait > 0) {
                             return wait;
                         }
+                        p.descriptor = word;
                         return select(p, index, code, c, false, false);
                     }
                 }
@@ -1524,6 +1573,7 @@ final class PackedLedger {
                 if (free > most || (free == 1 && most == 1 && oldest < chosenTime)) {
                     best = candidate;
                     most = free;
+                    chosenWord = word;
                     bestTag = code;
                     choice = c;
                     chosenTime = used == WAYS ? oldest : Long.MIN_VALUE;
@@ -1539,7 +1589,8 @@ final class PackedLedger {
                 refused++;
                 return retry;
             }
-            return select(p, best, bestTag, choice, true, (best & 31) < used(best >>> 5));
+            p.descriptor = chosenWord;
+            return select(p, best, bestTag, choice, true, (best & 31) < lengthOf(chosenWord));
         }
 
         // A zero bucket proves absence outside home. An occupied
@@ -1721,7 +1772,9 @@ final class PackedLedger {
             p.secondary = choice >= (offsets == null ? 2 : 1);
             p.insert = insert;
             p.replace = replace;
-            reserve(i);
+            if (reserve == null) {
+                reserve(i);
+            }
             return 0;
         }
 
@@ -1809,6 +1862,33 @@ final class PackedLedger {
             return i;
         }
 
+        // Common daily geometry. Write the 81 contiguous bits once,
+        // preserving the neighbouring bits on both sides of the row.
+        void fixedRow(int i, long tag, long time) {
+            assert time >= 0 && time <= times.mask;
+            int pos = (i >>> 5) * 64 + (i & 31);
+            lines.put(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN ? pos : pos ^ 7, (byte) tag);
+            int side = sideIndex(i), shift = (i & 15) * 4;
+            long nibble = side(tag, suffixBits);
+            header(side, (header(side) & ~(15L << shift)) | (nibble << shift));
+            long low = ((tag >>> 9) & keys.mask) | (time << 34);
+            long high = time >>> 30;
+            long bit = (long) i * 81;
+            int word = (int) (bit >>> 6);
+            int bitOffset = (int) bit & 63;
+            long[] rows = keys.words;
+            long mask = (1L << bitOffset) - 1;
+            rows[word] = (rows[word] & mask) | (low << bitOffset);
+            long middle = (high << bitOffset) | (bitOffset == 0 ? 0 : low >>> -bitOffset);
+            if (bitOffset > 47) {
+                rows[word + 1] = middle;
+                rows[word + 2] =
+                        (rows[word + 2] & (-1L << (bitOffset - 47))) | (high >>> -bitOffset);
+            } else {
+                rows[word + 1] = (rows[word + 1] & ~(-1L >>> (47 - bitOffset))) | middle;
+            }
+        }
+
         void publish(Plan p) {
             if (p.relocate) {
                 publish(transfer);
@@ -1816,7 +1896,9 @@ final class PackedLedger {
             }
             int set = p.slot >>> 5, k = set * span + 4;
             boolean append = p.insert && !p.replace;
-            int i = append ? set * WAYS + used(set) : p.slot;
+            // A fixed owner serializes planning through publish. No sibling
+            // claim can change the free prefix or selected descriptor.
+            int i = append && reserve == null ? set * WAYS + used(set) : p.slot;
             int before = p.replace ? residentChoice(i) : 0;
             int after = (int) (p.tag >>> suffixBits);
             if (p.insert && offsets != null) {
@@ -1837,11 +1919,13 @@ final class PackedLedger {
                     change(set, after, true);
                 }
             }
-            long word = header(k);
-            long base = word & -GRID;
+            // Regional link updates target a different set. Other layouts
+            // may have multiple reservations and must always reload.
+            long word = reserve == null ? header(k) : p.descriptor;
+            long base = word & BASE;
             if (p.time - base > times.mask) {
-                base = clock & -GRID;
-                word = moveBase(set, word, base);
+                word = reserve == null ? moveBase(set, word, clock & -GRID) : slide(set, word, p.time);
+                base = word & BASE;
             }
             int n = lengthOf(word);
             int head = headOf(word);
@@ -1874,8 +1958,13 @@ final class PackedLedger {
             } else {
                 head = UNKNOWN;
             }
-            storeKey(i, p.tag);
-            times.put(i, p.time - base);
+            long encoded = reserve == null ? p.time - base : p.time & times.mask;
+            if (reserve != null && keys.width == 34 && times.width == 47) {
+                fixedRow(i, p.tag, encoded);
+            } else {
+                storeKey(i, p.tag);
+                times.put(i, encoded);
+            }
             if (n == WAYS && head < CACHED) {
                 header(k + 1, due(set * WAYS + head, word));
             }

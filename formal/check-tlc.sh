@@ -66,3 +66,7 @@ run Fixed Fixedgood success
 for fault in lose reset stale overwrite;do
     run Fixed "Fixed$fault" Conservation
 done
+run Marked Markedgood success
+for fault in lose reset stale overwrite;do
+    run Marked "Marked$fault" Conservation
+done

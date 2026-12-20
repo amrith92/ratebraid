@@ -16,14 +16,24 @@ The scalar method is the preferred entry point. A positive result indicates a de
 
 ## Reserve and routing
 
-A stripe has one reserve set of 16 payload/deadline pairs per 512 ordinary groups. A signed byte counts physical rows per four homes, including expired rows awaiting reuse. Each bucket belongs to one reserve set so its count never exceeds 16. A zero count proves absence. A positive count requires scanning the set for the full payload before ordinary placement. A count shared with a different identity cannot authorize a grant.
+A stripe has one reserve set of 16 payload/deadline pairs per 512 ordinary groups. Bit 63 of each home descriptor indicates whether at least one physical row in its reserve set belongs to that home. This includes expired rows until reused. The owner loads both primary descriptors and scans the reserve only when the first is marked. The payload is exact in that stripe.
 
-1. Match in the reserve first. Renew an expired match in place or return the remaining wait.
+1. Renew an expired match or return the remaining wait. Never treat a marker as membership.
 2. Search both ordinary homes and applicable alternates. An existing live key yields a positive delay. Only exhausted placement yields the internal negative sentinel.
-3. On exhaustion, install into an empty or expired reserve slot. Decrement the former route on reuse, then increment the new one. If all 16 rows are live, deny without changing any debit.
-4. Time translation subtracts the same delta and rebuilds reserve counts. Clearing is safe only when all debt has elapsed or before use. The owner API does not clear live state.
+3. Install into an empty or expired reserve slot. When retiring a row, clear its previous home mark only if none of the other 15 rows still belong to that home. Mark the new home. If all rows are live, deny without changing any debit.
+4. Translation removes all marks, subtracts a common delta, and rebuilds the marks from surviving physical rows. No admission or callback may run inside that transition.
 
-With 105M ordinary slots and 64 stripes, each stripe has 51,270 groups and 101 reserve sets. The reserve provides 103,424 physical pairs. Rows and route bytes cost 2,475,136 bytes before object headers and array padding. Local exhaustion remains possible even when other sets have free capacity.
+With 105M ordinary slots across 64 stripes, each stripe has 51,270 groups and 101 reserve sets. The reserve uses 103,424 physical pairs occupying 1,654,784 bytes before array and object overhead. Removing the previous 820,352 bytes of routing arrays saves about 0.0082 B per identity. Exhaustion remains local.
+
+## Reading and publishing a row
+
+The fixed plan keeps the selected descriptor from the current decision. A regional link change can affect a source group only. The inverse regional rotation always chooses a group different from the selected destination. Only the owning thread can mutate this stripe and no callback intervenes. These conditions allow reuse of the descriptor. Other layouts reload at commit. Speculatively read words never enter the plan.
+
+For 34 key bits and 47 deadline bits the writer combines the two fields in a single 81-bit operation over two or three adjacent array words. The first and final words preserve adjacent row bits. The 8-bit tag and 4-bit side field remain in the aligned header. Other geometries retain generic field writes. The combined write requires owner isolation and provides no atomic multi-word publication to other threads.
+
+## Deadline encoding
+
+Let M be two raised to the deadline width. Each row stores deadline d modulo M. The group origin b satisfies b ≤ d < b + M. Decode by adding ((raw − b) mod M) to b. Bit 63 is always excluded from the origin. An ordered group may advance b to a grid point at or below its oldest deadline when the new deadline still fits. All previous deadlines decode identically. An unordered group or long gap uses a sweep that clamps only expired deadlines to a grid point no later than the clock. A global clock translation decodes and rewrites every occupied row. Relative ordering of already paid rows can differ from the preceding implementation, changing placement and spill counts.
 
 ## Read overlap
 
@@ -39,6 +49,6 @@ The Packed Lean module checks correspondence between live slots and abstract dea
 (p + e) U + remaining_final <= remaining_initial + earned_delta
 ```
 
-The proof assumes serialized valid transitions and exact routing. Fixed.tla exercises a three-slot instance with four keys, two speculative reads, lazy expiration and rebase. Faults model lost sibling counts, stale authorization, reset without recount and overwrite on exhaustion. The models do not prove the Java memory model, every bit operation, fairness, delivery or crash recovery. FixedPlacementTest exercises real packed storage, reconstructs route counts and compares window retries with scalar results.
+The proof assumes serialized valid transitions and exact routing. Marked.tla exercises a three-slot instance with four keys, two speculative reads, lazy expiration and rebase. Faults model lost sibling marks, stale authorization, reset without rebuilding markers and overwrite on exhaustion. The Lean residue lemmas preserve live deadlines through a slide or sweep. The Z3 runner checks the 81-bit store, side field, masked timestamps and isolation of the marker from the other fields. The models do not prove the Java memory model, fairness, delivery or crash recovery. FixedPlacementTest exercises real packed storage, reconstructs exact home markers and compares window retries with scalar results.
 
-See [the experiment driver](../benchmarks/analysis/placement/README.md) for commands and [the measurements](../benchmarks/analysis/placement/results.md) for results.
+See [the experiment driver](../benchmarks/analysis/placement/README.md) for commands and [the original measurements](../benchmarks/analysis/placement/results.md) for results.
