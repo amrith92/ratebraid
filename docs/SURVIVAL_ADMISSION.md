@@ -1,5 +1,7 @@
 # Keeping admission available during an incident
 
+See [the owner integration guide](INCIDENT_CONTROL.md) for optional sampled reports, a separate open floor, sustained pacing, composed checks and bounded queue age.
+
 **Experimental, opt-in, single owner.** This branch adds a guard above one static burst-one ledger. The released Java API, YAML defaults, storage layout and Spring integration are unchanged. See the [100M experiment](../benchmarks/analysis/frontier/ceiling/SURVIVAL.md) and [analytical ceilings](../benchmarks/analysis/frontier/ceiling/MODEL.md).
 
 ## What each layer solves

@@ -1,5 +1,7 @@
 # Incident admission with 100M live debts
 
+[Follow-up with queue tails, conditional sampling and three-day renewal](incident/README.md)
+
 The [owner guard](../../../../docs/SURVIVAL_ADMISSION.md) is experimental. Its decision combines three budgets. The key ledger protects identities, a service bucket caps downstream work, and a spending schedule limits the rate of adding live debts. All three must allow the request. The ordinary and newcomer lanes use separate shares of service and inventory.
 
 ## What an issuer must achieve

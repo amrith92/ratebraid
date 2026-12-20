@@ -23,14 +23,32 @@ public final class DebtPlan {
     private final long horizon, width;
     private final int[] initial = new int[65];
     private final int initialLive;
+    private final boolean continuous;
+
+    /**
+     * Steady pacing for a disjoint, initially empty inventory. Reserve any
+     * incumbents separately in the policy margin. Unused credit caps at the
+     * lane burst. The service limit and actual room remain independently binding.
+     */
+    public static DebtPlan sustained(int capacity, long lifetimeNanos) {
+        return new DebtPlan(capacity, lifetimeNanos, lifetimeNanos, true);
+    }
 
     public DebtPlan(int capacity, long lifetimeNanos, long horizonNanos, Cohort... opening) {
+        this(capacity, lifetimeNanos, horizonNanos, false, opening);
+    }
+
+    private DebtPlan(int capacity, long lifetimeNanos, long horizonNanos, boolean steady, Cohort... opening) {
+        continuous = steady;
         if (capacity < 0 || lifetimeNanos <= 0 || horizonNanos <= 0 || horizonNanos > lifetimeNanos) {
             throw new IllegalArgumentException("invalid capacity or duration");
         }
         this.capacity = capacity;
         horizon = horizonNanos;
         width = 1 + (lifetimeNanos - 1) / 64;
+        if (steady && (capacity == 0 || width > Long.MAX_VALUE / 65)) {
+            throw new IllegalArgumentException("invalid sustained inventory or lifetime");
+        }
         int count = 0;
         for (Cohort cohort : Objects.requireNonNull(opening)) {
             if (cohort.remainingNanos > lifetimeNanos || cohort.count > capacity - count) {
@@ -54,15 +72,35 @@ public final class DebtPlan {
         private final int burst;
         private int live = initialLive, spent, openSpent, cursor;
         private long elapsed, partial;
+        private final long spacing;
+        private long fraction;
+        private int tokens;
 
         Account(int burst) {
             if (burst <= 0) {
                 throw new IllegalArgumentException("positive burst required");
             }
             this.burst = burst;
+            tokens = Math.min(capacity, burst);
+            spacing = continuous ? 1 + (65 * width - 1) / (capacity - tokens + 1) : 0;
         }
 
         void advance(long dt) {
+            if (continuous) {
+                long earned = dt / spacing;
+                long rest = dt % spacing;
+                if (rest >= spacing - fraction) {
+                    earned++;
+                    fraction = rest - (spacing - fraction);
+                } else {
+                    fraction += rest;
+                }
+                int limit = Math.min(capacity, burst);
+                tokens += (int) Math.min(limit - tokens, earned);
+                if (tokens == limit) {
+                    fraction = 0;
+                }
+            }
             // Split quotient and remainder so signed time arithmetic cannot overflow.
             long steps = dt / width;
             partial += dt % width;
@@ -86,6 +124,9 @@ public final class DebtPlan {
 
         int available() {
             int room = capacity - live;
+            if (continuous) {
+                return Math.min(room, tokens);
+            }
             // Horizon <= lifetime, so no current-epoch debit can already
             // have expired. Thus room+spent cannot exceed capacity.
             int inventory = room + spent;
@@ -102,11 +143,20 @@ public final class DebtPlan {
             return Math.max(0, (int) (unlocked * (100 - reservePercent) / 100) - openSpent);
         }
 
+        int verifiedRoom(int floorPercent) {
+            int unlocked = available() + spent;
+            int held = (int) ((long) unlocked * floorPercent / 100);
+            return Math.max(0, unlocked - held - (spent - openSpent));
+        }
+
         void commit(boolean open) {
             if (open) {
                 openSpent++;
             }
             // Newly charged debt remains until the 65th subsequent boundary.
+            if (continuous) {
+                tokens--;
+            }
             bins[cursor]++;
             live++;
             spent++;

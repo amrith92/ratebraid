@@ -85,6 +85,9 @@ public final class SurvivalAdmission {
                         DebtPlan.Snapshot newcomers, long issued, long redeemed) {
     }
 
+    private final OutcomeAudit auditWindow;
+    private final int openFloorPercent, verifiedBurst;
+    private long verifiedCredit;
     private final Thread owner = Thread.currentThread();
     private final Policy policy;
     private final Authority authority;
@@ -92,7 +95,7 @@ public final class SurvivalAdmission {
     private final Ticket[] tickets;
     private final long salt;
     private final int[] unique;
-    private final boolean[] trusted, ranked;
+    private final boolean[] trusted, ranked, floorHeld;
     private final byte[] scratch;
     private final Group ordinary, newcomers;
     private long time, issued, redeemed, sampled;
@@ -105,7 +108,7 @@ public final class SurvivalAdmission {
         final DebtPlan.Account budget;
         final ReadyAdmission service;
         final boolean credential;
-        int size;
+        int size, verifiedLeft;
 
         Group(Lane lane, boolean credential, RandomGenerator random) {
             this.credential = credential;
@@ -115,8 +118,17 @@ public final class SurvivalAdmission {
 
         private long check(long index, long now) {
             int i = (int) index;
+            boolean capped = !credential && ranked[i] && openFloorPercent > 0;
+            if (capped && (verifiedLeft == 0 || verifiedCredit < policy.ordinary.periodNanos)) {
+                floorHeld[i] = true;
+                return 1;
+            }
             long delay = ledger.checkNanos(input[i], now);
             if (delay == 0) {
+                if (capped) {
+                    verifiedLeft--;
+                    verifiedCredit -= policy.ordinary.periodNanos;
+                }
                 budget.commit(!credential && !ranked[i]);
                 if (credential) {
                     proofs[i].spent = true;
@@ -133,6 +145,9 @@ public final class SurvivalAdmission {
             int allowance = budget.available();
             boolean rank = !credential && prioritizing;
             int open = rank ? budget.shared(policy.verifiedReservePercent) : Integer.MAX_VALUE;
+            if (!credential && openFloorPercent > 0) {
+                verifiedLeft = budget.verifiedRoom(openFloorPercent);
+            }
             int grants;
             try {
                 grants = service.admit(indexes, rank ? trusted : null, scratch, size, time, allowance, open, rank);
@@ -146,7 +161,8 @@ public final class SurvivalAdmission {
                     } else if (code == ReadyAdmission.SERVICE_LIMIT && held && !trusted[j]) {
                         code = RESERVED;
                     }
-                    result[(int) indexes[j]] = code;
+                    int i = (int) indexes[j];
+                    result[i] = floorHeld[i] ? RESERVED : code;
                 }
             }
             return grants;
@@ -160,7 +176,27 @@ public final class SurvivalAdmission {
     /** Use a deterministic generator only for reproducible tests. Origin anchors the opening cohorts. */
     public SurvivalAdmission(Policy policy, Authority authority, ReadyAdmission.KeyGate ledger,
                              long origin, RandomGenerator random) {
+        this(policy, authority, ledger, origin, random, 0, null);
+    }
+
+    /**
+     * A floor withholds inventory and service from verified traffic. It protects
+     * opportunities for the open class, never the legitimacy of a winner.
+     * An attached audit disables manual reports. Use SecureRandom for live draws.
+     */
+    public SurvivalAdmission(Policy policy, Authority authority, ReadyAdmission.KeyGate ledger,
+                             long origin, RandomGenerator random, int openFloorPercent, OutcomeAudit auditWindow) {
         this.policy = Objects.requireNonNull(policy);
+        if (openFloorPercent < 0 || openFloorPercent > 100 - policy.verifiedReservePercent) {
+            throw new IllegalArgumentException("incompatible open and verified shares");
+        }
+        this.openFloorPercent = openFloorPercent;
+        verifiedBurst = (int) ((long) policy.ordinary.burst * (100 - openFloorPercent) / 100);
+        if (verifiedBurst == 0 && openFloorPercent != 100) {
+            throw new IllegalArgumentException("ordinary burst is too small for both classes");
+        }
+        verifiedCredit = verifiedBurst * policy.ordinary.periodNanos;
+        this.auditWindow = auditWindow;
         this.authority = Objects.requireNonNull(authority);
         this.ledger = Objects.requireNonNull(ledger);
         time = origin;
@@ -169,9 +205,20 @@ public final class SurvivalAdmission {
         unique = new int[Integer.highestOneBit(4 * policy.width - 1)];
         trusted = new boolean[policy.width];
         ranked = new boolean[policy.width];
+        floorHeld = new boolean[policy.width];
         scratch = new byte[policy.width];
         ordinary = new Group(policy.ordinary, false, random);
         newcomers = new Group(policy.newcomers, true, random);
+        if (auditWindow != null) {
+            auditWindow.bind(origin);
+        }
+    }
+
+    void checkWidth(int width) {
+        exclusive();
+        if (width < 1 || width > policy.width) {
+            throw new IllegalArgumentException("invalid owner batch width");
+        }
     }
 
     private void exclusive() {
@@ -186,6 +233,11 @@ public final class SurvivalAdmission {
             throw new IllegalArgumentException("non-monotonic clock");
         }
         if (dt > 0) {
+            if (openFloorPercent > 0) {
+                long period = policy.ordinary.periodNanos;
+                verifiedCredit += Math.min(verifiedBurst * period - verifiedCredit,
+                        verifiedBurst * Math.min(dt, period));
+            }
             ordinary.budget.advance(dt);
             newcomers.budget.advance(dt);
             time = now;
@@ -205,6 +257,9 @@ public final class SurvivalAdmission {
     /** Stale, future and out-of-order reports are rejected. The last current report remains authoritative. */
     public void update(Audit audit, long now) {
         exclusive();
+        if (auditWindow != null) {
+            throw new IllegalStateException("use closeAudit for a sampled policy");
+        }
         Objects.requireNonNull(audit);
         if (now - audit.sampledAt < 0 || now - audit.sampledAt >= policy.auditTtlNanos
                 || (audited && audit.sampledAt - sampled <= 0)) {
@@ -214,6 +269,21 @@ public final class SurvivalAdmission {
         sampled = audit.sampledAt;
         audited = true;
         prioritizing = audit.separates();
+    }
+
+    /** Seal one non-overlapping sample. Age from the start, never from label arrival. */
+    public OutcomeAudit.Report closeAudit(long now) {
+        exclusive();
+        if (auditWindow == null) {
+            throw new IllegalStateException("no audit configured");
+        }
+        advance(now);
+        OutcomeAudit.Report report = auditWindow.finish(now);
+        Audit audit = report.decision();
+        sampled = audit.sampledAt;
+        audited = true;
+        prioritizing = now - sampled < policy.auditTtlNanos && audit.separates();
+        return report;
     }
 
     private int slot(long principal) {
@@ -281,20 +351,31 @@ public final class SurvivalAdmission {
         proofs = credentials;
         try {
             Arrays.fill(result, 0, count, ReadyAdmission.SERVICE_LIMIT);
-            Arrays.fill(unique, 0);
+            if (count > 1) {
+                Arrays.fill(unique, 0);
+            }
             ordinary.size = newcomers.size = 0;
             for (int i = 0; i < count; i++) {
+                floorHeld[i] = false;
                 long key = principals[i];
                 Ticket ticket = proofs == null ? null : proofs[i];
                 if (ticket != null && (!current(ticket) || ticket.spent || ticket.principal != key
                         || tickets[slot(key)] != ticket)) {
                     result[i] = INVALID_CREDENTIAL;
-                } else if (!first(i, key)) {
+                } else if (count > 1 && !first(i, key)) {
                     result[i] = DUPLICATE;
                 } else if (ticket != null) {
                     newcomers.indexes[newcomers.size++] = i;
+                    if (auditWindow != null) {
+                        auditWindow.observe(OutcomeAudit.Lane.TICKET, key, time);
+                    }
                 } else {
-                    ranked[i] = prioritizing && authority.verified(key, time);
+                    boolean verified = (prioritizing || openFloorPercent > 0 || auditWindow != null)
+                            && authority.verified(key, time);
+                    if (auditWindow != null) {
+                        auditWindow.observe(verified ? OutcomeAudit.Lane.VERIFIED : OutcomeAudit.Lane.OPEN, key, time);
+                    }
+                    ranked[i] = verified && (prioritizing || openFloorPercent > 0);
                     trusted[ordinary.size] = ranked[i];
                     ordinary.indexes[ordinary.size++] = i;
                 }

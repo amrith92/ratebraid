@@ -96,3 +96,7 @@ run Survival Survivalgood success
 for fault in remint stale replay foreign overdraw free burn;do
     run Survival "Survival$fault" Conservation
 done
+run Incident Incidentgood success
+for fault in lose late duplicate floor leak;do
+    run Incident "Incident$fault" Conservation
+done

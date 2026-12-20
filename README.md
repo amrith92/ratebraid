@@ -26,6 +26,7 @@ See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release
 | [Experimental exact ledger](docs/EXACT_LEDGER.md) | Opt-in keyed storage, sizing, overflow and limitations on this branch |
 | [Experimental packed ledger](docs/PACKED_LEDGER.md) | Compact exact identities, guarded reuse, overload and recovery bounds |
 | [Experimental incident admission](docs/SURVIVAL_ADMISSION.md) | Storage pacing, evidence-based priority, newcomer tickets and 100M overload measurements |
+| [Operating incident admission](docs/INCIDENT_CONTROL.md) | Sampled reports, steady pacing, composed checks and queue expiry |
 | [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
 | [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
