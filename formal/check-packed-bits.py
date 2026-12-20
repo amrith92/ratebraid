@@ -204,4 +204,27 @@ for lane in range(32):
         check(f"blocked-{lane}-{off}", ((stride+off)&(width-1)==0) &
               ULT(stride+off+width-1,(g+1)*320) & ULT((g+1)*320+63,1<<31), ULT(g,1<<21))
 assert occupied == set(range(320))
+# ROUTED presence mask, retirement scan and descriptor isolation.
+rt = v("routed_tag")
+rw = v("routed_word")
+rlo = 0x7777777777777777
+for c in range(1,8):
+    diff = (rw ^ (2*c*0x1111111111111111)) & 0xeeeeeeeeeeeeeeee
+    matches = ~(((diff & rlo) + rlo) | diff | rlo)
+    for j in range(16):
+        check(f"routed-sharer-{c}-{j}",
+              (Extract(j*4+3,j*4+3,matches)==1) ==
+              (Extract(j*4+3,j*4+1,rw)==c))
+for x in range(8):
+    indices = [x,8+x,16+(x&3),20+(x&3),24+(x&3),28+(x&1),30+(x&1)]
+    chosen = (0x0101 << (rt&7)) | (0x01110000 << (rt&3)) | (0x50000000 << (rt&1))
+    check(f"routed-mask-{x}", chosen == sum(1<<i for i in indices), rt&7==x)
+    assert len(set(indices))==7
+for i in range(32):
+    mask = 1<<i
+    check(f"routed-isolate-{i}",
+          ((rw|mask)&~mask == (rw&~mask)) &
+          ((rw&~mask)|mask == (rw|mask)) &
+          (LShR(rw|mask,32)==LShR(rw,32)) &
+          (LShR(rw&~mask,32)==LShR(rw,32)))
 print("All packed bit-vector checks passed.")

@@ -22,10 +22,12 @@ public final class OwnedAdmission {
         /** WORDS geometry with aligned direct payloads and early FIFO reads. */
         PIPELINED,
         /** Six complete rows per payload line with two split rows per group. */
-        BLOCKED;
+        BLOCKED,
+        /** BLOCKED payloads and seven reversible alternatives from a single home. */
+        ROUTED;
 
         boolean independent() {
-            return this == WORDS || this == PIPELINED || this == BLOCKED;
+            return this == WORDS || this == PIPELINED || this == BLOCKED || this == ROUTED;
         }
 
         boolean fixed() {
@@ -555,9 +557,11 @@ public final class OwnedAdmission {
                             layout == Layout.PRIMARY,
                             layout.fixed(),
                             layout.independent(),
-                            layout == Layout.PIPELINED || layout == Layout.BLOCKED,
+                            layout == Layout.PIPELINED || layout == Layout.BLOCKED
+                                    || layout == Layout.ROUTED,
                             layout == Layout.PIPELINED,
-                            layout == Layout.BLOCKED);
+                            layout == Layout.BLOCKED || layout == Layout.ROUTED,
+                            layout == Layout.ROUTED);
             if (!packed.clustered()) {
                 throw new IllegalArgumentException("requires regional clock layout");
             }

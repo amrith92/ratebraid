@@ -37,6 +37,8 @@ final class PackedLedger {
     private final ByteBuffer lines;
     private final int span;
     private final int[] offsets;
+    // Each bit names one reversible (choice, suffix bucket) route.
+    private final int[] routes;
     long homeOnly, lookups, probes, repairs, moves, localOnly;
     private final Plan transfer;
     private final Reserve reserve;
@@ -361,6 +363,31 @@ final class PackedLedger {
             boolean colocated,
             boolean overlap,
             boolean blocked) {
+        this(
+                slots, stripeBits, cap, fractional, ticks, gracePercent, staticRate, historyBits,
+                aligned, single, fixed, independent, colocated, overlap, blocked, false);
+    }
+
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned,
+            boolean single,
+            boolean fixed,
+            boolean independent,
+            boolean colocated,
+            boolean overlap,
+            boolean blocked,
+            boolean routed) {
+        if (routed && (!blocked || !fixed)) {
+            throw new IllegalArgumentException("ROUTED requires fixed BLOCKED storage");
+        }
         if (blocked && (!colocated || overlap)) {
             throw new IllegalArgumentException("BLOCKED requires ordinary direct payload reads");
         }
@@ -424,8 +451,9 @@ final class PackedLedger {
         if (single && !aligned) {
             throw new IllegalArgumentException("requires aligned header");
         }
-        reserve = fixed ? new Reserve() : null;
         offsets = single ? routes(groups) : null;
+        routes = routed ? rotations(groups) : null;
+        reserve = fixed ? new Reserve() : null;
         transfer = single ? new Plan() : null;
         span = aligned ? 8 : clustered ? 6 : 4;
         if (aligned) {
@@ -889,7 +917,54 @@ final class PackedLedger {
         return result < groups ? result : result - (groups - tail);
     }
 
+    // Header bits 0..31 are split into 8, 8, 4, 4, 4, 2, 2 buckets.
+    // Use the same low suffix bits in lookup, insertion and retirement.
+    static int routeBit(int c, int tag) {
+        if (c <= 2) {
+            return ((c - 1) << 3) + (tag & 7);
+        }
+        return c <= 5 ? 16 + ((c - 3) << 2) + (tag & 3) : 28 + ((c - 6) << 1) + (tag & 1);
+    }
+
+    static int routeMask(int tag) {
+        return (0x0101 << (tag & 7)) | (0x01110000 << (tag & 3)) | (0x50000000 << (tag & 1));
+    }
+
+    static int[] rotations(int groups) {
+        if (groups <= 32) {
+            throw new IllegalArgumentException("insufficient groups");
+        }
+        int[] v = new int[32];
+        for (int b = 0; b < v.length; b++) {
+            int d = 1 + (int) Long.remainderUnsigned(PrimitiveHotCache.mix(b + 113), groups - 1);
+            for (int j = 0; j < b; j++) {
+                if (d == v[j]) {
+                    d = d == groups - 1 ? 1 : d + 1;
+                    j = -1;
+                }
+            }
+            v[b] = d;
+        }
+        return v;
+    }
+
+    private int destination(int home, int bit) {
+        int set = home + routes[bit];
+        return set < groups ? set : set - groups;
+    }
+
     private boolean localContains(long key, long payload) {
+        if (routes != null) {
+            long a = address(payload, 0);
+            int home = group(a);
+            for (int c = 0; c < CHOICES; c++) {
+                int set = c == 0 ? home : destination(home, routeBit(c, (int) a));
+                if (match(set, tag(key, a, c)) >= 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
         if (offsets != null) {
             long a = address(payload, 0);
             int home = group(a), b = (int) a & 31;
@@ -941,11 +1016,11 @@ final class PackedLedger {
     // The home descriptor's sign bit marks physical reserve rows. An expired
     // row stays marked until replaced or cleared by a clock translation.
     private final class Reserve {
-        static final int LIMIT = 16;
-        final long[] rows = new long[((groups + 511) >>> 9) * 2 * LIMIT];
+        final int limit = routes == null ? 16 : 96;
+        final long[] rows = new long[((groups + 511) >>> 9) * 2 * limit];
 
         int start(int home) {
-            return (home >>> 9) * 2 * LIMIT;
+            return (home >>> 9) * 2 * limit;
         }
 
         private void mark(int home) {
@@ -956,7 +1031,7 @@ final class PackedLedger {
         // No back pointers. Recount only the previous home on a rare reuse.
         private void retire(int home, int victim) {
             int first = start(home);
-            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+            for (int i = first; i < first + 2 * limit; i += 2) {
                 if (i != victim && rows[i + 1] != 0 && group(address(rows[i], 0)) == home) {
                     return;
                 }
@@ -967,7 +1042,7 @@ final class PackedLedger {
 
         int scan(long payload, int home) {
             int first = start(home);
-            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+            for (int i = first; i < first + 2 * limit; i += 2) {
                 if (rows[i] == payload && rows[i + 1] != 0) {
                     return i;
                 }
@@ -977,7 +1052,7 @@ final class PackedLedger {
 
         long insert(long payload, int home, long retry) {
             int first = start(home);
-            for (int i = first; i < first + 2 * LIMIT; i += 2) {
+            for (int i = first; i < first + 2 * limit; i += 2) {
                 long due = rows[i + 1];
                 if (due > clock) {
                     retry = Math.min(retry, due - clock);
@@ -1020,7 +1095,7 @@ final class PackedLedger {
                     long[].class, ByteOrder.nativeOrder());
 
     long fixedAddress(long mixed, int c) {
-        return address(mixed >>> shift, c);
+        return address(mixed >>> shift, routes == null ? c : 0);
     }
 
     void hintHeader(long a) {
@@ -1088,8 +1163,9 @@ final class PackedLedger {
         assert reserve != null && nclaims == 0;
         long payload = mixed >>> shift;
         int home = group(first);
-        int other = group(second);
-        long left = header(home * span + 4), right = header(other * span + 4);
+        long left = header(home * span + 4);
+        int other = routes == null ? group(second) : home;
+        long right = routes == null ? header(other * span + 4) : 0;
         int found = left < 0 ? reserve.scan(payload, home) : -1;
         if (found >= 0) {
             long wait = reserve.rows[found + 1] - clock;
@@ -1099,6 +1175,9 @@ final class PackedLedger {
             reserve.rows[found + 1] = clock + cost;
             reserveWrites++;
             return 0;
+        }
+        if (routes != null) {
+            return local.routed(payload, first, home, left, p);
         }
         return finishFixed(payload, first, second, home, other, left, right, p);
     }
@@ -2119,6 +2198,138 @@ final class PackedLedger {
             return 0;
         }
 
+        // Return a free physical index. A coarse deadline tie always
+        // falls through to the exact 47-bit timestamp.
+        private int eligible(int set, long word) {
+            int base = set * WAYS;
+            int n = lengthOf(word);
+            if (n < WAYS && base + n < size) {
+                return base + n;
+            }
+            int head = headOf(word);
+            if (n == WAYS && head < CACHED) {
+                long floor = headFloor(set, word);
+                if ((floor >>> 15) == (clock >>> 15)) {
+                    floor = due(base + head, word);
+                }
+                return floor <= clock ? base + head : -1;
+            }
+            for (int i = base; i < base + n; i++) {
+                if (due(i, word) <= clock) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private long resident(int i, long word, long code, int c, Plan p) {
+            long wait = due(i, word) - clock;
+            if (wait > 0) {
+                return wait;
+            }
+            p.descriptor = word;
+            select(p, i, code, c, false, false);
+            publish(p);
+            return 0;
+        }
+
+        // Search all marked routes even after finding a free slot.
+        // Unmarked routes can supply storage but cannot contain this key.
+        private long routed(long payload, long a, int home, long left, Plan p) {
+            long suffix = a & suffixMask;
+            int found = match(home, suffix, lengthOf(left));
+            if (found >= 0) {
+                return resident(found, left, suffix, 0, p);
+            }
+            int slot = eligible(home, left);
+            int pending = (int) left & routeMask((int) a);
+            int choice = 0;
+            long word = left;
+            for (int c = 1; c < CHOICES && (pending != 0 || slot < 0); c++) {
+                int bit = routeBit(c, (int) a);
+                boolean check = (pending & (1 << bit)) != 0;
+                if (!check && slot >= 0) {
+                    continue;
+                }
+                int set = destination(home, bit);
+                long alt = header(set * span + 4);
+                if (check) {
+                    pending &= ~(1 << bit);
+                    long code = suffix | ((long) c << suffixBits);
+                    found = match(set, code, lengthOf(alt));
+                    if (found >= 0) {
+                        return resident(found, alt, code, c, p);
+                    }
+                }
+                if (slot < 0) {
+                    slot = eligible(set, alt);
+                    if (slot >= 0) {
+                        word = alt;
+                        choice = c;
+                    }
+                }
+            }
+            if (slot < 0) {
+                long first = Long.MAX_VALUE;
+                for (int c = 0; c < CHOICES; c++) {
+                    int set = c == 0 ? home : destination(home, routeBit(c, (int) a));
+                    long desc = header(set * span + 4);
+                    int start = set * WAYS;
+                    for (int j = 0; j < lengthOf(desc); j++) {
+                        first = Math.min(first, due(start + j, desc));
+                    }
+                }
+                assert first > clock;
+                return reserve.insert(payload, home, first - clock);
+            }
+            p.descriptor = word;
+            select(p, slot, suffix | ((long) choice << suffixBits), choice,
+                    true, (slot & 31) < lengthOf(word));
+            publish(p);
+            return 0;
+        }
+
+        // All other sharers of one bit are in this very destination.
+        // Compare choice nibbles in parallel, then test the tag bucket.
+        private boolean sharedRoute(int set, int victim, int c, int bit) {
+            int used = used(set);
+            long low = 0x7777777777777777L;
+            long target = (2L * c) * 0x1111111111111111L;
+            for (int half = 0; half < 2; half++) {
+                long x = (header(set * span + 6 + half) ^ target) & 0xeeeeeeeeeeeeeeeeL;
+                long hits = ~(((x & low) + low) | x | low);
+                while (hits != 0) {
+                    int j = half * 16 + (Long.numberOfTrailingZeros(hits) >>> 2);
+                    int i = set * 32 + j;
+                    if (j < used && i != victim && routeBit(c, lowBucket(i)) == bit) {
+                        return true;
+                    }
+                    hits &= hits - 1;
+                }
+            }
+            return false;
+        }
+
+        private void updateRoutes(int set, int i, int before, int after, int tag) {
+            int old = before == 0 ? -1 : routeBit(before, lowBucket(i));
+            int next = after == 0 ? -1 : routeBit(after, tag);
+            if (old == next) {
+                return;
+            }
+            if (old >= 0 && !sharedRoute(set, i, before, old)) {
+                int src = set - routes[old];
+                int k = (src < 0 ? src + groups : src) * span + 4;
+                long value = header(k);
+                assert (value & (1L << old)) != 0;
+                header(k, value & ~(1L << old));
+            }
+            if (next >= 0) {
+                int src = set - routes[next];
+                int k = (src < 0 ? src + groups : src) * span + 4;
+                header(k, header(k) | (1L << next));
+            }
+        }
+
         private void change(int set, int choice, boolean add) {
             int k = neighbour(set, choice, groups, true) * span + 4;
             long word = header(k);
@@ -2295,7 +2506,9 @@ final class PackedLedger {
             int i = append && reserve == null ? set * WAYS + used(set) : p.slot;
             int before = p.replace ? residentChoice(i) : 0;
             int after = (int) (p.tag >>> suffixBits);
-            if (p.insert && offsets != null) {
+            if (p.insert && routes != null) {
+                updateRoutes(set, i, before, after, (int) p.tag);
+            } else if (p.insert && offsets != null) {
                 int old = before == 0 ? 0 : lowBucket(i), fresh = (int) p.tag & 31;
                 if (before != after || old != fresh) {
                     if (before != 0) {

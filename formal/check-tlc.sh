@@ -83,3 +83,8 @@ run Three Threegood success
 for fault in collision release stale reserve translation;do
     run Three "Three$fault" Conservation
 done
+run Routed Routedgood success
+run Routed Routedsticky Exact
+for fault in early lose reset overwrite;do
+    run Routed "Routed$fault" Conservation
+done

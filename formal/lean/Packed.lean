@@ -1480,6 +1480,100 @@ theorem blockConservation {s : Slots} {d : Nat → Nat} {now : Nat}
   rw [stationary _ _ _ _ _ (fifoNeighbour i).1]
   exact blockHighExact _
 
+/-- A route bit fixes one nonzero rotation and one destination for a home. -/
+def routedSet (n h step : Nat) :=
+  if h + step < n then h + step else h + step - n
+
+def routedOwner (n dest step : Nat) :=
+  if dest < step then dest + n - step else dest - step
+
+theorem routedInverse {n h step : Nat} (hh : h < n) (lo : 0 < step) (hi : step < n) :
+    routedSet n h step < n ∧ routedSet n h step ≠ h ∧
+    routedOwner n (routedSet n h step) step = h := by
+  unfold routedOwner routedSet
+  (repeat' split) <;> omega
+
+/-- Physical membership includes expired rows until overwrite. Only the
+    destination header can hold another witness for this home and bit. -/
+def routedPresent (rows : Nat → Option Nat) (bit : Nat) : Prop :=
+  ∃ j, rows j = some bit
+
+def routedWrite (rows : Nat → Option Nat) (victim : Nat) (fresh : Option Nat) :=
+  fun j => if j = victim then fresh else rows j
+
+def routedUpdate (rows : Nat → Option Nat) (visible : Nat → Prop)
+    (victim : Nat) (fresh : Option Nat) (bit : Nat) : Prop :=
+  fresh = some bit ∨
+    if rows victim = some bit then (∃ j, j ≠ victim ∧ rows j = some bit)
+    else visible bit
+
+theorem routedExact {rows : Nat → Option Nat} {visible : Nat → Prop}
+    (exactBefore : ∀ b, visible b ↔ routedPresent rows b)
+    (victim : Nat) (fresh : Option Nat) (b : Nat) :
+    routedUpdate rows visible victim fresh b ↔
+      routedPresent (routedWrite rows victim fresh) b := by
+  unfold routedUpdate routedPresent routedWrite
+  constructor
+  · rintro (h | h)
+    · exact ⟨victim, by simp [h]⟩
+    · split at h
+      · obtain ⟨j, ne, hit⟩ := h
+        exact ⟨j, by simp [ne, hit]⟩
+      · next no =>
+          obtain ⟨j, hit⟩ := (exactBefore b).mp h
+          have ne : j ≠ victim := by intro a; exact no (a ▸ hit)
+          exact ⟨j, by simp [ne, hit]⟩
+  · rintro ⟨j, hit⟩
+    split at hit
+    · exact Or.inl hit
+    · next ne =>
+        right
+        split
+        · exact ⟨j,ne,hit⟩
+        · exact (exactBefore b).mpr ⟨j,hit⟩
+
+theorem routedSame {rows : Nat → Option Nat} {visible : Nat → Prop}
+    (exactBefore : ∀ b, visible b ↔ routedPresent rows b) (victim b : Nat) :
+    routedUpdate rows visible victim (rows victim) b ↔ visible b := by
+  rw [routedExact exactBefore, exactBefore]
+  have same : routedWrite rows victim (rows victim) = rows := by
+    funext j
+    simp only [routedWrite]
+    split
+    · next e => rw [e]
+    · rfl
+  rw [same]
+
+/-- The tag comparison covers the home, all flagged matching alternatives
+    and the marked reserve. No test for room may short-circuit that search.
+    The chosen slot can also be a reserve slot on ordinary exhaustion. -/
+theorem routedConservation {s : Slots} {d : Nat → Nat} {now : Nat}
+    (h : Repays s d now) (k i period : Nat)
+    (home extra : Nat → Prop) (bucket : Nat → Nat)
+    (rows : Nat → Option Nat) (visible : Nat → Prop)
+    (marks : ∀ b, visible b ↔ routedPresent rows b)
+    (layout : ∀ j, (s j).1 = k → now < (s j).2 →
+      home j ∨ extra j ∨ rows j = some (bucket j))
+    (checked : ∀ j, (s j).1 = k →
+      (home j ∨ extra j ∨ visible (bucket j)) → (s j).2 ≤ now)
+    (ready : refineHead (s i).2 now ≤ now) :
+    Repays (place s i k (now + period)) (updateDue d k (now + period)) now := by
+  apply wordPlacement h k i period _ ready
+  by_cases busy : now < d k
+  · obtain ⟨j, found⟩ := (h k _ busy).mp rfl
+    have key : (s j).1 = k := by simp [found]
+    have active : now < (s j).2 := by simpa [found] using busy
+    have seen : home j ∨ extra j ∨ visible (bucket j) := by
+      rcases layout j key active with a | a | a
+      · exact Or.inl a
+      · exact Or.inr (Or.inl a)
+      · exact Or.inr (Or.inr ((marks _).mpr ⟨j,a⟩))
+    exact False.elim ((Nat.not_lt_of_le (checked j key seen)) active)
+  · omega
+
+theorem routedReserveGeometry (home g slot : Nat) (valid : home < g) (small : slot < 96) :
+    (home/512)*192+2*slot+1 < ((g+511)/512)*192 := by omega
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1609,3 +1703,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.blockSeparate
 #print axioms RatebraidFormal.Packed.blockHighExact
 #print axioms RatebraidFormal.Packed.blockConservation
+#print axioms RatebraidFormal.Packed.routedInverse
+#print axioms RatebraidFormal.Packed.routedExact
+#print axioms RatebraidFormal.Packed.routedSame
+#print axioms RatebraidFormal.Packed.routedConservation
+#print axioms RatebraidFormal.Packed.routedReserveGeometry
