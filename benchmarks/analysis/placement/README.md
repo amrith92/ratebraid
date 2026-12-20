@@ -1,6 +1,6 @@
 # Fixed placement experiments
 
-Read the [100M paired revision results and profiling limits](profile/results/measurements.md). The earlier layout comparison remains in [results.md](results.md).
+See the [independently writable WORDS results](word-results/report.md) for the 64-bit and 16-bit payload experiment. Read the [100M paired revision results and profiling limits](profile/results/measurements.md). The earlier layout comparison remains in [results.md](results.md).
 
 Run in a full checkout from the repository root with Bash, Python 3, Linux, JDK 21, curl, Git, tar and GNU coreutils. Allow at least 6 GiB for the largest individual process. Each command launches its own JVM or sequence of JVMs. Use an idle dedicated machine for timing.
 
@@ -64,3 +64,16 @@ Each instructions task generates a copy of Measured, resets the sampler after fi
 The early task runs a separate, uninstrumented four-owner pair on identical input. It compares d6bbf5e against an experimental copy with an opaque read of each newly preferred candidate's first packed word. A later candidate may supersede it. The read issues no debit, affects no route and supplies no input to the commit. It can add work. The class override exists only in WORK/profile/early. The output is WORK/profile/early/paired.csv. Repeating a run requires a fresh output directory so earlier recordings cannot be silently replaced.
 
 The retain task uses the provisional word in a fresh insertion when the base remains unchanged. It rereads the word after an origin change or renewal. Both builds recompute which candidate wins, and both check all required routes before a grant. Only the first packed word is cached. This removes the optimization opportunity that let the compiler drop an unused read. Inspect the JIT listing from your own run. This experiment requires single-owner isolation and one additional long of plan scratch. Compare the uninstrumented timings within each paired.csv, since different processes face different levels of contention.
+
+## Independently writable payloads
+
+After setup, use the commands below on a full checkout. The reference is 1730aa04e3ea0cd23aa8bbcff97e5891b15327eb. Set WORDS_BASE to the local equivalent if applying a patch offline. For the constrained ingress variant set INGRESS_CPUS=0-3. Run it in a separate WORK directory to preserve the full-CPU results. Override PAIR_CPUS, SCALAR_CPUS, INGRESS_CPUS and INSTRUCTION_CPUS with allowed CPUs on the host.
+
+```bash
+bash "$driver" words
+INSTRUCTION_LAYOUT=WORDS INSTRUCTION_OUT=results/words/instructions bash "$driver" instructions
+```
+
+The first command executes prepare, pair 4, pair 17, measure, resident and ingress in order. Run individual steps with e.g. `bash "$driver" words pair 17` after `bash "$driver" words prepare`. Prepared classes live in WORK/words-pair. The reference ledger is compiled with distinct class names for same-process trials. Both arms use the same routed keys, clocks and salts. Each tick swaps the first arm. The two seeds start with opposite arm order. Outputs are under WORK/results/words. The second command needs the optional distribution configured above.
+
+Use the test and formal tasks for the new regression tests and the full logical checks. The measured [results](word-results/report.md) include timing and model limitations.

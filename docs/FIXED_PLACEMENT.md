@@ -29,7 +29,7 @@ With 105M ordinary slots across 64 stripes, each stripe has 51,270 groups and 10
 
 The fixed plan keeps the selected descriptor from the current decision. A regional link change can affect a source group only. The inverse regional rotation always chooses a group different from the selected destination. Only the owning thread can mutate this stripe and no callback intervenes. These conditions allow reuse of the descriptor. Other layouts reload at commit. Speculatively read words never enter the plan.
 
-For 34 key bits and 47 deadline bits the writer combines the two fields in a single 81-bit operation over two or three adjacent array words. The first and final words preserve adjacent row bits. The 8-bit tag and 4-bit side field remain in the aligned header. Other geometries retain generic field writes. The combined write requires owner isolation and provides no atomic multi-word publication to other threads.
+In FIXED, for 34 key bits and 47 deadline bits the writer combines the two fields in a single 81-bit operation over two or three adjacent array words. The first and final words preserve adjacent row bits. The 8-bit tag and 4-bit side field remain in the aligned header. Other geometries retain generic field writes. The combined write requires owner isolation and provides no atomic multi-word publication to other threads.
 
 ## Deadline encoding
 
@@ -56,3 +56,22 @@ See [the experiment driver](../benchmarks/analysis/placement/README.md) for comm
 ## Diagnostic first-word reads
 
 The placement driver can build two additional variants without changing the default layout. The first requests a speculative opaque read and discards it. The second keeps one word of the currently preferred slot and uses it only in the 81-bit insertion path. Any better candidate supersedes both the slot and saved word. A renewal always reloads. If the origin changes, a sweep may have changed the preceding slot, so the writer reloads. A time that cannot fit under the old base must have a different base once it fits. Without that transition or a competing writer, the previous slot's low prefix is unchanged. Regional routing writes affect only the header. The firstWordCurrent lemma assumes these serialization and fit conditions. The bit-vector checks verify that an unchanged low prefix suffices for the combined write for all 64 offsets.
+
+## Independent payload stores
+
+Select `OwnedAdmission.Layout.WORDS` in the example above for the experimental split layout. All stripes must have a 43-bit address suffix and a 47-bit deadline. An incompatible geometry throws at construction. The same routing, owner restrictions, callback order, windows and exact reserve apply. There is no live state conversion. Construct an empty ledger only when no outstanding debt can be forgotten.
+
+| Per 32-slot group | Contents |
+| --- | --- |
+| Header bytes 0–31 | Eight low address bits per slot |
+| Header bytes 32–39 | Route counts, occupancy and FIFO state, aligned origin, reserve mark |
+| Header bytes 40–47 | Low 32 bits hold address bit 9 for each slot. High 32 bits cache FIFO deadline bits 15–46 |
+| Header bytes 48–63 | Address bit 8 and three placement bits per slot |
+| One short per slot | Address bits 10–25 |
+| One long per slot | Deadline bits 0–46 and address bits 26–42 |
+
+Byte ranges refer to native-order fields. A fresh write assigns a short and a long without loading either previous payload or preserving a neighbor's bits. The two arrays can require distinct cache lines. Header fields still share words. The next FIFO head is read when needed. A clock sweep may update a row's deadline while preserving its own key. No operation grants concurrent writers access to one stripe.
+
+Each represented deadline lies in the half-open range from its group's origin to that origin plus 2^47 ns. The origin lies on a 2^40 ns grid. Truncating to a multiple of 32,768 ns keeps the cached value in that same range. Lifting the upper bits therefore recovers the floor. Distinct buckets preserve order. For comparisons in the same bucket the ledger reads the exact row. A slide uses the same grid floor for either value. A global clock translation rebuilds ordered full-group caches after rewriting deadlines. On ordinary exhaustion the ledger recomputes the exact minimum over at most 256 slots before attempting the reserve. That extra work matters under saturation.
+
+See [measurements, checks and limitations](../benchmarks/analysis/placement/word-results/report.md).

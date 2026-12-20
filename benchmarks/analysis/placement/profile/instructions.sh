@@ -38,7 +38,7 @@ PY
 java -m jdk.compiler/com.sun.tools.javac.Main -cp "$classes:$agent" -d "$out" "$out/Instructions.java"
 taskset -c "${INSTRUCTION_CPUS:-2,3}" java -ea -XX:+UseSerialGC -XX:-UsePerfData -Xmx2800m -Xmn64m \
   --enable-native-access=ALL-UNNAMED -javaagent:"$agent" -cp "$out:$classes:$agent:bench/lib/*" \
-  Instructions "$n" "$slots" "$n" FIXED "$out/churn.rec" > "$out/run.csv" 2> "$out/run.log"
+  Instructions "$n" "$slots" "$n" "${INSTRUCTION_LAYOUT:-FIXED}" "$out/churn.rec" > "$out/run.csv" 2> "$out/run.log"
 "$cli" hotspots "$out/churn.rec" --top 12 > "$out/hotspots.txt"
 for rank in 1 2 3;do
   "$cli" profile "$out/churn.rec" "$rank" --bytes --all > "$out/rank-$rank.txt"
