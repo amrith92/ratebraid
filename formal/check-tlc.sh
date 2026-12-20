@@ -92,3 +92,7 @@ run Goodput Goodputgood success
 for fault in free forget leak phantom;do
     run Goodput "Goodput$fault" Conservation
 done
+run Survival Survivalgood success
+for fault in remint stale replay foreign overdraw free burn;do
+    run Survival "Survival$fault" Conservation
+done

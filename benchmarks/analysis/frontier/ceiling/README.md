@@ -1,5 +1,7 @@
 # Ratebraid admission ceilings
 
+See the [follow-up experiment](SURVIVAL.md) for the integrated storage planner, audited priority and bounded newcomer lane.
+
 The most useful design variable in this test is the **duration for which legitimate service must survive**. A budget that wins a short throughput contest can exhaust its headroom before an incident ends. With 100M initial daily identities and two million offers/s, the 71,423 grants/s configuration retained 96.9% of the total legitimate grants of the 100,000/s configuration. It still delivered 56,637 legitimate grants/s in the last ten seconds, versus 191/s. That is a finite-episode comparison. It cannot be sustained for a day.
 
 This is a research harness above the frozen ledger at [073724e](https://github.com/amrith92/ratebraid/commit/073724e0eabb2d342839ce5c8f13c2e9c1103002). Production behavior is unchanged. See the [model, assumptions and sources](MODEL.md), [Lean results](../../../../formal/lean/Ceiling.lean) and [standalone calculator](ceiling.py).

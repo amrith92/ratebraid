@@ -165,6 +165,12 @@ public final class ReadyAdmission {
      * with the key ledger. A failing dependency may leave partial grants in result.
      */
     public int admit(long[] keys, boolean[] verified, byte[] result, int count, long now) {
+        return admit(keys, verified, result, count, now, Integer.MAX_VALUE, Integer.MAX_VALUE, false);
+    }
+
+    // Internal cap for the survival planner. Never increase service balances.
+    int admit(long[] keys, boolean[] verified, byte[] result, int count, long now,
+              int limit, int openLimit, boolean shuffleVerified) {
         if (Thread.currentThread() != owner || active) {
             throw new IllegalStateException("requires exclusive owner");
         }
@@ -178,8 +184,8 @@ public final class ReadyAdmission {
         try {
             advance(now);
             Arrays.fill(result, 0, count, SERVICE_LIMIT);
-            int p = (int) (protectedBalance / period);
-            int s = (int) (sharedBalance / period);
+            int p = Math.min(limit, (int) (protectedBalance / period));
+            int s = Math.min(limit - p, (int) (sharedBalance / period));
             if (s + p == 0) {
                 return 0;
             }
@@ -191,7 +197,15 @@ public final class ReadyAdmission {
                     order[--tail] = i;
                 }
             }
-            int available = window == null ? Integer.MAX_VALUE : window.remaining();
+            if (shuffleVerified) {
+                for (int i = end - 1; i > 0; i--) {
+                    int j = random.nextInt(i + 1);
+                    int element = order[i];
+                    order[i] = order[j];
+                    order[j] = element;
+                }
+            }
+            int available = window == null ? openLimit : Math.min(openLimit, window.remaining());
             int first = p + s - Math.min(s, Math.min(floor, available));
             int cursor = 0, grants = 0;
             while (cursor < end && grants < first) {
@@ -200,7 +214,7 @@ public final class ReadyAdmission {
                 }
             }
             // Lazy Fisher-Yates. Only draw positions that could consume shared credit.
-            while (tail < count && available > 0 && sharedBalance >= period) {
+            while (grants < p + s && tail < count && available > 0 && sharedBalance >= period) {
                 int j = tail + random.nextInt(count - tail);
                 int i = order[j];
                 order[j] = order[tail++];

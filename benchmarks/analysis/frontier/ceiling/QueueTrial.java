@@ -7,6 +7,7 @@ import java.lang.management.*;
  * The selector models an already authenticated principal and routes by canonical hash.
  * The bounded SPSC mailboxes and measurements are experimental. */
 public final class QueueTrial {
+    static final boolean SURVIVAL=Boolean.getBoolean("survival");
     static final int CAP=256, WIDTH=32;
     // 100 burst credits split between owners. Interval selected for the episode.
     static final long PERIOD=Long.getLong("servicePeriod",1000000L);
@@ -32,10 +33,13 @@ public final class QueueTrial {
         final long[] keys=new long[WIDTH];
         final boolean[] trusted=new boolean[WIDTH];
         final byte[] result=new byte[WIDTH];
+        SurvivalTrial adaptive;
+        int issued,goodTickets,badTickets,debtDenied;
         int attempts,offeredGood,dropGood,offeredV,droppedV,samples,grants,grantedV,grantedOpen,batches,peak,denied;
         long[] queue,elapsed,scheduled,late;
         long workerCpu,execution;
         void reset(int count) {
+            issued=goodTickets=badTickets=debtDenied=0;
             put=take=attempts=offeredGood=dropGood=offeredV=droppedV=samples=grants=grantedV=grantedOpen=batches=peak=denied=0;
             int n=count/32+1000;
             queue=new long[n]; elapsed=new long[n]; scheduled=new long[n]; late=new long[n];
@@ -73,7 +77,7 @@ public final class QueueTrial {
                 trusted[j]=logical[i]%500>=415;
             }
             long t=start-origin;
-            int ok=gate.admit(keys,trusted,result,size,t);
+            int ok=SURVIVAL ? adaptive.admit(head,size,t) : gate.admit(keys,trusted,result,size,t);
             long end=System.nanoTime();
             execution+=end-start;
             grants+=ok;
@@ -98,10 +102,15 @@ public final class QueueTrial {
     static void barrier() throws Exception {sync.await(500,TimeUnit.SECONDS);}
     static void work(int id) throws Exception {
         Box b=boxes[id];
+        int live=0;
         for(int i=0;i<Scale.n;i++) {
             long k=Scale.key(i);
-            if(ledger.ownerIndex(k)==id && ledger.checkNanos(k,0)!=0) throw new AssertionError("fill");
+            if(ledger.ownerIndex(k)==id) {
+                if(ledger.checkNanos(k,0)!=0) throw new AssertionError("fill");
+                live++;
+            }
         }
+        if(SURVIVAL)b.adaptive=new SurvivalTrial(id,live,b);
         var gate=new ReadyAdmission(ledger::checkNanos,30,20,PERIOD,5,WIDTH,new SplittableRandom(seed+id));
         barrier();
         for(int j=0;j<RATES.length*repeats;j++) {
@@ -146,11 +155,12 @@ public final class QueueTrial {
             if(b.put!=b.take || b.grants>b.put)throw new AssertionError();
             for(long[] arr:new long[][]{b.queue,b.elapsed,b.scheduled,b.late})Arrays.sort(arr,0,n);
             System.out.printf(Locale.ROOT,
-                "%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                "%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
                 round,stage,skew?"skew":"balanced",id,rate,count,b.attempts,b.put,b.attempts-b.put,b.offeredGood,b.dropGood,
                 b.offeredV,b.droppedV,b.grants,b.grantedV,b.grantedOpen,b.denied,b.batches,b.peak,n,
                 pct(b.queue,n,.99),pct(b.elapsed,n,.50),pct(b.elapsed,n,.99),pct(b.elapsed,n,.999),
-                pct(b.scheduled,n,.99),pct(b.late,n,.99),b.execution,b.workerCpu,sender,dur,keyId);
+                pct(b.scheduled,n,.99),pct(b.late,n,.99),b.execution,b.workerCpu,sender,dur,keyId,
+                b.issued,b.goodTickets,b.badTickets,b.debtDenied);
         }
     }
     public static void main(String[] args)throws Exception {
@@ -166,7 +176,7 @@ public final class QueueTrial {
         barrier();
         origin=System.nanoTime();
         System.err.println("100M live before first stage");
-        System.out.println("round,stage,mix,owner,target,count,offered,accepted,drops,offeredGood,dropGood,offeredV,dropV,grants,grantedV,grantedOpen,keyRefused,batches,peak,samples,queue99,elapsed50,elapsed99,elapsed999,scheduled99,late99,executionNs,workerCpuNs,senderNs,drainedNs,nextKey");
+        System.out.println("round,stage,mix,owner,target,count,offered,accepted,drops,offeredGood,dropGood,offeredV,dropV,grants,grantedV,grantedOpen,keyRefused,batches,peak,samples,queue99,elapsed50,elapsed99,elapsed999,scheduled99,late99,executionNs,workerCpuNs,senderNs,drainedNs,nextKey,issued,goodTickets,badTickets,debtDenied");
         for(int r=0;r<repeats;r++)for(int j=0;j<RATES.length;j++)run(r,j);
         for(var t:threads)t.join();
     }
