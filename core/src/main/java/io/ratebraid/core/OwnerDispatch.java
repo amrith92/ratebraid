@@ -72,7 +72,7 @@ public final class OwnerDispatch {
     }
 
     /**
-     * A positive lookahead warms published requests on a FIXED ledger without waiting for
+     * A positive lookahead warms published requests on a FIXED or WORDS ledger without waiting for
      * arrivals. A zero lookahead disables hints. The head is still charged and dispatched first.
      */
     public int drain(int owner, int limit, Handler handler, int lookahead) {
@@ -80,7 +80,7 @@ public final class OwnerDispatch {
             throw new IllegalArgumentException("lookahead must be zero or 2..32");
         }
         if (lookahead != 0 && !budget.supportsPrefetch()) {
-            throw new IllegalStateException("requires FIXED");
+            throw new IllegalStateException("requires FIXED or WORDS");
         }
         Objects.requireNonNull(handler);
         if (limit < 0) {

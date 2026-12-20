@@ -82,6 +82,12 @@ class OwnedAdmissionTest {
                 IllegalArgumentException.class,
                 () -> new OwnedAdmission(new LimitPolicy("s", 1, 1, 1), N, A, t));
         for (var layout : OwnedAdmission.Layout.values()) {
+            if (layout == OwnedAdmission.Layout.WORDS) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> new OwnedAdmission(POLICY, N, layout, t, new Thread()));
+                continue;
+            }
             var b = new OwnedAdmission(POLICY, N, layout, t, new Thread());
             long key = 0;
             assertEquals(0, b.checkNanos(key, 9));

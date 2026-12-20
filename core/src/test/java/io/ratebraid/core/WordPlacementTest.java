@@ -1,0 +1,132 @@
+package io.ratebraid.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Random;
+
+import static io.ratebraid.core.OwnedAdmissionTest.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class WordPlacementTest {
+    private static PackedLedger ledger(boolean words) throws Exception {
+        var p = new PackedLedger(N + 3, 6, U, true, 0, 0, RATE, 0, true, false, true, words);
+        var r = new Random(311);
+        Arrays.setAll((long[]) field(p, "salts"), i -> r.nextLong());
+        return p;
+    }
+
+    private static long check(PackedLedger p, long key, PackedLedger.Plan plan) {
+        p.begin(false);
+        long h = PrimitiveHotCache.mix(key);
+        return p.ownedFixed(h, p.fixedAddress(h, 0), p.fixedAddress(h, 1), plan);
+    }
+
+    private static void audit(PackedLedger a, PackedLedger b) throws Exception {
+        var old = (ByteBuffer) field(a, "lines");
+        var buf = (ByteBuffer) field(b, "lines");
+        var keys = (PackedLedger.Bits) field(a, "keys");
+        var times = (PackedLedger.Bits) field(a, "times");
+        long[] rows = ((PackedLedger.Bits) field(b, "times")).words;
+        short[] fragments = (short[]) field(b, "fragments");
+        assertEquals(N + 3, rows.length);
+        assertEquals(rows.length, fragments.length);
+        int cached = 0;
+        for (int g = 0; g < buf.capacity() / 64; g++) {
+            int k = g * 64;
+            for (int off = 0; off < 64; off += 8) {
+                if (off != 40) {
+                    assertEquals(old.getLong(k + off), buf.getLong(k + off));
+                }
+            }
+            long state = buf.getLong(k + 32), plane = buf.getLong(k + 40);
+            int count = PackedLedger.lengthOf(state), head = PackedLedger.headOf(state);
+            if (count == 32 && head < 32) {
+                cached++;
+                assertEquals(times.get(g * 32 + head) >>> 15, plane >>> 32);
+            }
+            for (int j = 0; j < count; j++) {
+                int i = g * 32 + j;
+                long high = ((rows[i] >>> 47) << 17) | ((fragments[i] & 65535L) << 1);
+                assertEquals(keys.get(i), high | ((plane >>> j) & 1));
+                assertEquals(times.get(i), rows[i] & ((1L << 47) - 1));
+            }
+        }
+        assertTrue(cached > 0);
+        assertArrayEquals(
+                (long[]) field(field(a, "reserve"), "rows"),
+                (long[]) field(field(b, "reserve"), "rows"));
+    }
+
+    @Test
+    void everySuffixBitDistinguishesKeysWithTheSameHome() throws Exception {
+        var p = ledger(true);
+        var plan = new PackedLedger.Plan();
+        ((long[]) field(p, "salts"))[0] = 0;
+        // The zero address occupies the first home. Invert the address mixer
+        // to produce 43 valid same-group keys with just one differing bit.
+        long inverse = 0xf1de83e19937733dL;
+        for (int bit = 0; bit < 43; bit++) {
+            long target = 1L << bit;
+            long other = ((target ^ (target >>> 31)) * inverse) << 6;
+            p.begin(true);
+            assertEquals(target, p.fixedAddress(other, 0));
+            int step = 0;
+            for (long key : new long[] {0, other, 0, other}) {
+                p.begin(false);
+                long delay = p.ownedFixed(key, p.fixedAddress(key, 0), p.fixedAddress(key, 1), plan);
+                assertEquals(step++ < 2 ? 0 : DAY, delay);
+            }
+        }
+    }
+
+    @Test
+    void exactAtBucketEdgesAcrossExhaustionClockTranslationAndReuse() throws Exception {
+        var a = ledger(false);
+        var b = ledger(true);
+        var plan = new PackedLedger.Plan();
+        long boundary = 4 * FixedPointQuota.MAX - DAY / 2;
+        while (boundary > 0) {
+            long step = Math.min(boundary, 2 * DAY);
+            a.advanceWall(step);
+            b.advanceWall(step);
+            boundary -= step;
+        }
+        for (int epoch = 0; epoch < 2; epoch++) {
+            int paid = -1;
+            for (int i = 0; i < N + 30000; i++) {
+                if ((i & 255) == 0) {
+                    a.advanceWall(13);
+                    b.advanceWall(13);
+                }
+                long key = (long) epoch * 2 * N + i;
+                long delay = check(a, key, plan);
+                assertEquals(delay, check(b, key, plan));
+                if (delay == 0 && paid < 0) {
+                    paid = i;
+                }
+                if (delay == 0 && (i & 127) == 3) {
+                    assertEquals(DAY, check(b, key, plan));
+                    assertTrue(b.contains(key));
+                }
+            }
+            audit(a, b);
+            assertTrue(paid >= 0);
+            long elapsed = DAY - ((N + 29999) / 256 - paid / 256) * 13L - 1;
+            a.advanceWall(elapsed);
+            b.advanceWall(elapsed);
+            audit(a, b);
+            long first = (long) epoch * 2 * N + paid;
+            assertEquals(1, check(a, first, plan));
+            assertEquals(1, check(b, first, plan));
+            a.advanceWall(1);
+            b.advanceWall(1);
+            assertEquals(0, check(a, first, plan));
+            assertEquals(0, check(b, first, plan));
+        }
+        assertTrue(b.reserveFull > 0 && b.reserveReuses > 0);
+        b.begin(true);
+        assertEquals(0, check(b, 2L * N, plan));
+    }
+}

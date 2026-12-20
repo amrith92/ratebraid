@@ -1182,6 +1182,39 @@ theorem firstWordCurrent (oldBase newBase mask due cached current : Nat)
   · next h => exact (serial h.1 (by omega)).symm
   · rfl
 
+/-- The 32-bit cache holds the upper part of a 47-bit residue.
+    The 2^40-aligned origin is also aligned to a cache bucket. -/
+theorem headFloorExact (b t : Nat) (grid : b % 1099511627776 = 0)
+    (lo : b ≤ t) (hi : t < b + 140737488355328) :
+    liftDue 140737488355328 b (t % 140737488355328 / 32768 * 32768) =
+      t / 32768 * 32768 := by
+  have e : t % 140737488355328 / 32768 * 32768 =
+      t / 32768 * 32768 % 140737488355328 := by omega
+  rw [e]
+  apply residueExact <;> omega
+
+theorem headSlide (t : Nat) :
+    t / 32768 * 32768 / 1099511627776 = t / 1099511627776 := by omega
+
+/-- Exact reads are required for an expiry or a victim tie in the same bucket. -/
+def refineHead (t other : Nat) :=
+  if t / 32768 = other / 32768 then t else t / 32768 * 32768
+
+theorem headReady (t now : Nat) : refineHead t now ≤ now ↔ t ≤ now := by
+  unfold refineHead
+  split <;> omega
+
+theorem headRanking (x y : Nat) :
+    refineHead x y < refineHead y x ↔ x < y := by
+  unfold refineHead
+  split <;> split <;> omega
+
+theorem wordPlacement {s : Slots} {d : Nat → Nat} {now : Nat}
+    (h : Repays s d now) (k i period : Nat)
+    (paid : d k ≤ now) (ready : refineHead (s i).2 now ≤ now) :
+    Repays (place s i k (now+period)) (updateDue d k (now+period)) now :=
+  exactPlacement h k i period paid ((headReady _ _).mp ready)
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1285,3 +1318,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.encodedRepays
 #print axioms RatebraidFormal.Packed.candidateRead
 #print axioms RatebraidFormal.Packed.firstWordCurrent
+#print axioms RatebraidFormal.Packed.headFloorExact
+#print axioms RatebraidFormal.Packed.headSlide
+#print axioms RatebraidFormal.Packed.headReady
+#print axioms RatebraidFormal.Packed.headRanking
+#print axioms RatebraidFormal.Packed.wordPlacement

@@ -65,4 +65,23 @@ for c in range(2,8):
         nxt=w0+((change*unit)<<bit)
         check(f"route-{c}-{change}", LShR(nxt,33)==LShR(w0,33),
               ULE(cur,1088),ULE(cur+change*unit,1088))
+# WORDS. Independently assigned row fields and the one shared bit per lane.
+mask47=(1<<47)-1
+row=(LShR(tag,26)<<47) | time
+fragment=Extract(25,10,tag)
+cached=(w1<<17) & 0xffffffff00000000
+for i in range(32):
+    plane=((w0 & 0xffffffff) & ~(1<<i)) | ((LShR(tag,9)&1)<<i)
+    header=plane | cached
+    side=(LShR(tag,43)<<1) | (LShR(tag,8)&1)
+    decoded=Concat(Extract(3,1,side),Extract(63,47,row),fragment,
+                   Extract(i,i,header),Extract(0,0,side),Extract(7,0,tag))
+    check("words-recover-"+str(i),Concat(decoded,Extract(46,0,row))==
+          Concat(Extract(45,0,tag),Extract(46,0,time)),ULT(tag,1<<46),ULT(time,1<<47))
+    check("words-independent-"+str(i),((header^w0) & (0xffffffff ^ (1<<i)))==0)
+check("words-cache",LShR(header,32)==ZeroExt(32,Extract(46,15,w1)))
+check("words-rebase",LShR((row & ~mask47) | w1,47)==LShR(row,47),ULT(w1,1<<47))
+raw=LShR((d<<17) & 0xffffffff00000000,32)<<15
+check("words-head-lift",b+((raw-b)&mask47)==(d & ~32767),
+      ULE(b,d),ULE(d-b,mask47),(b & ((1<<40)-1))==0)
 print("All packed bit-vector checks passed.")
