@@ -82,7 +82,7 @@ class OwnedAdmissionTest {
                 IllegalArgumentException.class,
                 () -> new OwnedAdmission(new LimitPolicy("s", 1, 1, 1), N, A, t));
         for (var layout : OwnedAdmission.Layout.values()) {
-            if (layout == OwnedAdmission.Layout.WORDS) {
+            if (layout.independent()) {
                 assertThrows(
                         IllegalArgumentException.class,
                         () -> new OwnedAdmission(POLICY, N, layout, t, new Thread()));

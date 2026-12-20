@@ -1215,6 +1215,65 @@ theorem wordPlacement {s : Slots} {d : Nat → Nat} {now : Nat}
     Repays (place s i k (now+period)) (updateDue d k (now+period)) now :=
   exactPlacement h k i period paid ((headReady _ _).mp ready)
 
+/-- The physical successor stays inside its 32-slot group even at wrap. -/
+def fifoNext (i : Nat) := i / 32 * 32 + (i + 1) % 32
+
+theorem fifoNeighbour (i : Nat) :
+    fifoNext i ≠ i ∧ fifoNext i / 32 = i / 32 := by
+  unfold fifoNext
+  omega
+
+/-- The lookup only observes payload. Each new ordered winner replaces the
+    saved pair. Empty, unordered and resident paths consume no saved pair. -/
+def observeWinner (s : Slots) (i : Nat) : Nat × Nat :=
+  (fifoNext i, (s (fifoNext i)).2)
+
+def resolveHead (s : Slots) (j : Nat) (saved : Nat × Nat)
+    (replace fits : Bool) : Nat :=
+  if replace && fits && decide (saved.1 = j) then saved.2 else (s j).2
+
+theorem reloadAfterSweep (s : Slots) (j : Nat) (saved : Nat × Nat) (fresh : Bool) :
+    resolveHead s j saved fresh false = (s j).2 := by simp [resolveHead]
+
+theorem bypassOnHit (s : Slots) (j : Nat) (saved : Nat × Nat) (fits : Bool) :
+    resolveHead s j saved false fits = (s j).2 := by simp [resolveHead]
+
+/-- While no sweep runs, route checks and link changes preserve payloads.
+    Any provisional snapshot from that search is safe if the index matches.
+    If a sweep was necessary the old snapshot can be arbitrary. -/
+theorem checkedSuccessor (before current : Slots) (guess i k t : Nat) (fits : Bool)
+    (serial : fits = true → before = current) :
+    resolveHead current (fifoNext i) (observeWinner before guess) true fits =
+      (place current i k t (fifoNext i)).2 := by
+  rw [stationary _ _ _ _ _ (fifoNeighbour i).1]
+  cases fits with
+  | false => exact reloadAfterSweep _ _ _ _
+  | true =>
+    rw [serial rfl]
+    simp only [resolveHead, observeWinner, Bool.true_and, decide_eq_true_eq]
+    split
+    · next h => rw [h]
+    · rfl
+
+/-- The outcome is based on paid debt and an expired victim, independently
+    of the value carried for the following FIFO head. The published cache
+    corresponds to the successor after that same debit. -/
+theorem pipelineConservation {s : Slots} {d : Nat → Nat} {now : Nat}
+    (h : Repays s d now) (before : Slots) (guess i k period : Nat) (fits : Bool)
+    (serial : fits = true → before = s)
+    (paid : d k ≤ now) (ready : refineHead (s i).2 now ≤ now) :
+    Repays (place s i k (now + period)) (updateDue d k (now + period)) now ∧
+    resolveHead s (fifoNext i) (observeWinner before guess) true fits
+      % 140737488355328 / 32768 =
+    (place s i k (now + period) (fifoNext i)).2 % 140737488355328 / 32768 := by
+  refine ⟨wordPlacement h k i period paid ready, ?_⟩
+  rw [checkedSuccessor before s guess i k (now + period) fits serial]
+
+/-- A 320-byte group partitions the address range. The actual offset
+    tables within a group are exhaustively checked from the Java source. -/
+theorem distinctPayloadGroups (g h x y : Nat) (apart : g ≠ h)
+    (a : x < 320) (b : y < 320) : g*320 + x ≠ h*320 + y := by omega
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1323,3 +1382,9 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.headReady
 #print axioms RatebraidFormal.Packed.headRanking
 #print axioms RatebraidFormal.Packed.wordPlacement
+#print axioms RatebraidFormal.Packed.fifoNeighbour
+#print axioms RatebraidFormal.Packed.reloadAfterSweep
+#print axioms RatebraidFormal.Packed.bypassOnHit
+#print axioms RatebraidFormal.Packed.checkedSuccessor
+#print axioms RatebraidFormal.Packed.pipelineConservation
+#print axioms RatebraidFormal.Packed.distinctPayloadGroups

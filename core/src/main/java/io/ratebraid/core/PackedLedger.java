@@ -31,6 +31,8 @@ final class PackedLedger {
     private final Bits keys, times, counts;
     // WORDS keeps a private short and long per row. The header owns the remaining key bit.
     private final short[] fragments;
+    private final ByteBuffer payload;
+    private final boolean independent, overlap;
     private final long[] lanes;
     private final ByteBuffer lines;
     private final int span;
@@ -53,11 +55,39 @@ final class PackedLedger {
     static final class Plan {
         int slot, residue, count;
         long tag, time, descriptor;
+        int nextIndex;
+        long nextTime;
         boolean relocate;
         boolean repeat, secondary, replace, insert;
     }
 
-    static final class Bits {
+    // Five 64-byte lines hold 32 aligned long/short pairs. The seven-row
+    // lines borrow three short slots each from the six-row lines.
+    private static final int[] LONG_AT = {
+        0, 8, 16, 24, 32, 40,
+        64, 72, 80, 88, 96, 104, 112,
+        128, 136, 144, 152, 160, 168,
+        192, 200, 208, 216, 224, 232, 240,
+        256, 264, 272, 280, 288, 296
+    };
+
+    private static final int[] SHORT_AT = {
+        48, 50, 52, 54, 56, 58,
+        60, 62, 120, 122, 124, 126, 176,
+        178, 180, 182, 184, 186, 188,
+        190, 248, 250, 252, 254, 304, 306,
+        308, 310, 312, 314, 316, 318
+    };
+
+    static int longAt(int i) {
+        return (i & -WAYS) * 10 + LONG_AT[i & 31];
+    }
+
+    static int shortAt(int i) {
+        return (i & -WAYS) * 10 + SHORT_AT[i & 31];
+    }
+
+    static class Bits {
         final int width, stride, start;
         final long mask;
         final long[] words;
@@ -97,6 +127,29 @@ final class PackedLedger {
                 int cut = 64 - offset;
                 words[index + 1] = (words[index + 1] & ~(mask >>> cut)) | (value >>> cut);
             }
+        }
+    }
+
+    // Generic time translation still needs a field view. Preserve the
+    // other field of this slot, never any part of a neighbouring slot.
+    private static final class LineBits extends Bits {
+        private final ByteBuffer data;
+
+        LineBits(ByteBuffer data, int start, int width) {
+            super(null, 64, start, width);
+            this.data = data;
+        }
+
+        @Override
+        long get(int slot) {
+            return (data.getLong(longAt(slot)) >>> start) & mask;
+        }
+
+        @Override
+        void put(int slot, long value) {
+            assert (value & ~mask) == 0;
+            int pos = longAt(slot);
+            data.putLong(pos, (data.getLong(pos) & ~(mask << start)) | (value << start));
         }
     }
 
@@ -203,6 +256,31 @@ final class PackedLedger {
             boolean single,
             boolean fixed,
             boolean independent) {
+        this(
+                slots, stripeBits, cap, fractional, ticks, gracePercent, staticRate, historyBits,
+                aligned, single, fixed, independent, false, false);
+    }
+
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned,
+            boolean single,
+            boolean fixed,
+            boolean independent,
+            boolean colocated,
+            boolean overlap) {
+        if ((colocated || overlap) && !independent) {
+            throw new IllegalArgumentException("requires independent words");
+        }
+        this.independent = independent;
+        this.overlap = overlap;
         if (fixed && (!aligned || single)) {
             throw new IllegalArgumentException("requires two aligned homes");
         }
@@ -277,8 +355,21 @@ final class PackedLedger {
         if (independent && (!fixed || highBits != 34 || relativeBits != 47)) {
             throw new IllegalArgumentException("WORDS requires fixed 43-bit suffix and 47-bit time");
         }
-        fragments = independent ? new short[slots] : null;
-        if (independent) {
+        fragments = independent && !colocated ? new short[slots] : null;
+        if (colocated) {
+            payload =
+                    ByteBuffer.allocateDirect(sets * 320 + 63)
+                            .alignedSlice(64)
+                            .order(ByteOrder.nativeOrder());
+        } else {
+            payload = null;
+        }
+        if (colocated) {
+            keys = new LineBits(payload, 47, 17);
+            times = new LineBits(payload, 0, 47);
+            directTimes = null;
+            local = new Local();
+        } else if (independent) {
             long[] rows = new long[slots];
             keys = new Bits(rows, 64, 47, 17);
             times = new Bits(rows, 64, 0, 47);
@@ -574,7 +665,7 @@ final class PackedLedger {
                         return i;
                     }
                 } else if (nibble(i) == side(high << 8, suffixBits)
-                        && (fragments == null
+                        && (!independent
                                 ? keys.get(i) == ((high << 8) & suffixMask) >>> 9
                                 : wordMatches(i, high))) {
                     return i;
@@ -590,8 +681,16 @@ final class PackedLedger {
     private boolean wordMatches(int i, long high) {
         long plane = header((i >>> 5) * 8 + 5);
         return ((plane >>> (i & 31) ^ (high >>> 1)) & 1) == 0
-                && fragments[i] == (short) (high >>> 2)
-                && (keys.words[i] >>> 47) == ((high >>> 18) & 0x1ffffL);
+                && fragment(i) == (short) (high >>> 2)
+                && (row(i) >>> 47) == ((high >>> 18) & 0x1ffffL);
+    }
+
+    private short fragment(int i) {
+        return payload == null ? fragments[i] : payload.getShort(shortAt(i));
+    }
+
+    private long row(int i) {
+        return payload == null ? keys.words[i] : payload.getLong(longAt(i));
     }
 
     private int match(int set, long tag) {
@@ -843,7 +942,11 @@ final class PackedLedger {
         int slot = n == WAYS ? headOf(word) : n;
         int i = set * WAYS + slot;
         if (slot < WAYS && i < size) {
-            LONGS.getOpaque(keys.words, (int) (((long) i * keys.stride) >>> 6));
+            if (payload == null) {
+                LONGS.getOpaque(keys.words, (int) (((long) i * keys.stride) >>> 6));
+            } else {
+                HEADER.getOpaque(payload, longAt(i));
+            }
         }
     }
 
@@ -1497,7 +1600,7 @@ final class PackedLedger {
         // a different epoch. The lower 15 bits always survive in the payload.
         private long headFloor(int set, long descriptor) {
             long v = header(set * span + 5);
-            if (fragments == null) {
+            if (!independent) {
                 return v;
             }
             long base = descriptor & BASE;
@@ -1538,7 +1641,7 @@ final class PackedLedger {
                 long word = moveBase(s, header(k), delta);
                 // Drop all marks before Reserve.translate rebuilds the live ones.
                 header(k, word & FLAGS);
-                if (fragments == null) {
+                if (!independent) {
                     header(k + 1, Math.max(0L, header(k + 1) - delta));
                 } else if (lengthOf(word) == WAYS && headOf(word) < CACHED) {
                     cacheHead(k, s * WAYS + headOf(word));
@@ -1610,7 +1713,7 @@ final class PackedLedger {
                 long oldest = Long.MAX_VALUE;
                 if (used == WAYS && head < CACHED && nclaims == 0) {
                     oldest = headFloor(set, word);
-                    if (fragments != null && (oldest >>> 15) == (now >>> 15)) {
+                    if (independent && (oldest >>> 15) == (now >>> 15)) {
                         oldest = due(start + head, word);
                     }
                     if (oldest > now) {
@@ -1650,7 +1753,7 @@ final class PackedLedger {
                 }
                 // Preserve exact oldest-first tie breaking, including when one
                 // group has unordered deadlines. Sparse candidates use sentinels.
-                if (fragments != null && free == 1 && most == 1 && used == WAYS
+                if (independent && free == 1 && most == 1 && used == WAYS
                         && chosenTime >= 0 && (oldest >>> 15) == (chosenTime >>> 15)) {
                     oldest = due(candidate, word);
                     chosenTime = due(best, chosenWord);
@@ -1662,6 +1765,13 @@ final class PackedLedger {
                     bestTag = code;
                     choice = c;
                     chosenTime = used == WAYS ? oldest : Long.MIN_VALUE;
+                    // Start the next head load before checking subsequent routes.
+                    // A different winner replaces the hint. A hit bypasses it.
+                    if (overlap && used == WAYS && head < CACHED) {
+                        int next = start + ((head + 1) & 31);
+                        p.nextTime = row(next);
+                        p.nextIndex = next;
+                    }
                 }
             }
             if (best < 0) {
@@ -1669,7 +1779,7 @@ final class PackedLedger {
                 // Only exhaustion can consult the reserve. A resident's
                 // positive delay must never become a second grant.
                 if (reserve != null) {
-                    return fragments == null ? -retry : -exactRetry(home, other);
+                    return !independent ? -retry : -exactRetry(home, other);
                 }
                 refused++;
                 return retry;
@@ -1949,10 +2059,11 @@ final class PackedLedger {
 
         private void cacheHead(int k, int head) {
             long plane = header(k + 1) & 0xffffffffL;
-            header(k + 1, plane | ((times.words[head] << 17) & 0xffffffff00000000L));
+            header(k + 1, plane | ((row(head) << 17) & 0xffffffff00000000L));
         }
 
-        private void writeWords(int i, long tag, long time, int k, int n, int head) {
+        private void writeWords(Plan p, int i, long time, int k, int n, int head) {
+            long tag = p.tag;
             int pos = (i >>> 5) * 64 + (i & 31);
             lines.put(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN ? pos : pos ^ 7, (byte) tag);
             int side = sideIndex(i), shift = (i & 15) * 4;
@@ -1964,13 +2075,27 @@ final class PackedLedger {
             if (n == WAYS && head < CACHED) {
                 int next = (i & -WAYS) + head;
                 assert next != i;
-                plane |= (times.words[next] << 17) & 0xffffffff00000000L;
+                // The only eligible path selected a full ordered victim in
+                // this decision. A slide can sweep deadlines, so always reload
+                // on that path even if the new origin would also decode them.
+                boolean saved =
+                        overlap && p.insert && p.replace && p.nextIndex == next
+                                && p.time - (p.descriptor & BASE) <= times.mask;
+                long value = saved ? p.nextTime : row(next);
+                plane |= (value << 17) & 0xffffffff00000000L;
             }
             header(k + 1, plane);
             // Two ordinary stores, no payload read-modify-write. A single owner
             // publishes both before another decision or callback can run.
-            fragments[i] = (short) (tag >>> 10);
-            keys.words[i] = ((tag >>> 26) << 47) | time;
+            short part = (short) (tag >>> 10);
+            long value = ((tag >>> 26) << 47) | time;
+            if (payload == null) {
+                fragments[i] = part;
+                keys.words[i] = value;
+            } else {
+                payload.putShort(shortAt(i), part);
+                payload.putLong(longAt(i), value);
+            }
         }
 
         // Common daily geometry. Write the 81 contiguous bits once,
@@ -2070,15 +2195,15 @@ final class PackedLedger {
                 head = UNKNOWN;
             }
             long encoded = reserve == null ? p.time - base : p.time & times.mask;
-            if (fragments != null) {
-                writeWords(i, p.tag, encoded, k, n, head);
+            if (independent) {
+                writeWords(p, i, encoded, k, n, head);
             } else if (reserve != null && keys.width == 34 && times.width == 47) {
                 fixedRow(i, p.tag, encoded);
             } else {
                 storeKey(i, p.tag);
                 times.put(i, encoded);
             }
-            if (fragments == null && n == WAYS && head < CACHED) {
+            if (!independent && n == WAYS && head < CACHED) {
                 header(k + 1, due(set * WAYS + head, word));
             }
             header(k, (word & ~(127L << 33)) | stateOf(n, head));

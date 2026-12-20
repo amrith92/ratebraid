@@ -84,4 +84,39 @@ check("words-rebase",LShR((row & ~mask47) | w1,47)==LShR(row,47),ULT(w1,1<<47))
 raw=LShR((d<<17) & 0xffffffff00000000,32)<<15
 check("words-head-lift",b+((raw-b)&mask47)==(d & ~32767),
       ULE(b,d),ULE(d-b,mask47),(b & ((1<<40)-1))==0)
+# Bind the payload proof to the literal Java tables. Check all 320 bytes
+# for aliasing and padding, then prove addressing over every legal group.
+from pathlib import Path
+import re
+java = (Path(__file__).resolve().parents[1] /
+        'core/src/main/java/io/ratebraid/core/PackedLedger.java').read_text()
+def offsets(name):
+    body = re.search(name + r' = \{([\d,\s]+)\};', java).group(1)
+    values = list(map(int, re.findall(r'\d+', body)))
+    assert len(values) == 32
+    return values
+wide, narrow = offsets('LONG_AT'), offsets('SHORT_AT')
+used = []
+for positions, width in [(wide,8), (narrow,2)]:
+    for pos in positions:
+        assert pos % width == 0
+        used.extend(range(pos,pos+width))
+assert sorted(used) == list(range(320))
+assert sum(x//64 == y//64 for x,y in zip(wide,narrow)) == 26
+print("Checked exact aligned 320-byte partition of JAVA offsets")
+# The 26-bit ROUTES limit gives at most 2^21 groups per stripe.
+g = BitVec("payload_group",32)
+for lane in range(32):
+    slot = (g<<5)+lane
+    start = (slot & ~31)*10
+    check(f"line-bounds-{lane}",(start == g*320) &
+          (ULT(start + wide[lane] + 7, (g+1)*320)) &
+          (ULT(start + narrow[lane] + 1, (g+1)*320)) &
+          (ULT((g+1)*320+63,1<<31)), ULT(g,1<<21))
+    nxt = (slot & ~31) + ((slot+1)&31)
+    check(f"line-successor-{lane}",(nxt != slot) & (LShR(nxt,5)==g) &
+          (nxt == (g<<5) + (lane+1)%32),ULT(g,1<<21))
+# Extract the same 32 bits even if the following row contains arbitrary key bits.
+check("pipeline-header", LShR((row<<17) & 0xffffffff00000000,32)==LShR(time,15),
+      ULT(time,1<<47))
 print("All packed bit-vector checks passed.")

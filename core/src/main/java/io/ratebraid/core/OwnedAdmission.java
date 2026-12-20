@@ -18,7 +18,17 @@ public final class OwnedAdmission {
         FIXED,
         /** Fixed routing with disjoint 64- and 16-bit payloads. Requires a 43-bit
          * address suffix and a 47-bit deadline in every stripe. */
-        WORDS
+        WORDS,
+        /** WORDS geometry with aligned direct payloads and early FIFO reads. */
+        PIPELINED;
+
+        boolean independent() {
+            return this == WORDS || this == PIPELINED;
+        }
+
+        boolean fixed() {
+            return this == FIXED || independent();
+        }
     }
 
     private static final int STRIPES = 64;
@@ -43,7 +53,7 @@ public final class OwnedAdmission {
             throw new IllegalArgumentException("one to 64 owners, power of two");
         }
         owners = threads.clone();
-        windows = layout == Layout.FIXED || layout == Layout.WORDS ? new Window[owners.length] : null;
+        windows = layout.fixed() ? new Window[owners.length] : null;
         for (int i = 0; i < owners.length; i++) {
             Objects.requireNonNull(owners[i]);
             if (windows != null) {
@@ -88,7 +98,7 @@ public final class OwnedAdmission {
      */
     public void prefetch(long farther, long nearer) {
         if (windows == null) {
-            throw new IllegalStateException("requires FIXED or WORDS");
+            throw new IllegalStateException("requires a fixed placement layout");
         }
         long a = PrimitiveHotCache.mix(farther);
         long b = PrimitiveHotCache.mix(nearer);
@@ -164,7 +174,7 @@ public final class OwnedAdmission {
     }
 
     /**
-     * Caller supplies a ready window on a FIXED or WORDS owner. Output is one retry delay per input. No
+     * Caller supplies a ready window on a fixed placement owner. Output is one retry delay per input. No
      * waiting for a full batch. All ownership and array checks precede the first mutation. Do not
      * race changes to input arrays.
      */
@@ -196,7 +206,7 @@ public final class OwnedAdmission {
             int n,
             OwnerDispatch.Handler handler) {
         if (windows == null) {
-            throw new IllegalStateException("requires FIXED or WORDS");
+            throw new IllegalStateException("requires a fixed placement layout");
         }
         Objects.checkFromIndexSize(0, n, MAX_WINDOW);
         Objects.checkFromIndexSize(0, n, keys.length);
@@ -295,8 +305,10 @@ public final class OwnedAdmission {
                             0,
                             layout != Layout.REGIONAL,
                             layout == Layout.PRIMARY,
-                            layout == Layout.FIXED || layout == Layout.WORDS,
-                            layout == Layout.WORDS);
+                            layout.fixed(),
+                            layout.independent(),
+                            layout == Layout.PIPELINED,
+                            layout == Layout.PIPELINED);
             if (!packed.clustered()) {
                 throw new IllegalArgumentException("requires regional clock layout");
             }

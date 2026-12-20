@@ -11,7 +11,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WordPlacementTest {
     private static PackedLedger ledger(boolean words) throws Exception {
-        var p = new PackedLedger(N + 3, 6, U, true, 0, 0, RATE, 0, true, false, true, words);
+        return ledger(words, false, false);
+    }
+
+    private static PackedLedger ledger(boolean words, boolean colocated, boolean overlap)
+            throws Exception {
+        var p =
+                new PackedLedger(
+                        N + 3, 6, U, true, 0, 0, RATE, 0, true, false, true, words, colocated,
+                        overlap);
         var r = new Random(311);
         Arrays.setAll((long[]) field(p, "salts"), i -> r.nextLong());
         return p;
@@ -30,8 +38,16 @@ class WordPlacementTest {
         var times = (PackedLedger.Bits) field(a, "times");
         long[] rows = ((PackedLedger.Bits) field(b, "times")).words;
         short[] fragments = (short[]) field(b, "fragments");
-        assertEquals(N + 3, rows.length);
-        assertEquals(rows.length, fragments.length);
+        ByteBuffer data = (ByteBuffer) field(b, "payload");
+        if (data == null) {
+            assertEquals(N + 3, rows.length);
+            assertEquals(rows.length, fragments.length);
+        } else {
+            assertNull(rows);
+            assertNull(fragments);
+            assertEquals(0, data.alignmentOffset(0, 64));
+            assertEquals(320 * ((N + 34) / 32), data.capacity());
+        }
         int cached = 0;
         for (int g = 0; g < buf.capacity() / 64; g++) {
             int k = g * 64;
@@ -48,9 +64,11 @@ class WordPlacementTest {
             }
             for (int j = 0; j < count; j++) {
                 int i = g * 32 + j;
-                long high = ((rows[i] >>> 47) << 17) | ((fragments[i] & 65535L) << 1);
+                long row = data == null ? rows[i] : data.getLong(PackedLedger.longAt(i));
+                short part = data == null ? fragments[i] : data.getShort(PackedLedger.shortAt(i));
+                long high = ((row >>> 47) << 17) | ((part & 65535L) << 1);
                 assertEquals(keys.get(i), high | ((plane >>> j) & 1));
-                assertEquals(times.get(i), rows[i] & ((1L << 47) - 1));
+                assertEquals(times.get(i), row & ((1L << 47) - 1));
             }
         }
         assertTrue(cached > 0);
@@ -83,8 +101,19 @@ class WordPlacementTest {
 
     @Test
     void exactAtBucketEdgesAcrossExhaustionClockTranslationAndReuse() throws Exception {
+        compare(false, false);
+    }
+
+    @Test
+    void compareEachOptimizationAndTheCombinedPath() throws Exception {
+        compare(true, false);
+        compare(false, true);
+        compare(true, true);
+    }
+
+    private static void compare(boolean colocated, boolean overlap) throws Exception {
         var a = ledger(false);
-        var b = ledger(true);
+        var b = ledger(true, colocated, overlap);
         var plan = new PackedLedger.Plan();
         long boundary = 4 * FixedPointQuota.MAX - DAY / 2;
         while (boundary > 0) {
@@ -102,6 +131,8 @@ class WordPlacementTest {
                 }
                 long key = (long) epoch * 2 * N + i;
                 long delay = check(a, key, plan);
+                plan.nextIndex = -1;
+                plan.nextTime = -1;
                 assertEquals(delay, check(b, key, plan));
                 if (delay == 0 && paid < 0) {
                     paid = i;
@@ -128,5 +159,81 @@ class WordPlacementTest {
         assertTrue(b.reserveFull > 0 && b.reserveReuses > 0);
         b.begin(true);
         assertEquals(0, check(b, 2L * N, plan));
+    }
+
+    @Test
+    void addressTablePartitionsEachBlockWithoutOverlap() {
+        boolean[] occupied = new boolean[640];
+        int colocated = 0;
+        for (int i = 0; i < 64; i++) {
+            int wide = PackedLedger.longAt(i), narrow = PackedLedger.shortAt(i);
+            assertEquals(0, wide & 7);
+            assertEquals(0, narrow & 1);
+            if (wide / 64 == narrow / 64) {
+                colocated++;
+            }
+            for (int j = 0; j < 10; j++) {
+                int offset = j < 8 ? wide + j : narrow + j - 8;
+                assertEquals(i / 32, offset / 320);
+                assertFalse(occupied[offset]);
+                occupied[offset] = true;
+            }
+        }
+        assertEquals(52, colocated);
+        for (boolean used : occupied) {
+            assertTrue(used);
+        }
+    }
+
+    private static long sameHome(PackedLedger p, PackedLedger.Plan plan, int id) {
+        long mixed = (id * 0xf1de83e19937733dL) << 6;
+        p.begin(false);
+        long a = p.fixedAddress(mixed, 0), b = p.fixedAddress(mixed, 1);
+        assertEquals(id, a);
+        assertEquals(a, b);
+        p.hintRow(a);
+        return p.ownedFixed(mixed, a, b, plan);
+    }
+
+    @Test
+    void laterRouteHitOverridesSpeculationAndSweepRefreshesHead() throws Exception {
+        var p = ledger(true, true, true);
+        var plan = new PackedLedger.Plan();
+        Arrays.fill((long[]) field(p, "salts"), 0);
+        var buf = (ByteBuffer) field(p, "lines");
+        var times = (PackedLedger.Bits) field(p, "times");
+        for (int i = 0; i < 32; i++) {
+            assertEquals(0, sameHome(p, plan, i));
+        }
+        p.advanceWall(12345);
+        assertEquals(0, sameHome(p, plan, 32));
+        int secondary = plan.slot;
+        assertTrue(secondary >= 32);
+        p.advanceWall(DAY - 12345);
+        long state = buf.getLong(32);
+        plan.nextIndex = -1;
+        assertEquals(12345, sameHome(p, plan, 32));
+        assertEquals(1, plan.nextIndex);
+        assertEquals(state, buf.getLong(32));
+        p.advanceWall(12345);
+        assertEquals(0, sameHome(p, plan, 32));
+        assertEquals(secondary, plan.slot);
+        assertEquals(DAY, sameHome(p, plan, 32));
+        p.advanceWall(2 * DAY);
+        long old = times.get(1);
+        assertEquals(0, sameHome(p, plan, 33));
+        assertEquals(0, plan.slot);
+        assertEquals(1, plan.nextIndex);
+        assertEquals(old, plan.nextTime & times.mask);
+        assertNotEquals(old, times.get(1));
+        assertEquals(times.get(1) >>> 15, buf.getLong(40) >>> 32);
+        // Thirty-one replacements include the wrap from lane 31 to lane zero.
+        for (int i = 1; i < 32; i++) {
+            assertEquals(0, sameHome(p, plan, 33 + i));
+            assertEquals(i, plan.slot);
+            assertEquals((i + 1) & 31, plan.nextIndex);
+            assertEquals(times.get(plan.nextIndex) >>> 15, buf.getLong(40) >>> 32);
+            assertEquals(DAY, sameHome(p, plan, 33 + i));
+        }
     }
 }

@@ -70,3 +70,8 @@ run Marked Markedgood success
 for fault in lose reset stale overwrite;do
     run Marked "Marked$fault" Conservation
 done
+run Pipeline Pipelinegood success
+run Pipeline Pipelinewinner ExactHead
+run Pipeline Pipelinesweep ExactHead
+run Pipeline Pipelinealias Conservation
+run Pipeline Pipelineauthorize Conservation
