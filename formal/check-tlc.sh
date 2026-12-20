@@ -88,3 +88,7 @@ run Routed Routedsticky Exact
 for fault in early lose reset overwrite;do
     run Routed "Routed$fault" Conservation
 done
+run Goodput Goodputgood success
+for fault in free forget leak phantom;do
+    run Goodput "Goodput$fault" Conservation
+done
