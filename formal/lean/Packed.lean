@@ -1159,6 +1159,29 @@ theorem encodedRepays {s : Slots} {d : Nat → Nat} {now m : Nat}
   rw [eq]
   exact h
 
+/-- The provisional read touches the first word of an existing packed slot.
+    The array was sized with ceil(slots * stride / 64) words. Its Java allocation
+    checked the array length before the narrower cast of the word index. -/
+theorem candidateRead (i slots stride : Nat) (validSlot : i < slots)
+    (positive : 0 < stride) (allocated : (slots * stride + 63) / 64 < 2147483648) :
+    i * stride / 64 < (slots * stride + 63) / 64 ∧
+    i * stride / 64 < 2147483648 ∧ i * stride < 9223372036854775808 := by
+  have h := Nat.mul_lt_mul_of_pos_right validSlot positive
+  omega
+
+/-- A sweep requires the old time window to be too small. Once the new
+    deadline fits, an unchanged base excludes that case. If this owner
+    writes no packed data between selection and a non-sliding commit,
+    the selected first word is still current. Renewals and all other
+    commits take the current word, even when a slide needed no sweep. -/
+theorem firstWordCurrent (oldBase newBase mask due cached current : Nat)
+    (fresh : Prop) [Decidable fresh] (fits : due ≤ newBase + mask)
+    (serial : fresh → due ≤ oldBase + mask → current = cached) :
+    (if fresh ∧ newBase = oldBase then cached else current) = current := by
+  split
+  · next h => exact (serial h.1 (by omega)).symm
+  · rfl
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1260,3 +1283,5 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.markReplace
 #print axioms RatebraidFormal.Packed.descriptorStable
 #print axioms RatebraidFormal.Packed.encodedRepays
+#print axioms RatebraidFormal.Packed.candidateRead
+#print axioms RatebraidFormal.Packed.firstWordCurrent

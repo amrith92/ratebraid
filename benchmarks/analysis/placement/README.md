@@ -41,3 +41,26 @@ Use Linux x86-64, GCC and taskset for the profiling commands. Set CHASE_CPU, PER
 - Cold tests the primitive reference, published core 1.0.0 and locked packed path on burst one and three. The primitive reference uses linear probing and cannot sustain unlimited churn. Its role is a fill control. Resident exercises FIXED on a full table and checks every retry deadline.
 - Small runs earlier comparative fills, pressure, precision, routing, churn, cost and three-fork JMH checks of the general limiter. See WORK/small/bench and WORK/small/measured-jmh. The small driver named Rolling is the older pressure experiment. Only the one generated in WORK/bench by rolling.py tests owner hints.
 - WORK/evidence holds raw model and test logs. Counterexample configurations deliberately violate named invariants. A nonzero exit from the driver indicates a mismatch or tool failure.
+
+## Instructive on the 100M ledger
+
+Use a trusted Linux x86-64 [Instructive 0.1.7 distribution](https://github.com/richardstartin/instructive/releases/tag/v0.1.7) with tarball SHA-256 `a51be031a21e4146cb6bd6d506bba94511a7993cf07ca0609848efa9bdf2cced`. The native agent is optional. This experiment starts its own synthetic JVM. The separate JMH escrow profiler and the product have no dependency on this task.
+
+After setup, run the commands below from the repository root with the same WORK and driver variables. Set INSTRUCTION_CPUS to an allowed CPU list. The early experiment needs full Git history through d6bbf5e. When using the patch alone, set EARLY_REV to the local commit containing the equivalent updated core. Use a new WORK directory for each set of recordings.
+
+```bash
+export INSTRUCTIVE_DIST=/absolute/path/to/instructive-0.1.7
+export INSTRUCTION_CPUS=2,3
+INSTRUCTION_OUT=profile/old-code INSTRUCTION_CLASSES=bench/base bash "$driver" instructions
+INSTRUCTION_OUT=profile/slide-code bash "$driver" instructions
+bash "$driver" early
+INSTRUCTION_OUT=profile/early-code INSTRUCTION_CLASSES=profile/early:bench/classes bash "$driver" instructions
+bash "$driver" retain
+INSTRUCTION_OUT=profile/retain-code INSTRUCTION_CLASSES=profile/retain:bench/classes bash "$driver" instructions
+```
+
+Each instructions task generates a copy of Measured, resets the sampler after filling the ledger and records a full turnover. It stops before capture, final sorting and output. Ten intermediate window sorts are in the sample window. Inspect churn.rec, hotspots.txt, rank-*.txt and pcs.csv under WORK/INSTRUCTION_OUT. The CLI decodes the top three compilations with instruction bytes. The validator checks each listing for positive samples. The compact table reports the top eight sampled program counters per compilation with both method and recording denominators. Inlined code can appear under the calling method. Inspect nearby instructions before interpreting an offset. Modeled instruction costs and IPC are estimates.
+
+The early task runs a separate, uninstrumented four-owner pair on identical input. It compares d6bbf5e against an experimental copy with an opaque read of each newly preferred candidate's first packed word. A later candidate may supersede it. The read issues no debit, affects no route and supplies no input to the commit. It can add work. The class override exists only in WORK/profile/early. The output is WORK/profile/early/paired.csv. Repeating a run requires a fresh output directory so earlier recordings cannot be silently replaced.
+
+The retain task uses the provisional word in a fresh insertion when the base remains unchanged. It rereads the word after an origin change or renewal. Both builds recompute which candidate wins, and both check all required routes before a grant. Only the first packed word is cached. This removes the optimization opportunity that let the compiler drop an unused read. Inspect the JIT listing from your own run. This experiment requires single-owner isolation and one additional long of plan scratch. Compare the uninstrumented timings within each paired.csv, since different processes face different levels of contention.

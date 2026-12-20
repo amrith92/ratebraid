@@ -1,9 +1,11 @@
 from pathlib import Path
 import sys
-d=Path('bench/twins')
+d=Path(sys.argv[1]) if len(sys.argv)>1 else Path('bench/twins')
+root=Path(sys.argv[2]) if len(sys.argv)>2 else Path('previous/core/src/main/java/io/ratebraid/core')
+label=sys.argv[3] if len(sys.argv)>3 else '6d05b06'
 d.mkdir(exist_ok=True)
 for name in ['PackedLedger','OwnedAdmission','OwnerDispatch']:
- s=(Path('previous/core/src/main/java/io/ratebraid/core')/(name+'.java')).read_text()
+ s=(root/(name+'.java')).read_text()
  for old in ['PackedLedger','OwnedAdmission','OwnerDispatch']:
   s=s.replace(old,'Old'+old)
  (d/('Old'+name+'.java')).write_text(s)
@@ -20,6 +22,6 @@ s=s.replace('init("PRIMARY");ledgers[0]=owned;','''prior=new OldOwnedAdmission(n
             for(int i=0;i<salts.length;i++)salts[i]=rng.nextLong();
         }''')
 s=s.replace('init("FIXED");ledgers[1]=owned;','init("FIXED");')
-s=s.replace('"PRIMARY":"FIXED"','"6d05b06":"candidate"')
+s=s.replace('"PRIMARY":"FIXED"',f'"{label}":"candidate"')
 s=s.replace('if(delay!=0) {','if(delay!=0) {').replace('if(ok+refused!=2*N','if(refused!=0 || ok+refused!=2*N')
 (d/'Twins.java').write_text(s)

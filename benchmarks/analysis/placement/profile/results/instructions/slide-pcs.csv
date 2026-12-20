@@ -1,0 +1,25 @@
+rank,method,compile_id,total,compiled,method_samples,offset,instruction,samples,pct_method,pct_all
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x21a,"or r10, r11",4444,84.5,40.98
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x215,"and r10, qword ptr [rax + 8*r9 + 0x10]",547,10.4,5.04
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x1c8,"shr rcx, 0x9",49,0.93,0.45
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x125,"mov r10d, edx",22,0.42,0.2
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x269,"or r10, rdx",20,0.38,0.18
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x46,"test r8, r8",18,0.34,0.17
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x1c3,"mov edi, dword ptr [r12 + 8*rbx + 0xc]",15,0.29,0.14
+1,io.ratebraid.core.PackedLedger$Local.fixedRow,560,10843,10601,5259,0x20,"mov dword ptr [rsp - 0x14000], eax",12,0.23,0.11
+2,Instructions.main,899,10843,10601,2742,0x793,"mov qword ptr [rsp + 0x148], r11",1886,68.78,17.39
+2,Instructions.main,899,10843,10601,2742,0x7c7,"mov qword ptr [rsp + 0x150], r10",267,9.74,2.46
+2,Instructions.main,899,10843,10601,2742,0x7c2,"mov r10, qword ptr [r10 + r11 + 0x20]",123,4.49,1.13
+2,Instructions.main,899,10843,10601,2742,0x78e,"mov r11, qword ptr [r10 + r11 + 0x20]",121,4.41,1.12
+2,Instructions.main,899,10843,10601,2742,0x57a,"mov r8d, dword ptr [rsp + 0x11c]",26,0.95,0.24
+2,Instructions.main,899,10843,10601,2742,0x575,"mov r10d, dword ptr [r12 + 8*rbp + 0xc]",24,0.88,0.22
+2,Instructions.main,899,10843,10601,2742,0x1667,"mov qword ptr [rsp + 0x150], rbx",19,0.69,0.18
+2,Instructions.main,899,10843,10601,2742,0x565,"mov dword ptr [rsp + 0x11c], r10d",12,0.44,0.11
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x840,"mov r8d, r10d",251,28.65,2.31
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x2a8,"mov eax, dword ptr [rsp + 0x10]",17,1.94,0.16
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x8c4,"mov eax, dword ptr [rsp + 0x10]",16,1.83,0.15
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x89a,"sar r10, 0x23",12,1.37,0.11
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x737,"cmp r10, qword ptr [rsp + 0xc0]",12,1.37,0.11
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x1b3,"cmp r10d, 0x2",12,1.37,0.11
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x13b,"mov qword ptr [rsp - 0x8], rax",10,1.14,0.09
+3,io.ratebraid.core.PackedLedger$Local.two,939,10843,10601,876,0x8bf,"mov qword ptr [rsp - 0x8], rax",9,1.03,0.08

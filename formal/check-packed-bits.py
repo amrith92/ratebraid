@@ -31,6 +31,13 @@ for offset in range(64):
     field=((1<<81)-1)<<offset
     expected=(before & ~field) | (ZeroExt(111,payload)<<offset)
     check("fused-row-"+str(offset),Concat(last,middle,first)==expected,ULT(time,1<<47))
+    # The low bits are the only data shared with the preceding slot.
+    # A changed base or renewal always reloads from the current word.
+    cached=v('cached')
+    prefix=(1<<offset)-1
+    saved=(cached & prefix) | (low<<offset)
+    check("retained-prefix-"+str(offset),Concat(last,middle,saved)==expected,
+          ULT(time,1<<47),(cached & prefix)==(w0 & prefix))
 for i in range(32):
     j=4*(i%16)
     side=(LShR(tag,43)<<1) | (LShR(tag,8)&1)

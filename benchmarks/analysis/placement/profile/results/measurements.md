@@ -67,6 +67,55 @@ The independent trials requested thread events after fill. Software event totals
 
 Flight Recorder sampled Java execution during a separate full turnover every 2 ms. Before the change 37.7% of samples with a core frame mapped to the origin movement call site. In the final profile 42.0% mapped to the direct tag-store line and 31.7% to ordinary lookup dispatch. JIT inlining and sample locations can move attribution between lines. A store instruction cannot be assigned 42% of runtime from this evidence.
 
+## 03b   Instructive and the first packed word
+
+Instructive 0.1.7 sampled the interrupted program counter using CPU timers. Four fresh JVMs recorded only the turnover after a 100M fill. Each processed 100M fresh keys and blocked 3,906,250 probes. The CLI decoded the three hottest compilations per recording. The listing validator checked for positive instruction counts. The archive also includes the fourth compilation for the retained-word run. These are diagnostic recordings on a shared guest. The compiled method can contain inlined code, and the same Java operation can appear under different names across runs.
+
+| Build | Compilation | Samples | All ticks | Share | Hottest PC | PC samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6d05b06 | Local.publish | 4,508 | 18,883 | 23.9% | 0x569 | 3,335 |
+| 6d05b06 | Local.publish | 3,937 | 18,883 | 20.8% | 0x5d3 | 3,083 |
+| 6d05b06 | Local.two | 3,432 | 18,883 | 18.2% | 0xef | 1,348 |
+| Updated | Local.fixedRow | 5,259 | 10,843 | 48.5% | 0x21a | 4,444 |
+| Updated | Instructions.main | 2,742 | 10,843 | 25.3% | 0x793 | 1,886 |
+| Updated | Local.two | 876 | 10,843 | 8.1% | 0x840 | 251 |
+| Discarded read | Local.fixedRow | 5,837 | 12,346 | 47.3% | 0x21a | 5,043 |
+| Discarded read | Instructions.main | 3,078 | 12,346 | 24.9% | 0x793 | 2,107 |
+| Discarded read | Local.two | 1,018 | 12,346 | 8.2% | 0xa5f | 305 |
+| Retained word | Instructions.main | 2,888 | 10,880 | 26.5% | 0x793 | 2,099 |
+| Retained word | Local.two | 2,860 | 10,880 | 26.3% | 0x14c | 2,138 |
+| Retained word | Local.two | 2,712 | 10,880 | 24.9% | 0x14c | 2,004 |
+
+In the optimized ledger C2 compiled fixedRow separately. Its first packed-word read, mask and merge accounted for 4,991 out of 10,843 samples (46.0%). The earlier Flight Recorder attribution to the tag-store source line was misleading. The disassembly identifies a dependency on the old packed word, which supplies the adjacent bits that must survive the update.
+
+| C2 compile 560 | Operation | Samples |
+| --- | ---: | ---: |
+| +0x215 | AND with the first existing word | 547 |
+| +0x21a | OR with the shifted new value | 4,444 |
+| +0x21d | Store the combined word | 5 |
+
+Samples can land on the consumer of a delayed load. The OR itself need not be expensive. Another 2,397 samples (22.1%) fell on the two inlined header loads at offsets +0x78e and +0x7c2 and their immediate consumers in compile 899. The two regions are compatible with memory latency. Cache level, stall cycles and IPC are unmeasured. Offsets apply only to these compilations.
+
+| Uninstrumented, seed 4 | CPU ns/check | p50 ns | p99 ns | p99.9 ns |
+| --- | ---: | ---: | ---: | ---: |
+| Updated FIXED | 1,581 | 833 | 1,997 | 69,881 |
+| Provisional row read | 1,514 | 816 | 1,926 | 71,968 |
+
+A separate build requests an opaque read of the first packed word as soon as a candidate becomes preferable. The value is discarded. The ledger still checks remaining routes and rereads the selected row at commit. A later candidate can make an early read redundant. The interleaved run changed CPU by -4.2%, p99 by -3.6% and p99.9 by +3.0%. Both arms granted all eligible replacements and blocked every forbidden probe. Both passed 195 tests. This additional run overlapped profiling in separate processes and is exploratory.
+
+The optimized compiler kept the address calculation and bounds check in Local.two compilation 945. At offsets +0x68b to +0x69f there is no corresponding payload load before control continues. The unused opaque read did not reliably force a memory access. The first-word AND and OR still attracted 5,625 of 12,346 samples (45.6%).
+
+| Uninstrumented, seed 4 | CPU ns/check | p50 ns | p99 ns | p99.9 ns |
+| --- | ---: | ---: | ---: | ---: |
+| Updated FIXED | 1,113 | 870 | 1,992 | 75,029 |
+| Retained word | 1,156 | 894 | 2,218 | 75,408 |
+
+The second build saves the first word for each preferred candidate and actually uses its low bits on commit. A matched renewal or a changed timestamp origin forces a reload. The value cannot authorize a grant. It costs one additional long per plan. A separate allocation with four owners and ingress measured 12.748869 B per identity. Its own matched comparison changed CPU by +3.8%, p99 by +11.3% and p99.9 by +0.5%. Every fresh call passed, all 3,906,172 forbidden probes were blocked in each arm, and all 195 tests passed. The two extra comparisons overlapped each other for part of the run and used different guest CPU sets. Compare only within each pair.
+
+With the retained word, fixedRow compile 555 accounted for 455 of 10,880 samples (4.2%). In the two hottest Local.two compilations, 4,294 samples (39.5%) landed on the indexed load at +0x147 and the next instruction at +0x14c. The read now appears before saving the plan. Moving the work out of the row writer did not remove the need to preserve the neighboring bits.
+
+Keep both variants out of the default path. The discarded read regressed p99.9 and the generated code does not consistently perform the read. The retained word provided the intended load but increased CPU and p99. These two trials cannot justify a change to the admission contract or the storage layout.
+
 ## 04   Memory and admission accuracy
 
 | Configuration | Retained heap B | Direct B | Total B | B per identity |
@@ -151,9 +200,9 @@ A single producer submitted one million fresh arrivals and 15,625 probes per sta
 
 ## 07   Verification and limitations
 
-Lean 4.19.0 rebuilt the four proof modules with warnings as errors. The allowlist audit covered 224 theorems including eight new ones. The new lemmas establish exact lifting of time residues, FIFO origin advance, sweep safety, marker replacement and descriptor stability under disjoint updates. For unit cost U, the conservation bound is (executed + pending) × U + final capacity ≤ initial capacity + earned refill. Decoding preserves each live deadline under the window invariant. Advancing a certified FIFO floor leaves all live debts intact. A sweep may coalesce fully repaid rows. An exhausted reserve must reject the request. This applies to serialized, correctly routed transitions under one trusted monotonic time domain.
+Lean 4.19.0 rebuilt the four proof modules with warnings as errors. The allowlist audit covered 226 theorems including ten new ones. The new lemmas establish exact lifting of time residues, FIFO origin advance, sweep safety, marker replacement, descriptor stability under disjoint updates and address bounds for a provisional read of any valid row. The firstWordCurrent lemma justifies reuse under the no-intervening-write and time-window assumptions. For unit cost U, the conservation bound is (executed + pending) × U + final capacity ≤ initial capacity + earned refill. Decoding preserves each live deadline under the window invariant. Advancing a certified FIFO floor leaves all live debts intact. A sweep may coalesce fully repaid rows. An exhausted reserve must reject the request. This applies to serialized, correctly routed transitions under one trusted monotonic time domain.
 
-Z3 4.13.3 discharged 130 symbolic checks, including all 64 row alignments and preservation of the surrounding bits. TLC 2.19 passed 13 positive models and detected 38 intentional failures. The new projected marker model explored 15,197 distinct states with four identities, one ordinary slot and two reserve slots. The faults exercise sibling loss, missing marker reconstruction, stale authorization and overwrite on saturation. These results cover the models. Full refinement to Java bytecode, machine execution, durability, failover and availability remain outside the proof.
+Z3 4.13.3 discharged 194 symbolic checks, including all 64 row alignments and preservation of the surrounding bits. TLC 2.19 passed 13 positive models and detected 38 intentional failures. The new projected marker model explored 15,197 distinct states with four identities, one ordinary slot and two reserve slots. The faults exercise sibling loss, missing marker reconstruction, stale authorization and overwrite on saturation. These results cover the models. Full refinement to Java bytecode, machine execution, durability, failover and availability remain outside the proof.
 
 195 core and API tests passed. The suite includes an absolute-clock oracle, dense churn across many wraps, reserve sibling reuse, and bit-exact comparison against the generic encoder. Checkstyle passed for both changed Java files. Gradle 8.14.3 could not resolve plugin me.champeau.jmh 0.7.2. Compilation, JUnit, Checkstyle and JMH used standalone launchers. The entire JMH source set compiled. GitHub CI and a full Gradle build remain unverified.
 
@@ -179,4 +228,4 @@ The two JMH estimates overlap at each offered load once the reported error inter
 
 ## 08   Decision
 
-Keep the optimized fixed owner as an experiment. The storage budget and sampled conservation checks pass. Capacity pressure can still deny new identities, and bounded handoff can reject a request before the ledger sees it. The test does not establish a production SLO. The next measurement should collect the provided per-thread performance counters on a machine exposing the PMU, with isolated owner cores, independent placement seeds and multiple consecutive full turnovers. Determine whether the two home accesses or the dependent packed-row update is responsible for remaining stalls before changing the layout again.
+Keep the optimized fixed owner as an experiment. The storage budget and sampled conservation checks pass. Capacity pressure can still deny new identities, and bounded handoff can reject a request before the ledger sees it. The test does not establish a production SLO. The next experiment should compare a layout with independently writable words against the current packed update at equal total memory, including spare capacity. Collect the provided per-thread performance counters on a machine exposing the PMU, with isolated owner cores, independent placement seeds and multiple consecutive full turnovers. Check whether any improvement persists once headroom, rejected fresh requests and queue latency are included.

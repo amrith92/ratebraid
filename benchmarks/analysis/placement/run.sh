@@ -25,6 +25,9 @@ setup)
     ln -s ../engine small/engine
     (cd small; bash build.sh)
     ;;
+instructions)
+    bash profile/instructions.sh "${INSTRUCTIVE_DIST:?set absolute path to an Instructive distribution}"         "${INSTRUCTION_OUT:-profile/instructions}" "${INSTRUCTION_CLASSES:-bench/classes}" ;;
+early|retain) bash profile/early.sh "$1" ;;
 probe|access|jfr|perf|pair|replicate|repeat-pairs) bash profile/run.sh "$1" ;;
 test) bash test.sh; bash full.sh ;;
 formal)
@@ -40,5 +43,5 @@ small)
     sha256sum -c jmh.sha256
     bash small-suite.sh ;;
 compare|cold|ready|rolling|ablate|repeat|ingress|scalar|resident|footprint|paired) cd bench; bash "$1.sh" ;;
-*) echo "Run setup first. Then test, formal, probe, access, jfr, perf, pair, replicate, repeat-pairs, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, paired, cold, small. Results in $work" ;;
+*) echo "Run setup first. Then test, formal, probe, access, jfr, perf, pair, replicate, repeat-pairs, instructions, early, retain, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, paired, cold, small. Results in $work" ;;
 esac
