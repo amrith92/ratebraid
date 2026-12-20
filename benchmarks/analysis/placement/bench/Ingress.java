@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.AtomicReference;
 // completely. Synthetic request time is separate from scheduling time.
 public final class Ingress extends Affinity {
     static final int stagedWidth=Integer.getInteger("stagedWidth",0);
+    static final String mode=System.getProperty("threeIngress","default");
     static int drainReady(int id,Receiver r){
+        if(mode.equals("three"))return queue.drainThree(id,64,r);
+        if(mode.equals("scalar"))return queue.drain(id,64,r);
         return stagedWidth==0 ? queue.drain(id,64,r,8) : queue.drainStaged(id,64,r,stagedWidth);
     }
     static final int M=1_000_000;

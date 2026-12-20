@@ -101,3 +101,13 @@ int handled = queue.drainStaged(ownerIndex, 64, handler, 8);
 The owner reads both home descriptors for the earliest request on each stripe before computing tentative decisions. It commits requests in input order. A successor on the same stripe becomes eligible only after its predecessor commits. Scalar calls during a callback invalidate any tentative result for the affected stripe. Nested windows and recursive drains of the same lane are rejected. A throwing callback consumes that one decision. The unprocessed suffix has no clock or quota effect and remains queued for a later drain. Callers using arrays must track completed callbacks themselves.
 
 Keep scalar WORDS for latency-sensitive traffic. [The measurements](../benchmarks/analysis/placement/staged-results/report.md) cover the memory cost, model assumptions, request latency and backpressure.
+
+## Three ready requests
+
+`OwnedAdmission.dispatchThreeNanos(keys, times, ids, retries, offset, handler)` consumes three ready entries for one owner. The output delay for each entry goes to the same array index. `checkThreeNanos(keys, times, retries, offset)` performs the same ordered checks without callbacks. The methods validate all bounds and ownership and snapshot the inputs before the first decision. Handle a short tail with scalar calls. For an ingress queue, `queue.drainThree(owner, limit, handler)` handles the tail immediately and never waits for a third arrival.
+
+On WORDS and FIXED, three distinct stripes allow six descriptor reads before the first decision. No plan is prepared for the suffix. Clock advancement, tag verification, payload access and commit occur for one request at a time. A marked primary home or possible clock translation forces fresh scalar lookup for that request. Local exhaustion uses the same exact reserve insertion and retry logic as scalar. A stripe collision anywhere in the triple or an unsupported layout sends the entire triple through scalar admission.
+
+A callback can make a scalar call on the same ledger. It invalidates the pending observation for that stripe before changing its state. A further window on the same fixed owner and a recursive drain of the same lane are rejected. Each queued entry is removed after the decision and before the user's callback. An exception leaves the committed prefix in place. The queue retains all later entries. For arrays, track completed decisions in the handler.
+
+The three-way method is opt-in. See the [100M churn report](../benchmarks/analysis/placement/three-results/report.md) for performance and proof limits.

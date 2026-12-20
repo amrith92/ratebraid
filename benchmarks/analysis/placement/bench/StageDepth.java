@@ -1,7 +1,7 @@
 // Reconstruct the matched owner's ready windows outside the timed process.
 // A distinct stripe is an opportunity for overlap, not a hardware event.
 public final class StageDepth extends Affinity {
-    static final int width=8;
+    static final int width=Integer.getInteger("depthWidth",8);
     static final int[] count=new int[W];
     static final long[] bits=new long[W], histogram=new long[width+1];
     static long calls;
@@ -22,7 +22,8 @@ public final class StageDepth extends Affinity {
         count[owner]=0;
     }
     public static void main(String[] args){
-        Frontier.seed=4;
+        Frontier.seed=Integer.getInteger("depthSeed",4);
+        if (width < 1 || width > 32) throw new IllegalArgumentException();
         for(int first=N;first<2*N;first+=STEP){
             for(int j=first;j<first+STEP;j++){
                 append(j);

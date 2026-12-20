@@ -1,5 +1,7 @@
 # Fixed placement experiments
 
+See the [three-request results](three-results/report.md) for the specialized WORDS path and scalar fallback.
+
 See the [100M staged admission results](staged-results/report.md) for ordered multi-request execution.
 
 See the [independently writable WORDS results](word-results/report.md) for the 64-bit and 16-bit payload experiment. Read the [100M paired revision results and profiling limits](profile/results/measurements.md). The earlier layout comparison remains in [results.md](results.md).
@@ -108,3 +110,9 @@ The harness uses temporary class overrides for four diagnostics. The overlap and
 After setup in a fresh WORK directory, run `bash "$driver" staged`. The driver compiles a dedicated WORDS footprint control. It runs a width sweep, three independently filled ledgers on identical requests, two queue configurations, a repeat sweep and an additional queue control. It also computes how often the same stripe occurs twice in a ready window. Allow at least 6 GiB of available memory. Override OWNER_CPUS, INGRESS_CPUS and MEMORY_CPUS for taskset on your host. The default CPU lists are 4-8, 0-8 and 2,3. Run on an otherwise idle host.
 
 `python3 profile/check_staged.py staged-results` from this directory checks the committed CSVs. For a fresh run the driver checks the results under `$WORK/results/staged`. Replay timing includes callbacks. Only the queue benchmark includes inter-thread waiting. Keep each trial separate.
+
+## Three ready requests
+
+After setup, invoke `bash "$driver" three` with Linux taskset, a JDK 21 HotSpot JVM with allocation accounting and at least 6 GiB available to the experiment. The driver starts two full matched runs on seeds 4 and 17, a separate single-ledger comparison, a pair of scalar and three-way ingress trials, three allocation controls and a count of triples with distinct stripes. It checks the resulting CSVs under `$WORK/results/three`. The default affinity sets are OWNER_CPUS=4-8, MEMORY_CPUS=2,3 and INGRESS_CPUS=0-8. Change these to match your machine and avoid other heavy work during timing.
+
+From the placement directory, run `python3 profile/check_three.py three-results` to validate the committed data. Each pair performs a complete comparison of retry arrays in the JVM after each block. Offline checks validate the counts, samples, memory and queue accounting. Exact retries are not reconstructed from the summary CSVs.
