@@ -7,7 +7,7 @@ if grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' *.lean; then
   echo 'Custom axiom declaration found' >&2
   exit 1
 fi
-for module in RatebraidFormal Synchronization Storage Packed Frontier; do
+for module in RatebraidFormal Synchronization Storage Packed Frontier Ceiling; do
   lake env lean -DwarningAsError=true "$module.lean" | tee "../evidence/$module.log"
 done
 python3 - <<'PYTHON'
@@ -16,6 +16,7 @@ for module, namespace in [("RatebraidFormal", "RatebraidFormal"),
                           ("Synchronization", "RatebraidFormal.Synchronization"),
                           ("Storage", "RatebraidFormal.Storage"),
                           ("Frontier", "RatebraidFormal.Frontier"),
+                          ("Ceiling", "RatebraidFormal.Ceiling"),
                           ("Packed", "RatebraidFormal.Packed")]:
     source = pathlib.Path(f"{module}.lean").read_text()
     log = pathlib.Path(f"../evidence/{module}.log").read_text()

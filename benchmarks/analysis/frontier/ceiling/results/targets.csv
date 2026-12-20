@@ -1,0 +1,17 @@
+minimumGood,arm,maxM,maxFraction
+85,current,5,0.0125
+85,shuffle,5,0.0125
+80,current,10,0.025
+80,shuffle,11,0.0275
+70,current,20,0.05
+70,shuffle,24,0.06
+60,current,30,0.075
+60,shuffle,43,0.1075
+50,current,40,0.1
+50,shuffle,69,0.1725
+40,current,50,0.125
+40,shuffle,108,0.27
+30,current,60,0.15
+30,shuffle,175,0.4375
+20,current,70,0.175
+20,shuffle,340,0.85

@@ -1,0 +1,13 @@
+arm,model,trainLevels,testLevels,RMSE,MAE,maxError
+current,constant,11,13,37.85944,28.13981,70.56357
+current,linear,11,13,25.8176,21.21952,44.05379
+current,order_aware,11,13,0.05239,0.03856,0.13672
+shuffle,constant,11,13,27.46805,23.01625,48.67116
+shuffle,linear,11,13,11.65979,8.87995,22.75371
+shuffle,order_aware,11,13,0.16515,0.1067,0.49853
+endpoint,constant,11,13,26.97772,22.27844,48.26456
+endpoint,linear,11,13,12.28556,9.11901,23.48696
+endpoint,order_aware,11,13,0.14147,0.10585,0.381
+blind,constant,11,13,0.31785,0.2317,0.67081
+blind,linear,11,13,0.32245,0.23347,0.69952
+blind,order_aware,11,13,0.31195,0.22326,0.64844

@@ -1,0 +1,5 @@
+phase,sets,openGrants,goodOpen,expectedGoodOpen,maxEmptyMs,grantedV
+prefix,156250,3656,0,0.0,43,0
+clean,10000,232,232,232.0,43,850000
+mixed,30000,694,30,25.0843,43,2550000
+anonymous,60000,1389,262,277.8,43,0
