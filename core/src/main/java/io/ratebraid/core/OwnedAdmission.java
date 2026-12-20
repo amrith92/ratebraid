@@ -20,10 +20,12 @@ public final class OwnedAdmission {
          * address suffix and a 47-bit deadline in every stripe. */
         WORDS,
         /** WORDS geometry with aligned direct payloads and early FIFO reads. */
-        PIPELINED;
+        PIPELINED,
+        /** Six complete rows per payload line with two split rows per group. */
+        BLOCKED;
 
         boolean independent() {
-            return this == WORDS || this == PIPELINED;
+            return this == WORDS || this == PIPELINED || this == BLOCKED;
         }
 
         boolean fixed() {
@@ -42,7 +44,7 @@ public final class OwnedAdmission {
     public OwnedAdmission(LimitPolicy policy, int slots, Layout layout, Thread... threads) {
         Objects.requireNonNull(layout);
         primary = layout == Layout.PRIMARY;
-        staging = layout == Layout.WORDS || layout == Layout.FIXED;
+        staging = layout == Layout.WORDS || layout == Layout.FIXED || layout == Layout.BLOCKED;
         if (slots < STRIPES * 16384 || policy.burstTokens() != 1.0) {
             throw new IllegalArgumentException("requires large static burst-one policy");
         }
@@ -163,7 +165,7 @@ public final class OwnedAdmission {
     }
 
     /**
-     * Dispatch exactly three ready entries at offset, in order. On WORDS or FIXED
+     * Dispatch exactly three ready entries at offset, in order. On WORDS, BLOCKED or FIXED
      * all six descriptors can be read ahead. Other layouts and stripe conflicts
      * take the scalar path. Retry results use the same offset as the inputs.
      * A throwing callback leaves its decision in place and stops the suffix.
@@ -371,7 +373,7 @@ public final class OwnedAdmission {
 
     /**
      * Plan independent stripes of a ready window, then publish in input order.
-     * Supports WORDS and FIXED. Supply no more than MAX_WINDOW entries.
+     * Supports WORDS, BLOCKED and FIXED. Supply no more than MAX_WINDOW entries.
      * A callback failure stops the window after that item's decision. Later
      * plans have no effect on quota or clock state.
      */
@@ -410,7 +412,7 @@ public final class OwnedAdmission {
             long[] keys, long[] times, long[] ids, long[] out, int n,
             OwnerDispatch.Handler handler, int offset, int mask) {
         if (!staging) {
-            throw new IllegalStateException("requires WORDS or FIXED");
+            throw new IllegalStateException("requires WORDS, BLOCKED or FIXED");
         }
         Objects.checkFromIndexSize(0, n, MAX_WINDOW);
         Objects.checkFromIndexSize(0, n, keys.length);
@@ -553,8 +555,9 @@ public final class OwnedAdmission {
                             layout == Layout.PRIMARY,
                             layout.fixed(),
                             layout.independent(),
+                            layout == Layout.PIPELINED || layout == Layout.BLOCKED,
                             layout == Layout.PIPELINED,
-                            layout == Layout.PIPELINED);
+                            layout == Layout.BLOCKED);
             if (!packed.clustered()) {
                 throw new IllegalArgumentException("requires regional clock layout");
             }

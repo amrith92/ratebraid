@@ -32,7 +32,7 @@ final class PackedLedger {
     // WORDS keeps a private short and long per row. The header owns the remaining key bit.
     private final short[] fragments;
     private final ByteBuffer payload;
-    private final boolean independent, overlap;
+    private final boolean independent, overlap, blocked;
     private final long[] lanes;
     private final ByteBuffer lines;
     private final int span;
@@ -85,6 +85,70 @@ final class PackedLedger {
 
     static int shortAt(int i) {
         return (i & -WAYS) * 10 + SHORT_AT[i & 31];
+    }
+
+    // Each of five lines has six aligned longs, six shorts and one spare int.
+    // Rows 30 and 31 share no bytes. Each uses two spare ints and a short.
+    // Rotate the two split rows so a FIFO advance reads one aligned int.
+    static int blockLong(int i) {
+        int lane = i & 31;
+        return (i & -WAYS) * 10 + (lane << 3) + (lane / 6 << 4);
+    }
+
+    static int blockShort(int i) {
+        int lane = i & 31;
+        if (lane >= 30) {
+            return (i & -WAYS) * 10 + 188 + ((lane - 30) << 1);
+        }
+        return (i & -WAYS) * 10 + 48 + (lane << 1) + (lane / 6) * 52;
+    }
+
+    static int blockHigh(int i) {
+        return (i & -WAYS) * 10 + 316 - ((i & 1) << 6);
+    }
+
+    static int blockLow(int i) {
+        return (i & -WAYS) * 10 + 124 - ((i & 1) << 6);
+    }
+
+    static long blockRow(ByteBuffer data, int i) {
+        if ((i & 31) < 30) {
+            return data.getLong(blockLong(i));
+        }
+        long bits = ((long) data.getInt(blockHigh(i)) << 32)
+                | Integer.toUnsignedLong(data.getInt(blockLow(i)));
+        return Long.rotateRight(bits, 17);
+    }
+
+    static void putBlock(ByteBuffer data, int i, long value) {
+        if ((i & 31) < 30) {
+            data.putLong(blockLong(i), value);
+        } else {
+            long bits = Long.rotateLeft(value, 17);
+            data.putInt(blockHigh(i), (int) (bits >>> 32));
+            data.putInt(blockLow(i), (int) bits);
+        }
+    }
+
+    private static final class BlockBits extends Bits {
+        private final ByteBuffer data;
+
+        BlockBits(ByteBuffer data, int start, int width) {
+            super(null, 64, start, width);
+            this.data = data;
+        }
+
+        @Override
+        long get(int slot) {
+            return (blockRow(data, slot) >>> start) & mask;
+        }
+
+        @Override
+        void put(int slot, long value) {
+            assert (value & ~mask) == 0;
+            long bits = blockRow(data, slot);
+            putBlock(data, slot, (bits & ~(mask << start)) | (value << start));
+        }
     }
 
     static class Bits {
@@ -276,6 +340,31 @@ final class PackedLedger {
             boolean independent,
             boolean colocated,
             boolean overlap) {
+        this(
+                slots, stripeBits, cap, fractional, ticks, gracePercent, staticRate, historyBits,
+                aligned, single, fixed, independent, colocated, overlap, false);
+    }
+
+    PackedLedger(
+            int slots,
+            int stripeBits,
+            long cap,
+            boolean fractional,
+            int ticks,
+            int gracePercent,
+            long staticRate,
+            int historyBits,
+            boolean aligned,
+            boolean single,
+            boolean fixed,
+            boolean independent,
+            boolean colocated,
+            boolean overlap,
+            boolean blocked) {
+        if (blocked && (!colocated || overlap)) {
+            throw new IllegalArgumentException("BLOCKED requires ordinary direct payload reads");
+        }
+        this.blocked = blocked;
         if ((colocated || overlap) && !independent) {
             throw new IllegalArgumentException("requires independent words");
         }
@@ -365,8 +454,8 @@ final class PackedLedger {
             payload = null;
         }
         if (colocated) {
-            keys = new LineBits(payload, 47, 17);
-            times = new LineBits(payload, 0, 47);
+            keys = blocked ? new BlockBits(payload, 47, 17) : new LineBits(payload, 47, 17);
+            times = blocked ? new BlockBits(payload, 0, 47) : new LineBits(payload, 0, 47);
             directTimes = null;
             local = new Local();
         } else if (independent) {
@@ -686,11 +775,14 @@ final class PackedLedger {
     }
 
     private short fragment(int i) {
-        return payload == null ? fragments[i] : payload.getShort(shortAt(i));
+        return payload == null ? fragments[i] : payload.getShort(blocked ? blockShort(i) : shortAt(i));
     }
 
     private long row(int i) {
-        return payload == null ? keys.words[i] : payload.getLong(longAt(i));
+        if (payload == null) {
+            return keys.words[i];
+        }
+        return blocked ? blockRow(payload, i) : payload.getLong(longAt(i));
     }
 
     private int match(int set, long tag) {
@@ -945,7 +1037,9 @@ final class PackedLedger {
             if (payload == null) {
                 LONGS.getOpaque(keys.words, (int) (((long) i * keys.stride) >>> 6));
             } else {
-                HEADER.getOpaque(payload, longAt(i));
+                if (!blocked || (i & 31) < 30) {
+                    HEADER.getOpaque(payload, blocked ? blockLong(i) : longAt(i));
+                }
             }
         }
     }
@@ -2134,17 +2228,24 @@ final class PackedLedger {
                 boolean saved =
                         (overlap || staged) && p.insert && p.replace && p.nextIndex == next
                                 && p.time - (p.descriptor & BASE) <= times.mask;
-                long value = saved ? p.nextTime : row(next);
-                plane |= (value << 17) & 0xffffffff00000000L;
+                if (blocked && !saved && (next & 31) >= 30) {
+                    plane |= (long) payload.getInt(blockHigh(next)) << 32;
+                } else {
+                    long value = saved ? p.nextTime : row(next);
+                    plane |= (value << 17) & 0xffffffff00000000L;
+                }
             }
             header(k + 1, plane);
-            // Two ordinary stores, no payload read-modify-write. A single owner
-            // publishes both before another decision or callback can run.
+            // No read-modify-write. Publish all fields before another
+            // decision or callback can run on this owner.
             short part = (short) (tag >>> 10);
             long value = ((tag >>> 26) << 47) | time;
             if (payload == null) {
                 fragments[i] = part;
                 keys.words[i] = value;
+            } else if (blocked) {
+                payload.putShort(blockShort(i), part);
+                putBlock(payload, i, value);
             } else {
                 payload.putShort(shortAt(i), part);
                 payload.putLong(longAt(i), value);

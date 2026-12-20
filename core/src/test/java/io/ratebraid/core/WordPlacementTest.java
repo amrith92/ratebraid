@@ -16,10 +16,15 @@ class WordPlacementTest {
 
     private static PackedLedger ledger(boolean words, boolean colocated, boolean overlap)
             throws Exception {
+        return ledger(words, colocated, overlap, false);
+    }
+
+    private static PackedLedger ledger(
+            boolean words, boolean colocated, boolean overlap, boolean blocked) throws Exception {
         var p =
                 new PackedLedger(
                         N + 3, 6, U, true, 0, 0, RATE, 0, true, false, true, words, colocated,
-                        overlap);
+                        overlap, blocked);
         var r = new Random(311);
         Arrays.setAll((long[]) field(p, "salts"), i -> r.nextLong());
         return p;
@@ -48,6 +53,7 @@ class WordPlacementTest {
             assertEquals(0, data.alignmentOffset(0, 64));
             assertEquals(320 * ((N + 34) / 32), data.capacity());
         }
+        boolean blocked = (boolean) field(b, "blocked");
         int cached = 0;
         for (int g = 0; g < buf.capacity() / 64; g++) {
             int k = g * 64;
@@ -64,8 +70,10 @@ class WordPlacementTest {
             }
             for (int j = 0; j < count; j++) {
                 int i = g * 32 + j;
-                long row = data == null ? rows[i] : data.getLong(PackedLedger.longAt(i));
-                short part = data == null ? fragments[i] : data.getShort(PackedLedger.shortAt(i));
+                long row = data == null ? rows[i] : blocked
+                        ? PackedLedger.blockRow(data, i) : data.getLong(PackedLedger.longAt(i));
+                short part = data == null ? fragments[i]
+                        : data.getShort(blocked ? PackedLedger.blockShort(i) : PackedLedger.shortAt(i));
                 long high = ((row >>> 47) << 17) | ((part & 65535L) << 1);
                 assertEquals(keys.get(i), high | ((plane >>> j) & 1));
                 assertEquals(times.get(i), row & ((1L << 47) - 1));
@@ -112,8 +120,65 @@ class WordPlacementTest {
     }
 
     private static void compare(boolean colocated, boolean overlap) throws Exception {
+        compare(colocated, overlap, false);
+    }
+
+    @Test
+    void blockedMatchesPackedOracleAcrossReuseAndTranslation() throws Exception {
+        compare(true, false, true);
+    }
+
+    @Test
+    void blockedPositionCoverageAndSplitDeadlineRoundTrip() {
+        boolean[] used = new boolean[640];
+        ByteBuffer data = ByteBuffer.allocate(640).order(java.nio.ByteOrder.nativeOrder());
+        var rng = new Random(318);
+        long[] rows = new long[64];
+        for (int i = 0; i < rows.length; i++) {
+            boolean split = (i & 31) >= 30;
+            int part = PackedLedger.blockShort(i);
+            occupy(used, i, part, 2);
+            data.putShort(part, (short) ~i);
+            if (split) {
+                occupy(used, i, PackedLedger.blockHigh(i), 4);
+                occupy(used, i, PackedLedger.blockLow(i), 4);
+            } else {
+                int pos = PackedLedger.blockLong(i);
+                occupy(used, i, pos, 8);
+                assertEquals(part / 64, pos / 64);
+            }
+        }
+        for (boolean occupied : used) {
+            assertTrue(occupied);
+        }
+        for (int iteration = 0; iteration < 300; iteration++) {
+            for (int i = 0; i < rows.length; i++) {
+                long v = iteration < 64 ? 1L << iteration : rng.nextLong();
+                rows[i] = v;
+                PackedLedger.putBlock(data, i, v);
+                if ((i & 31) >= 30) {
+                    assertEquals((int) (v >>> 15), data.getInt(PackedLedger.blockHigh(i)));
+                }
+            }
+            for (int i = 0; i < rows.length; i++) {
+                assertEquals(rows[i], PackedLedger.blockRow(data, i));
+                assertEquals((short) ~i, data.getShort(PackedLedger.blockShort(i)));
+            }
+        }
+    }
+
+    private static void occupy(boolean[] used, int i, int offset, int width) {
+        assertEquals(0, offset % width);
+        for (int j = offset; j < offset + width; j++) {
+            assertEquals(i / 32, j / 320);
+            assertFalse(used[j]);
+            used[j] = true;
+        }
+    }
+
+    private static void compare(boolean colocated, boolean overlap, boolean blocked) throws Exception {
         var a = ledger(false);
-        var b = ledger(true, colocated, overlap);
+        var b = ledger(true, colocated, overlap, blocked);
         var plan = new PackedLedger.Plan();
         long boundary = 4 * FixedPointQuota.MAX - DAY / 2;
         while (boundary > 0) {

@@ -168,4 +168,40 @@ for bits in range(2,31):
     mask = (1<<bits)-1
     a,b,c = [(Extract(31,0,head)+i)&mask for i in range(3)]
     check(f"three-distinct-{bits}", (a!=b) & (b!=c) & (a!=c))
+# BLOCKED rotates the split rows left by 17. Check both directions,
+# including independent deadline rewrites used by clock translation.
+from z3 import RotateLeft, RotateRight
+bw = v("blocked_unrotated")
+rw = RotateLeft(bw, 17)
+hi = Extract(63, 32, rw)
+lo = Extract(31, 0, rw)
+undo = RotateRight(Concat(hi,lo), 17)
+check("blocked-roundtrip", undo == bw)
+check("blocked-successor", hi == Extract(46,15,bw))
+check("blocked-cache-publish", (ZeroExt(32,hi)<<32) == ((bw<<17) & 0xffffffff00000000))
+mask47 = (1<<47)-1
+updated = (undo & ~mask47) | (time & mask47)
+check("blocked-rebase", (Extract(63,47,updated) == Extract(63,47,bw)) &
+      (Extract(46,0,updated) == Extract(46,0,time)))
+check("blocked-rebase-floor", Extract(63,32,RotateLeft(updated,17)) == Extract(46,15,time))
+# Check the actual 32-bit base and disjoint, naturally aligned subfields.
+# Exhaustive Java byte-coverage and arbitrary-bit round trips run in WordPlacementTest.
+stride = (g << 5)*10
+occupied = set()
+for lane in range(32):
+    frag = 48+lane*2+(lane//6)*52 if lane<30 else 188+2*(lane-30)
+    parts = [(frag,2)]
+    if lane < 30:
+        wide_at = lane*8+(lane//6)*16
+        parts.append((wide_at,8))
+        assert wide_at//64 == frag//64
+    else:
+        parts += [(316-64*(lane&1),4),(124-64*(lane&1),4)]
+    for off,width in parts:
+        assert off%width == 0
+        assert occupied.isdisjoint(range(off,off+width))
+        occupied.update(range(off,off+width))
+        check(f"blocked-{lane}-{off}", ((stride+off)&(width-1)==0) &
+              ULT(stride+off+width-1,(g+1)*320) & ULT((g+1)*320+63,1<<31), ULT(g,1<<21))
+assert occupied == set(range(320))
 print("All packed bit-vector checks passed.")

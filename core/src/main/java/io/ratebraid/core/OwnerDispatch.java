@@ -125,7 +125,7 @@ public final class OwnerDispatch {
      */
     public int drainStaged(int owner, int limit, Handler handler, int width) {
         if (!budget.supportsStaging()) {
-            throw new IllegalStateException("requires WORDS or FIXED");
+            throw new IllegalStateException("requires WORDS, BLOCKED or FIXED");
         }
         if (limit < 0 || width < 1 || width > OwnedAdmission.MAX_WINDOW) {
             throw new IllegalArgumentException("nonnegative limit and width in 1..32 required");

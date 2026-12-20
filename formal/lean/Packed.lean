@@ -1427,6 +1427,59 @@ theorem threeConservation {U p d : Nat} {s t : State} (tr : ThreeRun U s t p d)
       (1*U-s.debt) + t.earned :=
   dispatchConservation (threeErases tr) safe
 
+/-- A physical group has five lines of 32 halfwords. For rows 30 and 31
+    the two high halfwords, two low halfwords and fragment use the five
+    spare words. Rotation and independent stores are checked as bit vectors. -/
+def blockCell (i part : Nat) : Nat :=
+  if i < 30 then (i / 6)*32 +
+    (if part < 4 then (i % 6)*4 + part else 24 + i % 6)
+  else if part < 2 then (if i = 30 then 62 else 30) + part
+  else if part < 4 then (if i = 30 then 158 else 126) + (part-2)
+  else if i = 30 then 94 else 95
+
+theorem blockBounds {i p : Nat} (hi : i < 32) (hp : p < 5) :
+    blockCell i p < 160 := by
+  unfold blockCell
+  (repeat' split) <;> omega
+
+theorem blockSameLine {i p : Nat} (hi : i < 30) (hp : p < 5) :
+    blockCell i p / 32 = i / 6 := by
+  unfold blockCell
+  (repeat' split) <;> omega
+
+set_option maxHeartbeats 2000000 in
+theorem blockSeparate {i j p q : Nat} (hi : i < 32) (hj : j < 32)
+    (hp : p < 5) (hq : q < 5) (eq : blockCell i p = blockCell j q) :
+    i = j ∧ p = q := by
+  have groups : i / 6 = j / 6 ∨ 30 ≤ i ∨ 30 ≤ j := by
+    by_cases a : i < 30
+    · by_cases b : j < 30
+      · left
+        rw [← blockSameLine a hp, eq, blockSameLine b hq]
+      · omega
+    · omega
+  unfold blockCell at eq
+  (repeat' split at eq) <;> omega
+
+/-- A physical read of the 32 high deadline bits. The other half of the
+    rotated word contains the low deadline and remaining key bits. -/
+def blockFloor (raw : Nat) := (raw / 32768) % 4294967296
+
+theorem blockHighExact (row : Nat) :
+    blockFloor row = row % 140737488355328 / 32768 := by
+  unfold blockFloor
+  omega
+
+theorem blockConservation {s : Slots} {d : Nat → Nat} {now : Nat}
+    (h : Repays s d now) (k i period : Nat)
+    (paid : d k ≤ now) (ready : refineHead (s i).2 now ≤ now) :
+    Repays (place s i k (now + period)) (updateDue d k (now + period)) now ∧
+    blockFloor (s (fifoNext i)).2 =
+      (place s i k (now + period) (fifoNext i)).2 % 140737488355328 / 32768 := by
+  refine ⟨wordPlacement h k i period paid ready, ?_⟩
+  rw [stationary _ _ _ _ _ (fifoNeighbour i).1]
+  exact blockHighExact _
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1551,3 +1604,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.threeRefines
 #print axioms RatebraidFormal.Packed.threeErases
 #print axioms RatebraidFormal.Packed.threeConservation
+#print axioms RatebraidFormal.Packed.blockBounds
+#print axioms RatebraidFormal.Packed.blockSameLine
+#print axioms RatebraidFormal.Packed.blockSeparate
+#print axioms RatebraidFormal.Packed.blockHighExact
+#print axioms RatebraidFormal.Packed.blockConservation
