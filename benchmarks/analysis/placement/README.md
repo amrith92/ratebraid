@@ -1,5 +1,7 @@
 # Fixed placement experiments
 
+See the [BLOCKED layout results](block-results/report.md) for aligned FIFO deadlines and the 100M WORDS control. After setup, run `bash "$driver" block`. Set BLOCK_CPUS for taskset and BLOCK_SEEDS for a space-separated list of positive integer seeds. Defaults are CPUs 4-8 and seeds 4 and 17. The separate instrumented replay always uses stripe zero of seed 4. Validate the checked-in CSVs with `python3 benchmarks/analysis/placement/profile/check_block.py benchmarks/analysis/placement/block-results`.
+
 See the [three-request results](three-results/report.md) for the specialized WORDS path and scalar fallback.
 
 See the [100M staged admission results](staged-results/report.md) for ordered multi-request execution.

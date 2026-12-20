@@ -86,9 +86,24 @@ The single owner can fetch the successor word after choosing a provisional full 
 
 The [pipeline measurements](../benchmarks/analysis/placement/pipeline-results/report.md) include speculative reads, two separate ablations and two benchmark-only variants. Keep the original WORDS control when evaluating a deployment.
 
+## Aligned payloads with split tail rows
+
+`OwnedAdmission.Layout.BLOCKED` is an opt-in experiment using the same direct memory allowance as PIPELINED. Start with an empty quota domain. Keep the single-owner rules and stable stripe mapping. The scalar path reads a successor only when needed. An exact comparison can still require a payload read, and a tie in the cached deadline always requires exact refinement.
+
+Each 32-row group has a separate 64-byte header and five aligned 64-byte payload lines. In each payload line, bytes 0 through 47 hold six longs, bytes 48 through 59 hold their six shorts and bytes 60 through 63 hold part of a tail row. For rows zero through 29, a long and its fragment always fit on one line. Every sixth successor can cross the boundary.
+
+| Row | 16-bit fragment | Low 32 bits after rotation | High 32 bits after rotation |
+| --- | ---: | ---: | ---: |
+| 30 | 188 | 124 | 316 |
+| 31 | 190 | 60 | 252 |
+
+Offsets are bytes relative to the group payload. Rotating the 64-bit value left by 17 puts deadline bits 15 through 46 in the high half. A FIFO advance into either tail row can read those bits in one aligned access. Full comparison, clock translation and exact expiration refinement use the reconstructed row. Every byte has one owner and no two payload fields share a word that must be updated together. The owner completes all stores before publishing a result or invoking a callback. Concurrent observation of an in-progress row is unsupported.
+
+See the [100M measurements and proof scope](../benchmarks/analysis/placement/block-results/report.md) for the costs of the extra addressing, tail splits and unchanged headers.
+
 ## Experimental ordered staging
 
-Use `OwnedAdmission.Layout.WORDS` or `FIXED` with a single owner per stripe. Arrays hold up to 32 already available requests for one owner. Each retry is zero on admission and positive on denial. The owner may also use `checkStagedNanos(keys, times, retries, n)` without callbacks. Never wait for a full batch.
+Use `OwnedAdmission.Layout.WORDS`, `BLOCKED` or `FIXED` with a single owner per stripe. Arrays hold up to 32 already available requests for one owner. Each retry is zero on admission and positive on denial. The owner may also use `checkStagedNanos(keys, times, retries, n)` without callbacks. Never wait for a full batch.
 
 ```java
 // When the owner has arrays of ready requests
@@ -106,7 +121,7 @@ Keep scalar WORDS for latency-sensitive traffic. [The measurements](../benchmark
 
 `OwnedAdmission.dispatchThreeNanos(keys, times, ids, retries, offset, handler)` consumes three ready entries for one owner. The output delay for each entry goes to the same array index. `checkThreeNanos(keys, times, retries, offset)` performs the same ordered checks without callbacks. The methods validate all bounds and ownership and snapshot the inputs before the first decision. Handle a short tail with scalar calls. For an ingress queue, `queue.drainThree(owner, limit, handler)` handles the tail immediately and never waits for a third arrival.
 
-On WORDS and FIXED, three distinct stripes allow six descriptor reads before the first decision. No plan is prepared for the suffix. Clock advancement, tag verification, payload access and commit occur for one request at a time. A marked primary home or possible clock translation forces fresh scalar lookup for that request. Local exhaustion uses the same exact reserve insertion and retry logic as scalar. A stripe collision anywhere in the triple or an unsupported layout sends the entire triple through scalar admission.
+On WORDS, BLOCKED and FIXED, three distinct stripes allow six descriptor reads before the first decision. No plan is prepared for the suffix. Clock advancement, tag verification, payload access and commit occur for one request at a time. A marked primary home or possible clock translation forces fresh scalar lookup for that request. Local exhaustion uses the same exact reserve insertion and retry logic as scalar. A stripe collision anywhere in the triple or an unsupported layout sends the entire triple through scalar admission.
 
 A callback can make a scalar call on the same ledger. It invalidates the pending observation for that stripe before changing its state. A further window on the same fixed owner and a recursive drain of the same lane are rejected. Each queued entry is removed after the decision and before the user's callback. An exception leaves the committed prefix in place. The queue retains all later entries. For arrays, track completed decisions in the handler.
 
