@@ -34,7 +34,12 @@ class FixedPlacementTest {
         p.begin(false);
         assertEquals(100, p.freshFixed(h, first, second, plan, 100, 1));
         assertEquals(0, check(p, 0, plan));
-        p.advanceWall(100);
+        p.advanceWall(99);
+        p.begin(false);
+        assertEquals(1, p.freshFixed(h, first, second, plan, 100, 0));
+        p.advanceWall(1);
+        p.begin(false);
+        assertEquals(1, p.freshFixed(h, first, second, plan, 101, 0));
         p.begin(false);
         assertEquals(0, p.freshFixed(h, first, second, plan, 100, 1));
         assertEquals(FixedPointQuota.MAX, check(p, 30000, plan));

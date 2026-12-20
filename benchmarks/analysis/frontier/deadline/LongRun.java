@@ -7,6 +7,10 @@ import java.util.concurrent.*;
 /** A single 100M prefill. Four disjoint owner populations, with same-boundary collision witnesses. */
 public class LongRun {
     static final int N=100_000_000, STEP=1000, DAYS=Integer.getInteger("days",10);
+    // Shift each successive period, including its fresh traffic, by the same
+    // additional lag. The prefill stays at t=0..period. Preserve event order.
+    static final long LAG=Long.getLong("lagNanos",0L);
+    static final long GRACE=Long.getLong("graceNanos",1_000_000L);
     static final int[][] input=new int[4][25_100_000];
     static final int[] count=new int[4];
     static final Thread[] threads=new Thread[4];
@@ -41,19 +45,20 @@ public class LongRun {
             public boolean verified(long k,long t){return false;}
             public boolean eligibleNewcomer(long k,long t){return false;}
         };
-        ReadyAdmission.KeyGate fresh=guarded?ledger.freshGate(1_000_000,graceOnly?0:1):ledger::checkNanos;
+        ReadyAdmission.KeyGate fresh=guarded?ledger.freshGate(GRACE,graceOnly?0:1):ledger::checkNanos;
         var gate=new SurvivalAdmission(policy,auth,fresh,Scale.period,new SplittableRandom(owner+33));
         long[] keys=new long[100], trio=new long[3],times=new long[3],delay=new long[3];
         byte[] out=new byte[100];
         int next=N;
         sync.await();
         for(int day=1;day<=DAYS;day++){
+            long base=Math.multiplyExact(day,Math.addExact(Scale.period,LAG));
             int pos=0,added=0,asked=0,denied=0,misses=0,evictions=0,witness=0,checks=0,unexplained=0;
             int min=Integer.MAX_VALUE,max=0,last=0,hour=0;
             for(int begin=0;begin<N;begin+=STEP){
                 int h=(int)((long)begin*24/N);
                 if(h!=hour){min=Math.min(min,added-last);max=Math.max(max,added-last);last=added;hour=h;}
-                long now=day*Scale.period+Scale.time(begin);
+                long now=base+Scale.time(begin);
                 boolean tie=pos<inc && indexes[pos]==begin;
                 long target=Scale.key(begin);
                 boolean before=tie && resident(target);
@@ -76,7 +81,7 @@ public class LongRun {
                 while(pos<inc && indexes[pos]<begin+STEP){
                     int m=0;
                     while(m<3 && pos+m<inc && indexes[pos+m]<begin+STEP){
-                        int id=indexes[pos+m];trio[m]=Scale.key(id);times[m]=day*Scale.period+Scale.time(id);m++;
+                        int id=indexes[pos+m];trio[m]=Scale.key(id);times[m]=base+Scale.time(id);m++;
                     }
                     if(m==3)ledger.checkThreeNanos(trio,times,delay,0);
                     else for(int j=0;j<m;j++)delay[j]=ledger.checkNanos(trio[j],times[j]);
@@ -97,7 +102,7 @@ public class LongRun {
                 }
             }
             min=Math.min(min,added-last);max=Math.max(max,added-last);
-            int live=gate.state((day+1)*Scale.period).ordinary().live();
+            int live=gate.state(Math.addExact(base, Scale.period)).ordinary().live();
             if(live>spare||added>spare||pos!=inc||witness+unexplained!=misses)throw new AssertionError();
             System.out.printf("%d,%d,%b,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",day,owner,guarded,
                 inc,spare,asked,added,denied,live,min,max,misses,evictions,witness,unexplained,checks);
@@ -106,6 +111,10 @@ public class LongRun {
     }
     public static void main(String[] args)throws Exception{
         Scale.configure(N,86400);
+        if(LAG<0 || LAG>Scale.period/100 || GRACE<0 || DAYS<1 || DAYS>100)
+            throw new IllegalArgumentException("invalid replay parameters");
+        System.err.printf("days=%d lagNs=%d graceNs=%d graceOnly=%b swap=%b%n",
+                DAYS,LAG,GRACE,Boolean.getBoolean("graceOnly"),Boolean.getBoolean("swap"));
         for(int i=0;i<4;i++){
             int id=i;threads[i]=new Thread(()->{try{run(id);}catch(Throwable e){e.printStackTrace();System.exit(1);}});
         }

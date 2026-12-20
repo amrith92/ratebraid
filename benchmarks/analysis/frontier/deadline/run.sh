@@ -25,6 +25,10 @@ queue cross 0 5 2 7 4 1 6 3
 taskset -c "${RENEW_CPUS:-0-3}" "${jvm[@]}" LongRun >raw/ten.csv 2>checks/ten.log
 taskset -c "${RENEW_CPUS:-0-3}" "${jvm[@]}" -Dswap=true -Ddays=4 LongRun >raw/swap.csv 2>checks/swap.log
 taskset -c "${RENEW_CPUS:-0-3}" "${jvm[@]}" -DgraceOnly=true -Ddays=2 LongRun >raw/grace.csv 2>checks/grace.log
+for grace in 1000000 1000001; do
+    taskset -c "${RENEW_CPUS:-0-3}" "${jvm[@]}" -DgraceOnly=true -Ddays=2 -DlagNanos=1000000 \
+        -DgraceNanos="$grace" LongRun >"raw/lag-$grace.csv" 2>"checks/lag-$grace.log"
+done
 taskset -c "${RENEW_CPUS:-0-3}" "${jvm[@]}" -Dheld=16 RenewalTrial >raw/headroom.csv 2>checks/headroom.log
 java -ea -Xmx200m -cp 'bin:lib/*' -Dcompare=true AuditTrial >raw/quality.csv
 python3 -B "$here/summarize.py" .

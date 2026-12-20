@@ -1,8 +1,8 @@
 # Service quality and queue tails at 100M identities
 
-**Decision**. Keep these controls opt-in. The strongest local latency result comes from a short queue with age expiry. It preserves nearly the same total legitimate grants as the controls while losing more legitimate offers before selection. Judge a rollout on scheduled latency and early loss as well as successful local decisions. The [integration guide](../../../../../docs/INCIDENT_CONTROL.md) covers ownership, policy constraints and failure handling.
+**Historical single-run comparison.** The [paired scheduled-deadline study](../../deadline/README.md) supersedes the latency interpretation below. The controls varied widely and the expiry arms conditioned latency on survivors. These data cannot establish an intrinsic speedup or isolate the mailbox effect. Keep these controls opt-in. Judge a rollout on scheduled latency and early loss as well as successful local decisions. The [integration guide](../../../../../docs/INCIDENT_CONTROL.md) covers ownership, policy constraints and failure handling.
 
-## Local latency improved at a cost
+## Conditional latency and early loss
 
 [LatencyTrial](LatencyTrial.java) starts a fresh JVM per arm. BLOCKED holds 100M live daily debts. A selector schedules 2M offers/s for seven stages of ten seconds each. Each group of 500 contains 400 rotating bots routed to owner zero, then 15 legitimate open and 85 legitimate verified users spread across the two owners. Each arm sees 28M legitimate offers. There are no compromised verified identities in this trial. A server simulator passes 80% of legitimate open identities and 1% of bots through the eligibility check. Replay uses deterministic generators. Network, downstream service, production authentication and external label latency are excluded.
 

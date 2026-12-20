@@ -4,6 +4,8 @@ from pathlib import Path
 from statistics import mean, stdev
 from sys import argv
 
+if not __debug__:
+    raise RuntimeError("Replay validation requires assertions enabled")
 root = Path(argv[1])
 out = root / "results"
 out.mkdir(exist_ok=True)
@@ -42,9 +44,13 @@ def summarize(name):
         assert len(raw) == 48
         for arm in arms:
             data = [x for x in raw if x["arm"] == arm]
+            assert len(data) == 6
             assert {(x["group"], x["owner"]) for x in data} == {
                 (g, o) for g in ("verified", "open", "bot") for o in range(2)}
             for x in data:
+                assert all(x[k] >= 0 for k in fields)
+                assert 0 <= x["arrivedInTime"] <= x["offered"]
+                assert x["onTime"] + x["onTimeTicket"] <= x["arrivedInTime"]
                 assert x["fork"] == fork and x["offered"] == sum(x[k] for k in fields)
                 assert x["sourceLate"] == (0 if (not arm.endswith("cut") if cross else arm == "uncut") else x["offered"]-x["arrivedInTime"])
                 if arm not in ("proof", "pressure", "combined"):
@@ -80,9 +86,16 @@ def summarize(name):
             if cross:
                 metrics["residenceP99us"] = max(x["residence99"] for x in data)/1000
             metrics["unaidedGranted"] = total("onTime", "open")+total("lateGrant", "open")
+            metrics.update(verifiedTimely=total("onTime", "verified")+total("onTimeTicket", "verified"),
+                           openTicketTimely=total("onTimeTicket", "open"),
+                           earlyGood=sum(total(k, "good") for k in fields[:5]),
+                           generatorLateGood=800000-total("arrivedInTime", "good"))
+            assert timely == metrics["verifiedTimely"] + metrics["unaidedTimely"] + metrics["openTicketTimely"]
             samples[arm, fork] = metrics
             blocks.append(dict(fork=fork, arm=arm, pos=data[0]["pos"],
                                **{k: round(v, 5) for k, v in metrics.items()}))
+    for fork in range(8):
+        assert {x["pos"] for x in blocks if x["fork"] == fork} == set(range(8))
     for arm in arms:
         assert {x["pos"] for x in blocks if x["arm"] == arm} == set(range(8))
     write(prefix+"blocks", blocks)
@@ -102,6 +115,21 @@ def summarize(name):
                                for i in range(8) if i & bit) for j in range(8)]
                 effects.append(dict(effect=label, metric=k, **ci(values)))
         write("effects", effects)
+    # Leave one JVM out. Do not treat requests in a shared JVM as independent.
+    stability = []
+    for metric in ("timely", "attackerTimely", "earlyGood", "unaidedTimely", "granted"):
+        diffs = []
+        for j in range(8):
+            if cross:
+                delta = mean(samples[arms[i+4], j][metric] - samples[arms[i], j][metric] for i in range(4))
+            else:
+                delta = samples["fixed", j][metric] - samples["uncut", j][metric]
+            diffs.append(delta)
+        omitted = [(sum(diffs)-v)/7 for v in diffs]
+        stability.append(dict(metric=metric, positive=sum(v>0 for v in diffs),
+                              negative=sum(v<0 for v in diffs), minLeaveOneOut=round(min(omitted), 2),
+                              maxLeaveOneOut=round(max(omitted), 2), **ci(diffs)))
+    write(prefix+"expiry", stability)
     write(prefix+"intervals", [dict(arm=a, minus=b, metric=k,
           **ci([samples[a, i][k] - (samples[b, i][k] if b else 0) for i in range(8)]))
           for a, b in [(a, "") for a in arms] + comparisons for k in metrics])
@@ -140,7 +168,12 @@ def renewal(rows, days):
         assert sum(x["spare"] for x in day) == 5_000_000
         assert sum(x["offered"] for x in day) == 10_000_000
         for x in day:
+            assert x["incumbents"] + x["spare"] == 26_250_000
+            assert 0 <= x["witness"] <= x["miss"] <= x["incumbents"]
+            assert 0 <= x["added"] <= x["offered"] - x["denied"]
             assert x["live"] <= x["spare"] and x["added"] <= x["spare"]
+            assert x["guarded"] in ("true", "false")
+            assert 0 <= x["other"] <= x["miss"]
             assert x["witness"] <= x["evicted"] and x["witness"]+x["other"] == x["miss"]
 
 
@@ -156,6 +189,7 @@ renewal(swap, 4)
 for x in swap:
     y, = [z for z in ten if z["day"] == x["day"] and z["owner"] == x["owner"]]
     assert x["guarded"] != y["guarded"]
+    assert (x["guarded"] == "true") == (x["owner"] < 2)
     assert all(x[k] == y[k] for k in ("incumbents", "spare", "offered"))
 rows = []
 for trial, data, length in (("ten", ten, 10), ("matched", [x for x in ten if x["day"]<=4]+swap, 4)):
@@ -175,3 +209,22 @@ paired = [x for x in ten + swap if x["day"] <= 2]
 write("grace", [dict(arm=arm, **totals(data)) for arm, data in (
     ("control", [x for x in paired if x["guarded"] == "false"]),
     ("grace", grace), ("graceAndOne", [x for x in paired if x["guarded"] == "true"]))])
+
+def population(xs):
+    return sorted(tuple(x[k] for k in ("day", "owner", "incumbents", "spare", "offered")) for x in xs)
+
+
+for guarded in ("false", "true"):
+    assert population([x for x in paired if x["guarded"] == guarded]) == population(grace)
+
+# The guard is exclusive. Hold the renewal delay fixed and vary grace by one ns.
+lag_rows = []
+for nanos in (1_000_000, 1_000_001):
+    data = read(f"lag-{nanos}")
+    renewal(data, 2)
+    assert all(x["guarded"] == "true" for x in data)
+    config = (root / "checks" / f"lag-{nanos}.log").read_text().splitlines()[0]
+    assert config == f"days=2 lagNs=1000000 graceNs={nanos} graceOnly=true swap=false"
+    assert population(data) == population(grace)
+    lag_rows.append(dict(lagNs=1_000_000, graceNs=nanos, **totals(data)))
+write("lag", lag_rows)
