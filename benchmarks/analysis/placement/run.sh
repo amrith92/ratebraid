@@ -25,6 +25,7 @@ setup)
     ln -s ../engine small/engine
     (cd small; bash build.sh)
     ;;
+route) bash route.sh ;;
 block) bash block.sh ;;
 three) bash three.sh ;;
 staged) bash staged.sh ;;
@@ -48,5 +49,5 @@ small)
     sha256sum -c jmh.sha256
     bash small-suite.sh ;;
 compare|cold|ready|rolling|ablate|repeat|ingress|scalar|resident|footprint|paired) cd bench; bash "$1.sh" ;;
-*) echo "Run setup first. Then test, formal, block, three, staged, words, pipeline, probe, access, jfr, perf, pair, replicate, repeat-pairs, instructions, early, retain, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, paired, cold, small. Results in $work" ;;
+*) echo "Run setup first. Then test, formal, route, block, three, staged, words, pipeline, probe, access, jfr, perf, pair, replicate, repeat-pairs, instructions, early, retain, compare, scalar, ready, ablate, rolling, repeat, ingress, resident, footprint, paired, cold, small. Results in $work" ;;
 esac

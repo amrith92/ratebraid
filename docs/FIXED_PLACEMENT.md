@@ -16,7 +16,7 @@ The scalar method is the preferred entry point. A positive result indicates a de
 
 ## Reserve and routing
 
-A stripe has one reserve set of 16 payload/deadline pairs per 512 ordinary groups. Bit 63 of each home descriptor indicates whether at least one physical row in its reserve set belongs to that home. This includes expired rows until reused. The owner loads both primary descriptors and scans the reserve only when the first is marked. The payload is exact in that stripe.
+In FIXED, WORDS, PIPELINED and BLOCKED a stripe has one reserve set of 16 payload/deadline pairs per 512 ordinary groups. Bit 63 of each home descriptor indicates whether at least one physical row in its reserve set belongs to that home. This includes expired rows until reused. The owner loads both primary descriptors and scans the reserve only when the first is marked. The payload is exact in that stripe.
 
 1. Renew an expired match or return the remaining wait. Never treat a marker as membership.
 2. Search both ordinary homes and applicable alternates. An existing live key yields a positive delay. Only exhausted placement yields the internal negative sentinel.
@@ -100,6 +100,24 @@ Each 32-row group has a separate 64-byte header and five aligned 64-byte payload
 Offsets are bytes relative to the group payload. Rotating the 64-bit value left by 17 puts deadline bits 15 through 46 in the high half. A FIFO advance into either tail row can read those bits in one aligned access. Full comparison, clock translation and exact expiration refinement use the reconstructed row. Every byte has one owner and no two payload fields share a word that must be updated together. The owner completes all stores before publishing a result or invoking a callback. Concurrent observation of an in-progress row is unsupported.
 
 See the [100M measurements and proof scope](../benchmarks/analysis/placement/block-results/report.md) for the costs of the extra addressing, tail splits and unchanged headers.
+
+## Single-home routing experiment
+
+`OwnedAdmission.Layout.ROUTED` uses BLOCKED payloads, 64 stripes, a 43-bit suffix, a 47-bit deadline and one stable owner per stripe. It changes placement. Start only on an empty quota domain. Switching from another layout while debts are outstanding would require migration. The scalar calls are supported. Three ready requests fall back to scalar execution. The general staged API rejects this layout. The ordinary window API treats speculative reads as hints and performs a fresh scalar check per request. See the [benchmark and verification report](../benchmarks/analysis/placement/route-results/report.md).
+
+Each identity has one home and seven distinct alternatives. Bits 0–31 of the home descriptor replace the old regional counts. Each bit identifies a choice, a low suffix bucket and a nonzero rotation. The rotation is constant within a stripe. Add it modulo the group count to reach the destination, or subtract it to recover the home. The full suffix and destination choice identify the exact address as the home is recoverable. Neither the short tag nor the route bit proves identity.
+
+| Choice | Buckets | Descriptor bits |
+| --- | ---: | --- |
+| 1 and 2 | 8 each | 0–7 and 8–15 |
+| 3, 4 and 5 | 4 each | 16–19, 20–23 and 24–27 |
+| 6 and 7 | 2 each | 28–29 and 30–31 |
+
+A set bit means at least one occupied physical row belongs to that route, including expired rows until overwritten. On replacement the owner scans the destination's choice nibbles and checks matching tag buckets, excluding the victim. Clear the old bit only when its final witness is removed. A replacement on the same route retains the bit. No reference counter can overflow. Every rotation is nonzero, so updating the source cannot overwrite the chosen destination descriptor.
+
+A clear reserve mark, an exact home miss, an eligible home slot and seven clear route bits let the owner skip every alternate lookup. If any route is marked, the owner still checks that route even after finding room. An expired victim in an alternate can require another header update at commit. Refinement against the full deadline is mandatory for a coarse tie. A full unordered group or a truncated final group uses an exact scan. Earliest retry on exhaustion is computed across all eight destinations and the reserve.
+
+ROUTED allocates 96 reserve pairs per 512 groups. Other fixed layouts retain 16. A spare high bit marks a reserve payload that has ever been written, including payload zero. New rows use first fit. A marked reserve lookup can therefore stop at the first never-written row. Clock translation can clear a deadline inside that prefix and leaves the writer bit intact. Only a full reset clears the prefix. The permutation masks out the high bit before computing the home. Each reserve pair retains a full deadline and an exact stripe-local payload.
 
 ## Experimental ordered staging
 

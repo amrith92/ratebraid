@@ -1,5 +1,7 @@
 # Fixed placement experiments
 
+See the [single-home ROUTED results](route-results/report.md) for the reversible route directory. After setup run `bash "$driver" route` for two 100M paired turnovers, two queue runs, three footprint trials and a five-turnover trace on stripe zero. Set FULL_SCAN=1 to measure the previous full reserve scan at revision 4772435b6d623bc8f6de16d8686ccefe2003b7ce. Set ROUTE_CPUS and INGRESS_CPUS to allowed CPU lists (default 4–8). Audit the recorded CSVs with `python3 benchmarks/analysis/placement/profile/check_route.py benchmarks/analysis/placement/route-results`.
+
 See the [BLOCKED layout results](block-results/report.md) for aligned FIFO deadlines and the 100M WORDS control. After setup, run `bash "$driver" block`. Set BLOCK_CPUS for taskset and BLOCK_SEEDS for a space-separated list of positive integer seeds. Defaults are CPUs 4-8 and seeds 4 and 17. The separate instrumented replay always uses stripe zero of seed 4. Validate the checked-in CSVs with `python3 benchmarks/analysis/placement/profile/check_block.py benchmarks/analysis/placement/block-results`.
 
 See the [three-request results](three-results/report.md) for the specialized WORDS path and scalar fallback.
