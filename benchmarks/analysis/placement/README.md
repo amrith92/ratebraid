@@ -8,14 +8,26 @@ driver=benchmarks/analysis/placement/run.sh
 bash "$driver" setup
 bash "$driver" test
 export TLA_JAR=/path/to/tla2tools.jar
+python3 -m pip install z3-solver==4.13.3.0
 bash "$driver" formal
-for task in compare paired scalar footprint ready ablate rolling repeat ingress resident cold small
+for task in probe pair replicate repeat-pairs perf jfr access compare paired scalar footprint ready ablate rolling repeat ingress resident cold small
 do
   bash "$driver" "$task" || exit 1
 done
 ```
 
-Setup checks the Maven dependency manifest and builds the owner controls from ancestor ed108e274abaa11a5c3c56647eff68d4de2f8e64. Keep the full branch history. BASE_REV overrides that revision if reproducing with equivalent local history. Replace WORK with a new directory for each build. The scripts copy harness sources at setup and link the core and API sources. The Java launcher invokes javac directly. Test runs the core and API JUnit suites plus general limiter traffic and lane replays. Formal uses Lean 4.19.0 on PATH and TLC 2.19 with jar SHA-256 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88. The axiom audit writes to formal/evidence in the checkout.
+Setup checks the Maven dependency manifest and builds the owner controls from ancestor 6d05b06f14734e57ba957df0b76b852c99853bca. Keep the full branch history. BASE_REV overrides that revision if reproducing with equivalent local history. Replace WORK with a new directory for each build. The scripts copy harness sources at setup and link the core and API sources. The Java launcher invokes javac directly. Test runs the core and API JUnit suites plus general limiter traffic and lane replays. Formal uses Lean 4.19.0 on PATH and TLC 2.19 with jar SHA-256 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88. The axiom audit writes to formal/evidence in the checkout.
+
+## Profiling the owner path
+
+Use Linux x86-64, GCC and taskset for the profiling commands. Set CHASE_CPU, PERF_CPUS, JFR_CPUS, COUNT_CPUS and PAIR_CPUS to allowed CPU lists if the defaults 7, 2-3, 0-1, 2-3 and 4-8 are unsuitable. Pinning constrains scheduling in the guest. It gives no control over physical CPU placement.
+
+- The probe command checks Linux perf event availability and compares one, two, four and eight independent chains of randomly linked 64-byte lines. Each trial has 4,194,304 loads. The first pass is discarded. TSC ticks are elapsed reference ticks. Actual core cycles require hardware counters.
+- The perf command uses the owner thread to open user-space events via perf_event_open. Measurements begin after fill and cover the turnover, input generation, probes and ten sample sorts. Counter opening and closing run outside the inner loop. Missing or unscheduled rows in profile/{base,slide}/events.csv are unavailable. Scale multiplexed event totals by enabled time divided by running time. The script builds a Linux-only diagnostics library outside the Java artifact.
+- The access command instruments source operations in a separate single-threaded build. Inspect profile/{base,slide}/access.csv. A header read counts one 64-bit field accessor call. Header writes count long stores and byteStores counts extra tag stores. The fused store overwrites at least two words and reads two neighbours. The instrumented run is unsuitable for timing.
+- The jfr command collects ExecutionSample every 2 ms during turnover. The hot.csv summary groups observations by the innermost Ratebraid core frame and source line. JIT attribution and sampled safepoints limit line-level interpretation.
+- The pair command uses the preceding FIXED sources from the base revision with three class names changed for coexistence in the same JVM. It compares them with the current owner code, alternating order each tick. See WORK/results/twins.csv. The replicate command uses seed 17, changes the salts and reverses the starting order at 100M. Repeat-pairs repeats the comparison at 5.12M for seeds 11 through 14. The earlier paired command still compares PRIMARY with FIXED. The compare command uses prior binaries for the three control layouts.
+- Recorded results.md and recorded/ describe the earlier experiment at the baseline revision. New trials use the same daily burst-one policy. These commands can take tens of minutes.
 
 ## Outputs
 
