@@ -385,8 +385,8 @@ final class PackedLedger {
             boolean overlap,
             boolean blocked,
             boolean routed) {
-        if (routed && (!blocked || !fixed)) {
-            throw new IllegalArgumentException("ROUTED requires fixed BLOCKED storage");
+        if (routed && (!blocked || !fixed || stripeBits != 6)) {
+            throw new IllegalArgumentException("ROUTED requires fixed BLOCKED storage and 64 stripes");
         }
         if (blocked && (!colocated || overlap)) {
             throw new IllegalArgumentException("BLOCKED requires ordinary direct payload reads");
@@ -1040,7 +1040,24 @@ final class PackedLedger {
             header(k, header(k) & Long.MAX_VALUE);
         }
 
+        // A ROUTED payload has 58 bits. The high bit means ever written,
+        // including key zero. First-fit insertion cannot skip a virgin row.
+        // Rebase can clear a deadline but never the occupied prefix. The
+        // address permutation discards this high bit before its final xor.
         int scan(long payload, int home) {
+            if (routes != null) {
+                int first = start(home);
+                for (int i = first; i < first + 2 * limit; i += 2) {
+                    long key = rows[i];
+                    if (key == 0) {
+                        break;
+                    }
+                    if (key == (payload | Long.MIN_VALUE) && rows[i + 1] != 0) {
+                        return i;
+                    }
+                }
+                return -1;
+            }
             int first = start(home);
             for (int i = first; i < first + 2 * limit; i += 2) {
                 if (rows[i] == payload && rows[i + 1] != 0) {
@@ -1062,7 +1079,7 @@ final class PackedLedger {
                     retire(group(address(rows[i], 0)), i);
                     reserveReuses++;
                 }
-                rows[i] = payload;
+                rows[i] = routes == null ? payload : payload | Long.MIN_VALUE;
                 rows[i + 1] = clock + cost;
                 mark(home);
                 reserveWrites++;

@@ -1574,6 +1574,56 @@ theorem routedConservation {s : Slots} {d : Nat → Nat} {now : Nat}
 theorem routedReserveGeometry (home g slot : Nat) (valid : home < g) (small : slot < 96) :
     (home/512)*192+2*slot+1 < ((g+511)/512)*192 := by omega
 
+/-- The first fit reserve uses a persistent writer bit. A zero below
+    a live row would make early termination unsafe. -/
+def prefixSafe (used : Nat → Prop) (due : Nat → Nat) : Prop :=
+  ∀ j, 0 < due j → ∀ i, i ≤ j → used i
+
+theorem prefixInit : prefixSafe (fun _ => False) (fun _ => 0) := by
+  intro j live
+  change 0 < (0 : Nat) at live
+  omega
+
+theorem prefixInstall {used : Nat → Prop} {due : Nat → Nat} {slot now t : Nat}
+    (safe : prefixSafe used due)
+    (first : ∀ i, i < slot → now < due i) :
+    prefixSafe (fun i => i = slot ∨ used i)
+      (fun i => if i = slot then t else due i) := by
+  intro j live i le
+  by_cases e : i = slot
+  · exact Or.inl e
+  right
+  change 0 < (if j = slot then t else due j) at live
+  split at live
+  · next eq =>
+      have before : i < slot := by omega
+      exact safe i (Nat.lt_of_le_of_lt (Nat.zero_le now) (first i before)) i (Nat.le_refl i)
+  · exact safe j live i le
+
+theorem prefixRebase {used : Nat → Prop} {due : Nat → Nat}
+    (safe : prefixSafe used due) (delta : Nat) :
+    prefixSafe used (fun i => due i - delta) := by
+  intro j live
+  change 0 < due j - delta at live
+  exact safe j (by omega)
+
+theorem prefixStop {used : Nat → Prop} {due : Nat → Nat}
+    (safe : prefixSafe used due) (i : Nat) (stop : ¬used i) :
+    ∀ j, i ≤ j → due j = 0 := by
+  intro j after
+  by_cases h : 0 < due j
+  · exact False.elim (stop (safe j h i after))
+  · omega
+
+theorem prefixRenew {used : Nat → Prop} {due : Nat → Nat} {slot t : Nat}
+    (safe : prefixSafe used due) (present : 0 < due slot) :
+    prefixSafe used (fun i => if i = slot then t else due i) := by
+  intro j live i le
+  change 0 < (if j = slot then t else due j) at live
+  split at live
+  · next eq => exact safe slot present i (eq ▸ le)
+  · exact safe j live i le
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1708,3 +1758,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.routedSame
 #print axioms RatebraidFormal.Packed.routedConservation
 #print axioms RatebraidFormal.Packed.routedReserveGeometry
+#print axioms RatebraidFormal.Packed.prefixInit
+#print axioms RatebraidFormal.Packed.prefixInstall
+#print axioms RatebraidFormal.Packed.prefixRebase
+#print axioms RatebraidFormal.Packed.prefixStop
+#print axioms RatebraidFormal.Packed.prefixRenew

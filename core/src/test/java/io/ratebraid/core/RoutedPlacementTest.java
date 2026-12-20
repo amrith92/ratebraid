@@ -136,4 +136,34 @@ class RoutedPlacementTest {
         }
         assertTrue(p.reserveFull > 0 && p.reserveReuses > 0);
     }
+
+    @Test
+    void zeroPayloadAndTranslatedHoleDoNotHideLaterReserveDebt() throws Exception {
+        var p = ledger(0);
+        var plan = new PackedLedger.Plan();
+        long remaining = 4 * FixedPointQuota.MAX - DAY - (1L << 40);
+        while (remaining > 0) {
+            long step = Math.min(remaining, 2 * DAY);
+            p.advanceWall(step);
+            remaining -= step;
+        }
+        for (int i = 1; i <= 256; i++) {
+            assertEquals(0, accept(p, ((i * 1024L) * 0xf1de83e19937733dL) << 6, plan));
+        }
+        assertEquals(0, accept(p, 0, plan));
+        assertEquals(DAY, accept(p, 0, plan));
+        p.advanceWall((1L << 40) + 90);
+        long last = (257 * 1024L * 0xf1de83e19937733dL) << 6;
+        assertEquals(0, accept(p, last, plan));
+        assertEquals(2, p.reserveWrites);
+        p.advanceWall(DAY - 90);
+        long[] reserve = (long[]) field(field(p, "reserve"), "rows");
+        assertEquals(0, reserve[1]);
+        assertTrue(reserve[0] != 0 && reserve[3] != 0);
+        assertEquals(90, accept(p, last, plan));
+        assertEquals(0, accept(p, 0, plan));
+        assertEquals(90, accept(p, last, plan));
+        p.begin(true);
+        assertEquals(0, accept(p, last, plan));
+    }
 }

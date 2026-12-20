@@ -227,4 +227,14 @@ for i in range(32):
           ((rw&~mask)|mask == (rw|mask)) &
           (LShR(rw|mask,32)==LShR(rw,32)) &
           (LShR(rw&~mask,32)==LShR(rw,32)))
+# Virgin reserve keys are zero. Marking a 58-bit payload must preserve
+# both comparison and the primary address used to rebuild home marks.
+p0, p1, salt = v("payload0"), v("payload1"), v("route_salt")
+mark = (1<<63)
+def reserve_address(x):
+    z = ((x ^ salt)*0x9e3779b97f4a7c15) & ((1<<58)-1)
+    return z ^ LShR(z,31)
+check("virgin-nonzero", (p0|mark)!=0, ULT(p0,1<<58))
+check("virgin-injective", ((p0|mark)==(p1|mark)) == (p0==p1), ULT(p0,1<<58), ULT(p1,1<<58))
+check("virgin-home", reserve_address(p0|mark)==reserve_address(p0), ULT(p0,1<<58))
 print("All packed bit-vector checks passed.")
