@@ -17,11 +17,24 @@ public final class OwnerDispatch {
     private final OwnedAdmission budget;
     private final Lane[] lanes;
 
-    private static final class Lane {
+    private static final class Lane implements Handler {
         final long[] keys, times, ids;
         final int mask;
         volatile long head, tail;
         boolean draining;
+        Handler target;
+
+        @Override
+        public void execute(long id, long key) {
+            head++;
+            target.execute(id, key);
+        }
+
+        @Override
+        public void denied(long id, long key, long retry) {
+            head++;
+            target.denied(id, key, retry);
+        }
 
         Lane(int capacity) {
             keys = new long[capacity];
@@ -60,6 +73,44 @@ public final class OwnerDispatch {
         q.times[index] = nowNanos;
         q.tail = tail + 1;
         return true;
+    }
+
+    /**
+     * Process up to limit ready arrivals in windows no larger than width.
+     * Never wait for a full window. Each slot is released after its decision
+     * and before user code. A throwing callback leaves the suffix queued.
+     */
+    public int drainStaged(int owner, int limit, Handler handler, int width) {
+        if (!budget.supportsStaging()) {
+            throw new IllegalStateException("requires WORDS or FIXED");
+        }
+        if (limit < 0 || width < 1 || width > OwnedAdmission.MAX_WINDOW) {
+            throw new IllegalArgumentException("nonnegative limit and width in 1..32 required");
+        }
+        Objects.requireNonNull(handler);
+        budget.requireOwner(Objects.checkIndex(owner, lanes.length));
+        Lane q = lanes[owner];
+        if (q.draining) {
+            throw new IllegalStateException("recursive drain");
+        }
+        q.draining = true;
+        q.target = handler;
+        try {
+            int n = 0;
+            while (n < limit) {
+                long head = q.head;
+                int count = (int) Math.min(q.tail - head, Math.min(width, limit - n));
+                if (count == 0) {
+                    break;
+                }
+                budget.staged(q.keys, q.times, q.ids, null, count, q, (int) head, q.mask);
+                n += count;
+            }
+            return n;
+        } finally {
+            q.target = null;
+            q.draining = false;
+        }
     }
 
     /**

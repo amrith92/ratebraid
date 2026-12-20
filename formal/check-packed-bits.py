@@ -119,4 +119,32 @@ for lane in range(32):
 # Extract the same 32 bits even if the following row contains arbitrary key bits.
 check("pipeline-header", LShR((row<<17) & 0xffffffff00000000,32)==LShR(time,15),
       ULT(time,1<<47))
+# Reverse walk over ready positions and wraparound SPSC ring addressing.
+ready = BitVec("ready",32)
+later = BitVec("later",32)
+one = BitVecVal(1,32)
+for pos in range(32):
+    bit = one << pos
+    check(f"front-{pos}", ((ready | bit) & ((ready | bit)-1)) == (ready & ~bit),
+          (ready & (bit-1)) == 0)
+    if pos < 31:
+        old = one << later
+        updated = (ready & ~old) | bit
+        check(f"link-{pos}", ((updated & bit) == bit) & ((updated & old) == 0) &
+              (((updated ^ ready) & ~(bit | old)) == 0), ULT(pos,later), ULT(later,32))
+seen = v("seen")
+for stripe in range(64):
+    mask = BitVecVal(1,64) << stripe
+    check(f"stripe-{stripe}", ((seen | mask) & ((seen | mask)-1)) == (seen & ~mask),
+          (seen & (mask-1)) == 0)
+head,off = v("head"),v("offset")
+for bits in range(31):
+    mask = (1<<bits)-1
+    index = (Extract(31,0,head)+Extract(31,0,off)) & mask
+    check(f"ring-{bits}", ZeroExt(32,index) == ((head+off) & mask),
+          ULT(off, min(32,1<<bits)))
+from z3 import If
+elapsed, cost = v('elapsed'), v('cost')
+check("stage-clock", If(elapsed>0,If(elapsed<2*cost,elapsed,2*cost),0) ==
+      If(elapsed<0,0,If(elapsed>2*cost,2*cost,elapsed)), cost>0, ULT(cost,1<<62))
 print("All packed bit-vector checks passed.")

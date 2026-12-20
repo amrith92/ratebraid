@@ -1274,6 +1274,77 @@ theorem pipelineConservation {s : Slots} {d : Nat → Nat} {now : Nat}
 theorem distinctPayloadGroups (g h x y : Nat) (apart : g ≠ h)
     (a : x < 320) (b : y < 320) : g*320 + x ≠ h*320 + y := by omega
 
+/-- A staged proposal stores an exact scalar result and retry for a stripe.
+    The abstract state here may contain all rows, routing data and the clock. -/
+abbrev StageStore (α : Type) := Nat → α
+abbrev Proposals (α : Type) := Nat → Option (Nat × α × Nat)
+
+def Accurate {α : Type} (decideOne : α → Nat → α × Nat)
+    (s : StageStore α) (q : Proposals α) : Prop :=
+  ∀ g req after retry, q g = some (req, after, retry) →
+    (after, retry) = decideOne (s g) req
+
+def prepareOne {α : Type} (decideOne : α → Nat → α × Nat) (s : StageStore α)
+    (q : Proposals α) (g req : Nat) : Proposals α :=
+  fun i => if i = g then some (req, decideOne (s i) req) else q i
+
+theorem stageAccurate {α : Type} {f : α → Nat → α × Nat}
+    {s : StageStore α} {q : Proposals α} (h : Accurate f s q) (g req : Nat) :
+    Accurate f s (prepareOne f s q g req) := by
+  intro i r a t e
+  by_cases eq : i = g
+  · simp [prepareOne, eq] at e
+    rw [← e.1, ← e.2, eq]
+  · exact h i r a t (by simpa [prepareOne, eq] using e)
+
+/-- Includes arbitrary scalar calls by callbacks. Clear that stripe before
+    the caller is allowed to modify it. All other snapshots stay usable. -/
+theorem stageInvalidate {α : Type} {f : α → Nat → α × Nat}
+    {s : StageStore α} {q : Proposals α} (h : Accurate f s q) (g : Nat) (v : α) :
+    Accurate f (fun i => if i = g then v else s i)
+      (fun i => if i = g then none else q i) := by
+  intro i r a t e
+  by_cases eq : i = g
+  · simp [eq] at e
+  · simpa [eq] using h i r a t (by simpa [eq] using e)
+
+def takeHead {α : Type} (f : α → Nat → α × Nat) (s : StageStore α)
+    (q : Proposals α) (g req : Nat) : α × Nat :=
+  match q g with
+  | none => f (s g) req
+  | some (_, a, t) => (a,t)
+
+theorem stageRefinement {α : Type} {f : α → Nat → α × Nat}
+    {s : StageStore α} {q : Proposals α} (h : Accurate f s q) (g req : Nat)
+    (head : ∀ r a t, q g = some (r,a,t) → r = req) :
+    takeHead f s q g req = f (s g) req := by
+  unfold takeHead
+  cases e : q g with
+  | none => rfl
+  | some pair =>
+    obtain ⟨r,a,t⟩ := pair
+    rw [← head r a t e]
+    exact h _ _ _ _ e
+
+/-- For a projected identity, allow arbitrary scheduling of pending work.
+    A debit needs an accurate result for the actual FIFO head. -/
+theorem stageConservation {U p e : Nat} {s t : State}
+    (tr : Delivery U s t p e) (safe : Safe 1 U 0 s)
+    {f : State → Nat → State × Nat} {book : StageStore State} {q : Proposals State}
+    (h : Accurate f book q) (g req : Nat) (current : book g = t)
+    (head : ∀ r a delay, q g = some (r,a,delay) → r = req)
+    (step : Step 1 U 0 t (f t req).1)
+    (charge : (f t req).1.spent = t.spent + U) :
+    let v := (takeHead f book q g req).1
+    Safe 1 U 0 v ∧ (p+1+e)*U + (1*U-v.debt) + s.earned ≤ (1*U-s.debt) + v.earned := by
+  rw [stageRefinement h g req head, current]
+  exact dispatchConservation (.debit tr step charge) safe
+
+theorem stagedClock (clock cost elapsed : Nat) :
+    clock + min elapsed (2*cost) =
+      (if elapsed = 0 then clock else clock + min elapsed (2*cost)) := by
+  split <;> omega
+
 end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.valid
 #print axioms RatebraidFormal.Packed.tickAligned
@@ -1388,3 +1459,8 @@ end RatebraidFormal.Packed
 #print axioms RatebraidFormal.Packed.checkedSuccessor
 #print axioms RatebraidFormal.Packed.pipelineConservation
 #print axioms RatebraidFormal.Packed.distinctPayloadGroups
+#print axioms RatebraidFormal.Packed.stageAccurate
+#print axioms RatebraidFormal.Packed.stageInvalidate
+#print axioms RatebraidFormal.Packed.stageRefinement
+#print axioms RatebraidFormal.Packed.stageConservation
+#print axioms RatebraidFormal.Packed.stagedClock

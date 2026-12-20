@@ -75,3 +75,7 @@ run Pipeline Pipelinewinner ExactHead
 run Pipeline Pipelinesweep ExactHead
 run Pipeline Pipelinealias Conservation
 run Pipeline Pipelineauthorize Conservation
+run Staged Stagedgood success
+for fault in stale skip release;do
+    run Staged "Staged$fault" Refinement
+done

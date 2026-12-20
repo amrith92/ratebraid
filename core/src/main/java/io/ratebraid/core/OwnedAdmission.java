@@ -35,13 +35,14 @@ public final class OwnedAdmission {
     private final Stripe[] shards = new Stripe[STRIPES];
     private final Thread[] owners;
     private final long rate;
-    private final boolean primary;
+    private final boolean primary, staging;
     private final Window[] windows;
 
     /** Threads are ordered by partition. Their identity, not their name or id, is checked. */
     public OwnedAdmission(LimitPolicy policy, int slots, Layout layout, Thread... threads) {
         Objects.requireNonNull(layout);
         primary = layout == Layout.PRIMARY;
+        staging = layout == Layout.WORDS || layout == Layout.FIXED;
         if (slots < STRIPES * 16384 || policy.burstTokens() != 1.0) {
             throw new IllegalArgumentException("requires large static burst-one policy");
         }
@@ -141,6 +142,7 @@ public final class OwnedAdmission {
     }
 
     private static void advance(Stripe s, long nowNanos) {
+        s.staged = false;
         PackedLedger p = s.packed;
         p.begin(false);
         if (!s.initialized) {
@@ -170,6 +172,8 @@ public final class OwnedAdmission {
                 time = new long[MAX_WINDOW],
                 ids = new long[MAX_WINDOW];
         final Stripe[] stripe = new Stripe[MAX_WINDOW];
+        final long[] left = new long[MAX_WINDOW], right = new long[MAX_WINDOW];
+        final int[] next = new int[MAX_WINDOW], front = new int[STRIPES];
         boolean active;
     }
 
@@ -262,6 +266,144 @@ public final class OwnedAdmission {
         }
     }
 
+    /**
+     * Plan independent stripes of a ready window, then publish in input order.
+     * Supports WORDS and FIXED. Supply no more than MAX_WINDOW entries.
+     * A callback failure stops the window after that item's decision. Later
+     * plans have no effect on quota or clock state.
+     */
+    public void dispatchStagedNanos(
+            long[] keys, long[] times, long[] ids, long[] retries, int n,
+            OwnerDispatch.Handler handler) {
+        Objects.checkFromIndexSize(0, n, ids.length);
+        Objects.checkFromIndexSize(0, n, retries.length);
+        staged(keys, times, ids, retries, n, Objects.requireNonNull(handler), 0, -1);
+    }
+
+    /** Same ordered decisions as dispatchStagedNanos, without callbacks. */
+    public void checkStagedNanos(long[] keys, long[] times, long[] retries, int n) {
+        Objects.checkFromIndexSize(0, n, retries.length);
+        staged(keys, times, null, retries, n, null, 0, -1);
+    }
+
+    boolean supportsStaging() {
+        return staging;
+    }
+
+    private static void prepare(Window w, int i, boolean initial) {
+        Stripe s = w.stripe[i];
+        PackedLedger p = s.packed;
+        long a = w.first[i], b = w.second[i];
+        long left = initial ? w.left[i] : p.descriptor(a);
+        long right = initial ? w.right[i] : p.descriptor(b);
+        long elapsed = s.initialized ? w.time[i] - s.last : 0;
+        s.delay = p.stage(a, b, left, right, elapsed, s.plan);
+        s.staged = s.delay >= 0;
+    }
+
+    // The queue supplies a wrapped interval. Public array calls use offset 0
+    // and mask -1. A stripe has at most one prepared decision, for its head.
+    void staged(
+            long[] keys, long[] times, long[] ids, long[] out, int n,
+            OwnerDispatch.Handler handler, int offset, int mask) {
+        if (!staging) {
+            throw new IllegalStateException("requires WORDS or FIXED");
+        }
+        Objects.checkFromIndexSize(0, n, MAX_WINDOW);
+        Objects.checkFromIndexSize(0, n, keys.length);
+        Objects.checkFromIndexSize(0, n, times.length);
+        if (n == 0) {
+            return;
+        }
+        int owner = ownerIndex(keys[offset & mask]);
+        requireOwner(owner);
+        Window w = windows[owner];
+        if (w.active) {
+            throw new IllegalStateException("recursive window");
+        }
+        w.active = true;
+        int ready = 0;
+        long seen = 0;
+        boolean complete = false;
+        try {
+            // Reverse links preserve FIFO within each stripe. No callback or
+            // ledger mutation can happen during validation and observation.
+            for (int i = n - 1; i >= 0; i--) {
+                int index = (offset + i) & mask;
+                long key = keys[index], h = PrimitiveHotCache.mix(key);
+                if (((int) h & (owners.length - 1)) != owner) {
+                    throw new IllegalStateException("mixed owners");
+                }
+                int stripe = (int) h & 63;
+                Stripe s = shards[stripe];
+                w.stripe[i] = s;
+                w.keys[i] = key;
+                w.time[i] = times[index];
+                if (handler != null) {
+                    w.ids[i] = ids[index];
+                }
+                w.mixed[i] = h;
+                w.first[i] = s.packed.fixedAddress(h, 0);
+                w.second[i] = s.packed.fixedAddress(h, 1);
+                long bit = 1L << stripe;
+                int next = (seen & bit) == 0 ? -1 : w.front[stripe];
+                if (next >= 0) {
+                    ready &= ~(1 << next);
+                }
+                seen |= bit;
+                w.next[i] = next;
+                w.front[stripe] = i;
+                ready |= 1 << i;
+            }
+            for (int bits = ready; bits != 0; bits &= bits - 1) {
+                int i = Integer.numberOfTrailingZeros(bits);
+                PackedLedger p = w.stripe[i].packed;
+                w.left[i] = p.descriptor(w.first[i]);
+                w.right[i] = p.descriptor(w.second[i]);
+            }
+            for (int bits = ready; bits != 0; bits &= bits - 1) {
+                prepare(w, Integer.numberOfTrailingZeros(bits), true);
+            }
+            for (int i = 0; i < n; i++) {
+                Stripe s = w.stripe[i];
+                // A scalar call from an earlier callback invalidates its stripe
+                // before it can touch either the clock or the shared plan.
+                boolean valid = s.staged;
+                advance(s, w.time[i]);
+                long wait;
+                if (valid) {
+                    wait = s.delay;
+                    if (wait == 0) {
+                        s.packed.publishStage(s.plan);
+                    }
+                } else {
+                    wait = s.packed.ownedFixed(w.mixed[i], w.first[i], w.second[i], s.plan);
+                }
+                if (out != null) {
+                    out[i] = wait;
+                }
+                if (w.next[i] >= 0) {
+                    prepare(w, w.next[i], false);
+                }
+                if (handler != null) {
+                    if (wait == 0) {
+                        handler.execute(w.ids[i], w.keys[i]);
+                    } else {
+                        handler.denied(w.ids[i], w.keys[i], wait);
+                    }
+                }
+            }
+            complete = true;
+        } finally {
+            if (!complete) {
+                for (long bits = seen; bits != 0; bits &= bits - 1) {
+                    shards[Long.numberOfTrailingZeros(bits)].staged = false;
+                }
+            }
+            w.active = false;
+        }
+    }
+
     /** Called synchronously on the designated owner only after a committed debit. */
     @FunctionalInterface
     public interface Handler {
@@ -289,7 +431,8 @@ public final class OwnedAdmission {
     private static final class Stripe {
         final PackedLedger packed;
         final PackedLedger.Plan plan = new PackedLedger.Plan();
-        boolean initialized;
+        boolean initialized, staged;
+        long delay;
         long last;
 
         Stripe(int n, long rate, Layout layout) {

@@ -950,6 +950,40 @@ final class PackedLedger {
         }
     }
 
+    long descriptor(long address) {
+        return header(group(address) * span + 4);
+    }
+
+    // Pure with respect to the ledger. Only the private plan changes. A
+    // negative return requests ordinary execution at the commit frontier.
+    long stage(long first, long second, long left, long right, long elapsed, Plan p) {
+        assert reserve != null && nclaims == 0 && !overlap;
+        long now = clock + Math.min(Math.max(0, elapsed), 2 * cost);
+        if (left < 0 || now >= 4 * FixedPointQuota.MAX) {
+            return -1;
+        }
+        long wait = local.two(first, second, group(first), group(second), left, right, p, now);
+        if (wait == 0) {
+            p.time = now + cost;
+            p.nextIndex = -1;
+            // Load only a final, ordered replacement's successor. This
+            // request cannot slide, and no grant can interleave on its stripe.
+            if (independent && p.replace && lengthOf(p.descriptor) == WAYS
+                    && headOf(p.descriptor) < CACHED
+                    && p.time - (p.descriptor & Local.BASE) <= times.mask) {
+                int next = (p.slot & -WAYS) + ((p.slot + 1) & 31);
+                p.nextTime = row(next);
+                p.nextIndex = next;
+            }
+        }
+        return wait;
+    }
+
+    void publishStage(Plan p) {
+        assert p.time == clock + cost && reserve != null && !overlap;
+        local.publish(p, true);
+    }
+
     long ownedFixed(long mixed, long first, long second, Plan p) {
         assert reserve != null && nclaims == 0;
         long payload = mixed >>> shift;
@@ -966,7 +1000,7 @@ final class PackedLedger {
             reserveWrites++;
             return 0;
         }
-        long wait = local.two(first, second, home, other, left, right, p);
+        long wait = local.two(first, second, home, other, left, right, p, clock);
         if (wait < 0) {
             return reserve.insert(payload, home, -wait);
         }
@@ -1610,7 +1644,7 @@ final class PackedLedger {
 
         // Only reached on complete ordinary exhaustion. All candidate groups
         // are full, but partial last groups may have fewer than 32 rows.
-        private long exactRetry(int home, int other) {
+        private long exactRetry(int home, int other, long now) {
             long first = Long.MAX_VALUE;
             for (int c = 0; c < CHOICES; c++) {
                 int src = (c & 1) == 0 ? home : other;
@@ -1621,8 +1655,8 @@ final class PackedLedger {
                     first = Math.min(first, due(i, descriptor));
                 }
             }
-            assert first > clock;
-            return first - clock;
+            assert first > now;
+            return first - now;
         }
 
         // Advance the base only on a committed write, never on a speculative
@@ -1664,13 +1698,13 @@ final class PackedLedger {
         private long two(long first, long second, int home, Plan p) {
             int other = group(second);
             long left = header(home * span + 4), right = header(other * span + 4);
-            return two(first, second, home, other, left, right, p);
+            return two(first, second, home, other, left, right, p, clock);
         }
 
         private long two(
-                long first, long second, int home, int other, long left, long right, Plan p) {
+                long first, long second, int home, int other, long left, long right, Plan p,
+                long now) {
             boolean extended = ((left | right) & ROUTE_FIELDS) != 0;
-            long now = clock;
             int best = -1, most = 0, choice = 0;
             long chosenWord = 0, bestTag = 0, earliest = Long.MAX_VALUE, chosenTime = Long.MAX_VALUE;
             for (int c = 0; c < CHOICES; c++) {
@@ -1779,7 +1813,7 @@ final class PackedLedger {
                 // Only exhaustion can consult the reserve. A resident's
                 // positive delay must never become a second grant.
                 if (reserve != null) {
-                    return !independent ? -retry : -exactRetry(home, other);
+                    return !independent ? -retry : -exactRetry(home, other, now);
                 }
                 refused++;
                 return retry;
@@ -2062,7 +2096,8 @@ final class PackedLedger {
             header(k + 1, plane | ((row(head) << 17) & 0xffffffff00000000L));
         }
 
-        private void writeWords(Plan p, int i, long time, int k, int n, int head) {
+        private void writeWords(
+                Plan p, int i, long time, int k, int n, int head, boolean staged) {
             long tag = p.tag;
             int pos = (i >>> 5) * 64 + (i & 31);
             lines.put(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN ? pos : pos ^ 7, (byte) tag);
@@ -2079,7 +2114,7 @@ final class PackedLedger {
                 // this decision. A slide can sweep deadlines, so always reload
                 // on that path even if the new origin would also decode them.
                 boolean saved =
-                        overlap && p.insert && p.replace && p.nextIndex == next
+                        (overlap || staged) && p.insert && p.replace && p.nextIndex == next
                                 && p.time - (p.descriptor & BASE) <= times.mask;
                 long value = saved ? p.nextTime : row(next);
                 plane |= (value << 17) & 0xffffffff00000000L;
@@ -2126,6 +2161,10 @@ final class PackedLedger {
         }
 
         void publish(Plan p) {
+            publish(p, false);
+        }
+
+        private void publish(Plan p, boolean staged) {
             if (p.relocate) {
                 publish(transfer);
                 moves++;
@@ -2196,7 +2235,7 @@ final class PackedLedger {
             }
             long encoded = reserve == null ? p.time - base : p.time & times.mask;
             if (independent) {
-                writeWords(p, i, encoded, k, n, head);
+                writeWords(p, i, encoded, k, n, head, staged);
             } else if (reserve != null && keys.width == 34 && times.width == 47) {
                 fixedRow(i, p.tag, encoded);
             } else {
