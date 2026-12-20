@@ -27,7 +27,7 @@ With 105M ordinary slots across 64 stripes, each stripe has 51,270 groups and 10
 
 ## Reading and publishing a row
 
-The fixed plan keeps the selected descriptor from the current decision. A regional link change can affect a source group only. The inverse regional rotation always chooses a group different from the selected destination. Only the owning thread can mutate this stripe and no callback intervenes. These conditions allow reuse of the descriptor. Other layouts reload at commit. Speculatively read words never enter the plan.
+The fixed plan keeps the selected descriptor from the current decision. A regional link change can affect a source group only. The inverse regional rotation always chooses a group different from the selected destination. Only the owning thread can mutate this stripe. A staged plan is invalidated if a callback touches its stripe. These conditions allow reuse of the descriptor. The prefetch API discards speculative values.
 
 In FIXED, for 34 key bits and 47 deadline bits the writer combines the two fields in a single 81-bit operation over two or three adjacent array words. The first and final words preserve adjacent row bits. The 8-bit tag and 4-bit side field remain in the aligned header. Other geometries retain generic field writes. The combined write requires owner isolation and provides no atomic multi-word publication to other threads.
 
@@ -39,7 +39,7 @@ Let M be two raised to the deadline width. Each row stores deadline d modulo M. 
 
 `prefetch(farther, nearer)` issues opaque reads for the two future homes and the candidate payload words. It does not issue a permit or advance time. An owner can call `queue.drain(owner, limit, handler, 8)` to warm already published entries. The three-argument overload keeps hints off. An unsuccessful offer leaves the caller responsible for that request.
 
-The window API snapshots up to 32 ready inputs, validates the owner and stages headers, then candidate rows. Only immutable addresses survive into commit. Admission rereads the relevant state in order, including changes by prior callbacks. A thrown callback stops the window. The caller must handle the unprocessed suffix. These read hints do not guarantee machine-level overlap or lower latency.
+The original `dispatchWindowNanos` API snapshots up to 32 ready inputs, validates the owner and stages headers, then candidate rows. Only immutable addresses survive into commit. Admission rereads the relevant state in order, including changes by prior callbacks. A thrown callback stops the window. The caller must handle the unprocessed suffix. These read hints do not guarantee machine-level overlap or lower latency.
 
 ## Verification boundary
 
@@ -85,3 +85,19 @@ Five aligned 64-byte lines contain the 32 independent 64-bit words and 32 indepe
 The single owner can fetch the successor word after choosing a provisional full FIFO victim. This starts before any remaining membership checks. Each better eligible candidate replaces the saved index and word. Resident hits use the normal denial or renewal path. Publication uses the saved value only for a full ordered replacement whose successor index matches and whose new timestamp fits the original origin. It always reloads after entering the slide path, since a sweep can change the saved value. An append or a renewal cannot consume a stale plan. The successor is distinct from the row being replaced, including at wrap. The only information taken from it is the next cached deadline. The read conveys no permission to grant.
 
 The [pipeline measurements](../benchmarks/analysis/placement/pipeline-results/report.md) include speculative reads, two separate ablations and two benchmark-only variants. Keep the original WORDS control when evaluating a deployment.
+
+## Experimental ordered staging
+
+Use `OwnedAdmission.Layout.WORDS` or `FIXED` with a single owner per stripe. Arrays hold up to 32 already available requests for one owner. Each retry is zero on admission and positive on denial. The owner may also use `checkStagedNanos(keys, times, retries, n)` without callbacks. Never wait for a full batch.
+
+```java
+// When the owner has arrays of ready requests
+ledger.dispatchStagedNanos(keys, times, ids, retries, n, handler);
+
+// When the owner is draining one ingress lane instead
+int handled = queue.drainStaged(ownerIndex, 64, handler, 8);
+```
+
+The owner reads both home descriptors for the earliest request on each stripe before computing tentative decisions. It commits requests in input order. A successor on the same stripe becomes eligible only after its predecessor commits. Scalar calls during a callback invalidate any tentative result for the affected stripe. Nested windows and recursive drains of the same lane are rejected. A throwing callback consumes that one decision. The unprocessed suffix has no clock or quota effect and remains queued for a later drain. Callers using arrays must track completed callbacks themselves.
+
+Keep scalar WORDS for latency-sensitive traffic. [The measurements](../benchmarks/analysis/placement/staged-results/report.md) cover the memory cost, model assumptions, request latency and backpressure.

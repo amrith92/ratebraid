@@ -6,6 +6,10 @@ import java.util.concurrent.atomic.AtomicReference;
 // One paced selector feeds four independent owners. Each phase drains
 // completely. Synthetic request time is separate from scheduling time.
 public final class Ingress extends Affinity {
+    static final int stagedWidth=Integer.getInteger("stagedWidth",0);
+    static int drainReady(int id,Receiver r){
+        return stagedWidth==0 ? queue.drain(id,64,r,8) : queue.drainStaged(id,64,r,stagedWidth);
+    }
     static final int M=1_000_000;
     static final int[] rates={0,250000,1000000,4000000,250000};
     static final CyclicBarrier phases=new CyclicBarrier(W+1);
@@ -47,9 +51,9 @@ public final class Ingress extends Affinity {
         for(int rate:rates){
             barrier();
             while(!sent){
-                if(queue.drain(id,64,r,8)==0)Thread.onSpinWait();
+                if(drainReady(id,r)==0)Thread.onSpinWait();
             }
-            while(queue.drain(id,64,r,8)>0){}
+            while(drainReady(id,r)>0){}
             barrier();
         }
     }

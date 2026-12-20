@@ -1,5 +1,7 @@
 # Fixed placement experiments
 
+See the [100M staged admission results](staged-results/report.md) for ordered multi-request execution.
+
 See the [independently writable WORDS results](word-results/report.md) for the 64-bit and 16-bit payload experiment. Read the [100M paired revision results and profiling limits](profile/results/measurements.md). The earlier layout comparison remains in [results.md](results.md).
 
 Run in a full checkout from the repository root with Bash, Python 3, Linux, JDK 21, curl, Git, tar and GNU coreutils. Allow at least 6 GiB for the largest individual process. Each command launches its own JVM or sequence of JVMs. Use an idle dedicated machine for timing.
@@ -100,3 +102,9 @@ The second command uses the optional Instructive distribution described above. T
 | `pipeline ingress` | Queued callback delivery, backpressure and recovery |
 
 The harness uses temporary class overrides for four diagnostics. The overlap and colocated builds disable one optimization each. Centered uses 40-byte blocks. Guarded reads after both primary homes when the broad route summary is nonempty and a slide cannot occur. These diagnostic variants are absent from the public enum. They each run in a separate JVM. Counts are logical operations. Use the uninstrumented runs for timing. See [results and limitations](pipeline-results/report.md).
+
+## Staging work across requests
+
+After setup in a fresh WORK directory, run `bash "$driver" staged`. The driver compiles a dedicated WORDS footprint control. It runs a width sweep, three independently filled ledgers on identical requests, two queue configurations, a repeat sweep and an additional queue control. It also computes how often the same stripe occurs twice in a ready window. Allow at least 6 GiB of available memory. Override OWNER_CPUS, INGRESS_CPUS and MEMORY_CPUS for taskset on your host. The default CPU lists are 4-8, 0-8 and 2,3. Run on an otherwise idle host.
+
+`python3 profile/check_staged.py staged-results` from this directory checks the committed CSVs. For a fresh run the driver checks the results under `$WORK/results/staged`. Replay timing includes callbacks. Only the queue benchmark includes inter-thread waiting. Keep each trial separate.

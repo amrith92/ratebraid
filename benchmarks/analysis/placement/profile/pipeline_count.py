@@ -26,7 +26,10 @@ read_marker = """reads++;
                         p.nextTime = row(next);"""
 if len(sys.argv) == 2:
     read_marker = read_marker.replace("choice >=", "c >=").replace("longAt(best)", "longAt(candidate)")
-edit("p.nextTime = row(next);", read_marker)
+# The multi-request path also reads the successor. Instrument Local.two only.
+head, anchor, tail = ledger.partition("    private final class Local {")
+assert anchor and tail.count("p.nextTime = row(next);") == 1
+ledger = head + anchor + tail.replace("p.nextTime = row(next);", read_marker)
 edit("long value = saved ? p.nextTime : row(next);", """fullCacheUpdates++;
                 if (saved) {
                     savedReads++;
