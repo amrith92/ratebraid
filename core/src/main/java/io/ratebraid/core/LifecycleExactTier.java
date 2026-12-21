@@ -15,6 +15,7 @@ final class LifecycleExactTier {
     private final int[] residues;
     private final int sets;
     private final int setMask;
+    private long version;
     private final long firstSalt = ThreadLocalRandom.current().nextLong();
     private final long secondSalt = ThreadLocalRandom.current().nextLong();
 
@@ -28,7 +29,16 @@ final class LifecycleExactTier {
 
     private int start(long key, long salt) {
         long hash = PrimitiveHotCache.mix(key ^ salt);
-        return (setMask >= 0 ? (int) hash & setMask : Math.floorMod(hash, sets)) * 4;
+        // Range reduction without integer division for non-power-of-two tiers.
+        return (setMask >= 0 ? (int) hash & setMask : (int) (((hash & 0xffffffffL) * sets) >>> 32)) * 4;
+    }
+
+    long starts(long key) {
+        return ((long) start(key, firstSalt) << 32) | (start(key, secondSalt) & 0xffffffffL);
+    }
+
+    long version() {
+        return version;
     }
 
     static boolean less(long a, long ar, long b, long br) {
@@ -40,7 +50,12 @@ final class LifecycleExactTier {
     }
 
     int find(long key, long now, long remainder) {
-        int a = start(key, firstSalt), b = start(key, secondSalt);
+        return find(key, starts(key), now, remainder);
+    }
+
+    int find(long key, long starts, long now, long remainder) {
+        int a = (int) (starts >>> 32);
+        int b = (int) starts;
         int slot = findSet(key, a, now, remainder);
         return slot >= 0 || a == b ? slot : findSet(key, b, now, remainder);
     }
@@ -55,15 +70,15 @@ final class LifecycleExactTier {
     }
 
     /** Existing live key first, then a recovered slot, then earliest deadline. */
-    int select(long key, long now, long remainder) {
-        int a = start(key, firstSalt), b = start(key, secondSalt);
-        int existing = findSet(key, a, now, remainder);
-        if (existing < 0 && b != a) {
-            existing = findSet(key, b, now, remainder);
-        }
-        if (existing >= 0) {
-            return existing;
-        }
+    int select(long key, long starts, long now, long remainder) {
+        int existing = find(key, starts, now, remainder);
+        return existing >= 0 ? existing : selectAbsent(starts, now, remainder);
+    }
+
+    /** Only for an unchanged prepared-miss snapshot, or after a fresh miss. */
+    int selectAbsent(long starts, long now, long remainder) {
+        int a = (int) (starts >>> 32);
+        int b = (int) starts;
         int victim = a;
         for (int i = a; i < Math.min(a + 4, keys.length); i++) {
             if (!live(i, now, remainder)) {
@@ -86,6 +101,30 @@ final class LifecycleExactTier {
         return victim;
     }
 
+    /**
+     * Relocate the selected live victim into an expired slot in its other set.
+     * No recursive displacement, no spill, no extra persistent state.
+     * The caller overwrites the source before releasing its enclosing lock.
+     */
+    boolean relocateVictim(int slot, long now, long remainder) {
+        long victimKey = key(slot);
+        long choices = starts(victimKey);
+        int a = (int) (choices >>> 32);
+        int b = (int) choices;
+        int source = slot & ~3;
+        int alternate = source == a ? b : a;
+        if (alternate == source) {
+            return false;
+        }
+        for (int i = alternate; i < Math.min(alternate + 4, keys.length); i++) {
+            if (!live(i, now, remainder)) {
+                put(i, victimKey, deadline(slot), residue(slot));
+                return true;
+            }
+        }
+        return false;
+    }
+
     long key(int slot) {
         return keys[slot];
     }
@@ -99,6 +138,7 @@ final class LifecycleExactTier {
     }
 
     void put(int slot, long key, long deadline, int residue) {
+        version++;
         keys[slot] = key;
         deadlines[slot] = deadline;
         if (residues != null) {
@@ -108,6 +148,7 @@ final class LifecycleExactTier {
 
     /** Translate both representations by the same virtual-clock origin. */
     void rebase(long now) {
+        version++;
         for (int i = 0; i < deadlines.length; i++) {
             if (deadlines[i] < now && residues != null) {
                 residues[i] = 0;
