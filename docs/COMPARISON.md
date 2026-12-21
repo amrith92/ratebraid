@@ -122,7 +122,6 @@ trade-off](BENCHMARKS.md#bounded-high-cardinality-state).
 | [Netflix concurrency-limits][netflix] / [Envoy adaptive concurrency][envoy-adaptive] | Outstanding work; adaptive limits informed by latency/congestion observations. | Complement. Use when request duration, dependency slowdowns or capacity drift dominate. A fixed rate cannot bound in-flight work without a duration bound. |
 | [Resilience4j Bulkhead / CircuitBreaker][bulkhead] | Concurrent resource occupancy and avoiding unhealthy dependency calls. | Complement. Combine with attempt-level rate checks; denial from one mechanism is not a failure sample from another. |
 | [Kubernetes API Priority and Fairness][apf] | Classified concurrency shares, bounded queues and fair dispatch across flows in the Kubernetes API server. | An example of scheduler-level control, not a general Java rate limiter. Prefer analogous scheduling if queue isolation and fairness are the real requirements. |
-| [Rajomon (NSDI 2025)][rajomon] | Distributed overload control across a microservice call graph through propagated request tokens and API prices. | Different problem. Ratebraid enforces local policy entitlements; it does not propagate downstream congestion prices or coordinate end-to-end shedding across services. |
 
 For instance, 100 admitted starts/s at 50 ms average duration imply about five
 concurrent requests at steady state; if latency rises to two seconds, about 200
@@ -221,8 +220,6 @@ reference pinned to 8.14.0, other links may evolve):
   and [Google Cloud Armor rate limiting overview][armor].
 - [Netflix concurrency-limits implementation/design README][netflix].
 - [Kubernetes API Priority and Fairness documentation][apf].
-- Xing et al., [Rajomon: Decentralized and Coordinated Overload Control for
-  Latency-Sensitive Microservices][rajomon], NSDI 2025.
 
 [guava]: https://guava.dev/releases/32.0.1-jre/api/docs/com/google/common/util/concurrent/RateLimiter.html
 [kong]: https://developer.konghq.com/gateway/rate-limiting/strategies/
@@ -237,4 +234,3 @@ reference pinned to 8.14.0, other links may evolve):
 [netflix]: https://github.com/Netflix/concurrency-limits/blob/main/README.md
 [envoy-adaptive]: https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/adaptive_concurrency_filter
 [apf]: https://kubernetes.io/docs/concepts/cluster-administration/flow-control/
-[rajomon]: https://www.usenix.org/conference/nsdi25/presentation/xing
