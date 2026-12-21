@@ -13,3 +13,18 @@ latency win or publish percentages as dedicated results.
 
 TLC and Lean logs are independent local verification. Reproduce with
 the scripts in formal/hybrid; the intentional mutation fails.
+
+The complete shared-host smoke matrix ran ten timing forks, ten graph
+forks and six four-worker-wave forks (one seed per configuration).
+See report.md and the three raw CSVs; no unsafe grants across 21,840,000
+attempts, not statistically independent safety trials. Wide hybrid
+matched aggregate grants at 15.604 MiB against 16.001 MiB fixed exact;
+the latter had better late-cohort utility and timing in this seed.
+The narrow hybrid recovered some late arrivals denied by fixed exact,
+but had lower aggregate utility. Therefore neither configuration
+establishes competitive superiority on its own.
+
+The dedicated run 50796513109 passed the build/contract gate but the
+provider's fr-par-2 offer was sold out, with zero resources and no
+rental attempted. No dedicated results are included here. The Lean
+audit now lists all 17 theorems (including the rebase_bound helper).

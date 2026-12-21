@@ -311,3 +311,4 @@ end Lifecycle
 #print axioms Lifecycle.reject_atomic
 #print axioms Lifecycle.accept_envelope
 #print axioms Lifecycle.rebase_safe
+#print axioms Lifecycle.rebase_bound
