@@ -48,6 +48,10 @@ public final class SharedPoolReplay {
         }
         Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
                boolean rotating) {
+            this(s, pooled, sharedSlots, pageSlots, segmented, ceiling, rotating, 0);
+        }
+        Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
+               boolean rotating, int fineSlots) {
             maintenance = 32 * ceiling / pageSlots;
             arenaSlots = sharedSlots;
             pageSize = pageSlots;
@@ -60,6 +64,9 @@ public final class SharedPoolReplay {
             }
             if (rotating) {
                 builder.withRotatingOverflow();
+            }
+            if (fineSlots > 0) {
+                builder.withFineGrainedOverflow(fineSlots);
             }
             limiter = builder.build();
             batch = limiter.newBatch();
@@ -89,6 +96,9 @@ public final class SharedPoolReplay {
     static void run(String engine, String shape, long seed, boolean footprint, boolean emit) throws Exception {
         Scenario s = scenario();
         Gate gate = switch (engine) {
+            case "fine-16" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true, 31000);
+            case "fine" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 38000);
+            case "rotating-64" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true);
             case "rotating" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true);
             case "packed" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL);
             case "wide" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL * 2);
@@ -106,22 +116,23 @@ public final class SharedPoolReplay {
         var actual = new Oracle(s, false);
         var ideal = new Oracle(s, false);
         var rng = new SplittableRandom(seed);
-        int count = shape.startsWith("nominal-") ? 24_000 : COUNT;
+        int count = shape.startsWith("nominal-") ? 24_000 : shape.equals("frontier-heavy") ? 150_000 : COUNT;
         var r = new Request(KEYED + 1);
         if (emit) {
             System.out.println("engine,shape,seed,phase,offers,grants,oracle,protectedGrants,protectedOracle,"
                     + "legalDenials,unsafe,admittedConstraints,oracleConstraints,reachableBytes,p99ns,p999ns,"
                     + "maintenanceNs,releasedPages,freePages,liveDebts,idealLiveDebts,mappedSlots,liveSharedSlots,"
-                    + "oracleHits,protectedHits,legalDeniedWhileFree");
+                    + "oracleHits,protectedHits,legalDeniedWhileFree,grantP99ns,grantP999ns,"
+                    + "denyP99ns,denyP999ns");
         }
         for (int phase = 0; phase < 3; phase++) {
             // Repeat the first trace at the exact expiry frontier, or after a full drain.
-            boolean revisit = shape.equals("frontier") || shape.equals("drained") || shape.equals("lag");
+            boolean revisit = shape.startsWith("frontier") || shape.equals("drained") || shape.equals("lag");
             boolean sustained = shape.equals("sustained");
             long offset = shape.equals("overlap") || sustained || revisit ? phase * 30L : phase * 82L;
             if (revisit && phase == 2) {
                 rng = new SplittableRandom(seed);
-                offset = shape.equals("frontier") ? 64 : shape.equals("lag") ? 72 : 106;
+                offset = shape.startsWith("frontier") ? 64 : shape.equals("lag") ? 72 : 106;
             }
             long start = SECOND + offset * SECOND;
             long hits = 0, protectedHits = 0, deniedWhileFree = 0;
@@ -130,6 +141,7 @@ public final class SharedPoolReplay {
             long maintenance = System.nanoTime() - m0;
             long grants = 0, oracle = 0, protectedGrants = 0, protectedOracle = 0, denied = 0, unsafe = 0;
             long[] nanos = footprint ? null : new long[count];
+            long[] outcomes = footprint ? null : new long[count];
             for (int i = 0; i < count; i++) {
                 Arrays.fill(r.keys, 0L);
                 r.keys[0] = 1;
@@ -157,6 +169,9 @@ public final class SharedPoolReplay {
                 boolean granted = gate.admit(r);
                 if (!footprint) {
                     nanos[i] = System.nanoTime() - t0;
+                    // Fill from either end so grant and denial tails can be
+                    // compared separately without allocating per admission.
+                    outcomes[granted ? (int) grants : count - 1 - (i - (int) grants)] = nanos[i];
                 }
                 if (granted) {
                     if (!legal) {
@@ -182,6 +197,7 @@ public final class SharedPoolReplay {
                 }
             }
             long bytes = 0;
+            long grant99 = 0, grant999 = 0, deny99 = 0, deny999 = 0;
             long p99 = 0;
             long p999 = 0;
             if (footprint) {
@@ -190,6 +206,13 @@ public final class SharedPoolReplay {
                 bytes = graph.bytes;
             } else {
                 Arrays.sort(nanos);
+                int split = (int) grants;
+                Arrays.sort(outcomes, 0, split);
+                Arrays.sort(outcomes, split, count);
+                grant99 = percentile(outcomes, 0, split, .99);
+                grant999 = percentile(outcomes, 0, split, .999);
+                deny99 = percentile(outcomes, split, count, .99);
+                deny999 = percentile(outcomes, split, count, .999);
                 p99 = DynamicCardinality.quantile(nanos, .99);
                 p999 = DynamicCardinality.quantile(nanos, .999);
             }
@@ -200,16 +223,21 @@ public final class SharedPoolReplay {
                 if (live > mapped) {
                     throw new AssertionError("live slots exceed mapped slots");
                 }
-                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d"
+                                + ",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
                         engine, shape, seed, phase, count, grants, oracle, protectedGrants, protectedOracle,
                         denied, unsafe, grants * 4, oracle * 4, bytes, p99, p999, maintenance, released, free,
                         DynamicCardinality.indebted(actual, r.time), DynamicCardinality.indebted(ideal, r.time),
-                        mapped, live, hits, protectedHits, deniedWhileFree);
+                        mapped, live, hits, protectedHits, deniedWhileFree, grant99, grant999, deny99, deny999);
             }
             if (unsafe != 0) {
                 throw new AssertionError("unsafe grant " + engine + " " + unsafe);
             }
         }
+    }
+
+    private static long percentile(long[] sorted, int from, int to, double q) {
+        return from == to ? 0 : sorted[from + (int) Math.ceil(q * (to - from)) - 1];
     }
 
     public static void main(String[] args) throws Exception {

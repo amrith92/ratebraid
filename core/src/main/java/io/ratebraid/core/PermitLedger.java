@@ -1,6 +1,7 @@
 package io.ratebraid.core;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -33,6 +34,7 @@ final class PermitLedger {
     private final PrimitiveHotCache hot;
     private final LifecycleExactTier lifecycle;
     private final RotatingOverflow rotating;
+    private final FineOverflow fine;
     private final long[][] counts;
     private final long[][] epochs;
     private final long observationNanos;
@@ -65,12 +67,12 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve) {
-        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, pool, reserve, false);
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, pool, reserve, false, null);
     }
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
-                 boolean rotate) {
+                 boolean rotate, FineOverflow.Arena arena) {
         if (rotate && (!lifecycleAware || pool == null || pool.links == null)) {
             throw new IllegalArgumentException("rotating overflow requires segmented exact memory");
         }
@@ -85,7 +87,8 @@ final class PermitLedger {
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = new long[depth][width];
-        this.epochs = new long[depth][width];
+        this.epochs = arena == null ? new long[depth][width] : null;
+        this.fine = rotate && arena != null ? new FineOverflow(arena) : null;
         this.observationNanos = observationWindow.toNanos();
         this.debt = fixed ? null : new double[depth][width];
         this.rotating = rotate ? new RotatingOverflow(depth, width, fractional) : null;
@@ -111,6 +114,7 @@ final class PermitLedger {
         hot = null;
         lifecycle = null;
         rotating = null;
+        fine = null;
         counts = null;
         epochs = null;
         debt = null;
@@ -269,7 +273,14 @@ final class PermitLedger {
         }
         if (elapsed > 0) {
             lastNanos = now;
-            observationEpoch = Math.floorDiv(now, observationNanos);
+            long epoch = Math.floorDiv(now, observationNanos);
+            if (!pinned && epochs == null && epoch != observationEpoch) {
+                // All observation cells share this clock. Debt is independent.
+                for (long[] row : counts) {
+                    Arrays.fill(row, 0L);
+                }
+            }
+            observationEpoch = epoch;
         }
         // This clock belongs to exactly one pinned key. Discard residue
         // at saturation so an entire integer burst is immediately usable.
@@ -283,6 +294,9 @@ final class PermitLedger {
             } else {
                 if (rotating != null) {
                     rotating.rebase(fixedNow);
+                    if (fine != null) {
+                        fine.rebase(fixedNow);
+                    }
                 } else {
                     for (int r = 0; r < fixedDebt.length; r++) {
                         long[] row = fixedDebt[r];
@@ -306,7 +320,14 @@ final class PermitLedger {
         fixedRate = grant.rate();
         fixedCap = grant.cap();
         previousGeneration = grant.generation();
-        if (autoReclaim && lifecycle != null && lifecycle.underPressure() && (++poolChecks & 63) == 0) {
+        if (autoReclaim && lifecycle != null && (fine != null || lifecycle.underPressure())
+                && (++poolChecks & 63) == 0) {
+            if (fine != null) {
+                fine.sweep(fixedNow, fixedRemainder);
+                if (!lifecycle.underPressure()) {
+                    return;
+                }
+            }
             lifecycle.reclaimOne(fixedNow, fixedRemainder);
         }
     }
@@ -317,6 +338,9 @@ final class PermitLedger {
             return false;
         }
         advanceFixed(effectiveNow(now), grant, 0L, false);
+        if (fine != null) {
+            fine.sweep(fixedNow, fixedRemainder);
+        }
         return lifecycle.reclaimOne(fixedNow, fixedRemainder);
     }
 
@@ -355,6 +379,13 @@ final class PermitLedger {
                 if (bank != null && bank.deadline() >= tat) {
                     tat = bank.deadline();
                     residue = bank.residue();
+                }
+                if (fine != null) {
+                    int i = fine.find(key);
+                    if (i != 0 && earlier(tat, residue, fine.deadline(i), fine.residue(i))) {
+                        tat = fine.deadline(i);
+                        residue = fine.residue(i);
+                    }
                 }
             } else {
                 if (!probe.cellsReady) {
@@ -469,7 +500,7 @@ final class PermitLedger {
             } else {
                 debt[row][cell] = Math.max(debt[row][cell], probe.nextTat);
             }
-            if (epochs[row][cell] != observationEpoch) {
+            if (epochs != null && epochs[row][cell] != observationEpoch) {
                 epochs[row][cell] = observationEpoch;
                 counts[row][cell] = 1;
             } else if (counts[row][cell] != Long.MAX_VALUE) {
@@ -488,7 +519,9 @@ final class PermitLedger {
         if (lifecycle.segmented()) {
             if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
                 if (rotating != null) {
-                    rotating.spill(key, fixedNow, fixedRemainder);
+                    if (fine == null || !fine.store(key, next, residue, fixedNow, fixedRemainder)) {
+                        rotating.spill(key, fixedNow, fixedRemainder);
+                    }
                 } else {
                     spill(key, next, residue);
                 }
@@ -554,7 +587,7 @@ final class PermitLedger {
         long min = Long.MAX_VALUE;
         for (int row = 0; row < salts.length; row++) {
             int cell = index(key, row);
-            min = Math.min(min, epochs[row][cell] == observationEpoch ? counts[row][cell] : 0L);
+            min = Math.min(min, epochs == null || epochs[row][cell] == observationEpoch ? counts[row][cell] : 0L);
         }
         return min;
     }

@@ -160,3 +160,42 @@ same-request fidelity under rotation, at refill boundaries, after idle
 time and during sustained pressure. Review the grouped expiry penalty
 and tail timings before enabling this mode. Never replace a live ledger
 with an empty filter while debt remains outstanding.
+
+### Per-tag expiry before rotating fallback
+
+For the eight-policy replay, the following experimental configuration
+reallocates memory from observation epochs and page directories to 38,000
+independent deadlines. Both packed configurations have 81,920 shared
+exact slots and 2,048 private slots per policy.
+
+```java
+var limiter = RatebraidLimiter.builder().withPolicies(List.of())
+        .withSketch(4, 2048).withShardCapacity(65536)
+        .withSegmentedExactMemory(81920, 2048, 64)
+        .withFineGrainedOverflow(38000).build();
+```
+
+Each stripe gets 64 chains of at most 32 tags for single-permit spill.
+A slot uses a 16-bit tag, 16-bit link and the complete 96-bit virtual
+deadline including its fractional part. Tags can collide. Matching tags
+retain the later deadline. Empty chains and misses cannot clear the
+rotating filter. Full chains and failed allocations use that filter.
+Every cold check takes the maximum of all applicable deadline bounds.
+No live slot is evicted to fit another key. A synchronized free list
+transfers only detached, recovered slots across owners. This can add
+contention when many writers spill. The holding stripe owns each lookup
+and deadline update. One chain is swept per explicit maintenance visit
+and once per 64 automatic checks. A clock rebase translates owned slots.
+
+This mode clears the stripe's observation counters on window change
+instead of storing an epoch per cell. It preserves observation width
+and depth. The first access in a new window pays for clearing the rows.
+The byte budget depends on the number of bound policies, JVM object
+layout and page size. A small policy set may not save enough memory
+to pay for the chosen arena. The arena is fixed at construction.
+
+Use `frontier` for a repeat at exact expiry and `frontier-heavy` for
+25% more requests per peak. Compare `rotating`, `rotating-64`, `fine-16`
+and `fine` with the same seeds. Score `oracleHits / oracle` in phase 2
+and report all-call tails alongside grant and denial tails. A zero
+percentile for an empty outcome group is a missing value.

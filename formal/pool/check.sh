@@ -50,3 +50,17 @@ for model in Rotation RotationEarly RotationSkip; do
         grep -F 'Error: Invariant Conservation is violated.' "$out/$model.log"
     fi
 done
+for model in Fine FineEarly FineDropBank; do
+    cmd=(java -Xmx512m -cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/$model" -config "$model.cfg" Fine.tla)
+    if [[ "$model" = Fine ]]; then
+        "${cmd[@]}" > "$out/$model.log" 2>&1
+        grep -F 'Model checking completed. No error has been found.' "$out/$model.log"
+        grep -F '0 states left on queue' "$out/$model.log"
+    else
+        if "${cmd[@]}" > "$out/$model.log" 2>&1; then
+            echo "$model unexpectedly passed" >&2
+            exit 1
+        fi
+        grep -F 'Error: Invariant Conservation is violated.' "$out/$model.log"
+    fi
+done

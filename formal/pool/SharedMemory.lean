@@ -334,3 +334,85 @@ theorem cohort_expiry (first t last interval : Nat)
 #print axioms turn_is_safe
 #print axioms cohort_expiry
 end SharedMemory
+
+namespace SharedMemory
+
+/- Per-owner overflow represented by a tag map and the upper bound from
+   the rotating banks. Tag is deliberately arbitrary, including a single tag for every key.
+   Times encode the whole virtual clock and its full fractional part. -/
+def fineSafe (tag fine bank debt : Key → Nat) (now : Nat) : Prop :=
+  ∀ k, debt k ≤ max now (max (fine (tag k)) (bank k))
+
+def raiseAt (f : Key → Nat) (i d : Nat) : Key → Nat :=
+  fun j => if j = i then max (f j) d else f j
+
+theorem fine_store (tag fine bank debt : Key → Nat) (now k d : Nat)
+    (h : fineSafe tag fine bank debt now) :
+    fineSafe tag (raiseAt fine (tag k) d) bank (bankRecord debt k d) now := by
+  intro j
+  have bound := h j
+  simp only [raiseAt, bankRecord]
+  by_cases eq : j = k
+  · subst j
+    simp <;> omega
+  · rw [if_neg eq]
+    split <;> omega
+
+theorem fine_fallback (tag fine bank debt next : Key → Nat) (now k d : Nat)
+    (h : fineSafe tag fine bank debt now) (hit : d ≤ next k)
+    (keep : ∀ j, bank j ≤ max now (next j)) :
+    fineSafe tag fine next (bankRecord debt k d) now := by
+  intro j
+  have bound := h j
+  have other := keep j
+  unfold bankRecord
+  split <;> subst_vars <;> omega
+
+theorem fine_expire (tag fine bank debt : Key → Nat) (now slot : Nat)
+    (h : fineSafe tag fine bank debt now) (expired : fine slot ≤ now) :
+    fineSafe tag (bankRecord fine slot 0) bank debt now := by
+  intro j
+  have bound := h j
+  unfold bankRecord
+  split
+  · rename_i same
+    rw [same] at bound
+    omega
+  · exact bound
+
+theorem fine_shift (tag fine bank debt : Key → Nat) (now origin : Nat)
+    (h : fineSafe tag fine bank debt now) :
+    fineSafe tag (fun j => fine j - origin) (fun j => bank j - origin)
+      (fun j => debt j - origin) (now - origin) := by
+  intro k
+  change debt k - origin ≤ max (now - origin) (max (fine (tag k) - origin) (bank k - origin))
+  have bound := h k
+  omega
+
+theorem fine_grant (tag fine bank debt : Key → Nat) (now k : Nat)
+    (h : fineSafe tag fine bank debt now)
+    (cold : max (fine (tag k)) (bank k) ≤ now) : debt k ≤ now := by
+  have bound := h k
+  omega
+
+theorem fine_boundary (whole part now residue scale : Nat)
+    (p : part < scale) (r : residue < scale) :
+    (whole * scale + part ≤ now * scale + residue) ↔
+      (whole < now ∨ (whole = now ∧ part ≤ residue)) := by
+  rcases Nat.lt_trichotomy whole now with lt | eq | gt
+  · have h := Nat.mul_le_mul_right scale lt
+    rw [Nat.succ_mul] at h
+    omega
+  · subst whole
+    omega
+  · have h := Nat.mul_le_mul_right scale gt
+    rw [Nat.succ_mul] at h
+    omega
+
+#print axioms fine_store
+#print axioms fine_fallback
+#print axioms fine_expire
+#print axioms fine_shift
+#print axioms fine_grant
+#print axioms fine_boundary
+end SharedMemory

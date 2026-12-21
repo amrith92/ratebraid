@@ -85,3 +85,21 @@ bash formal/pool/check.sh /path/to/tla2tools.jar
 No proof claims JVM bytecode refinement, absence of all arithmetic bugs,
 scheduler fairness, worst-case wait-free latency, or completeness of
 real-world utility under competing memory demand.
+
+## Fine-grained overflow
+
+The six additional fine-overflow theorems in SharedMemory.lean model
+individual fractional deadlines, arbitrary tag collisions, fallback,
+expiry, rebasing and the grant test. The per-owner invariant upper-bounds
+true spill debt by the maximum of the stripe clock, the matching tag
+deadline and the conservative fallback. Live exact entries use the
+existing exact-tier invariant. The proof relies on the parent rotation
+model and atomic prepared commits. It does not prove Java lock behavior,
+free-list implementation, latency or a probability of admission.
+
+Fine.tla explores two independently ticking owners, one reusable slot and
+three keys per owner, including a tag collision. A single conservative
+deadline per owner abstracts the bank. Early release and forgetting the
+fallback must each violate conservation. Run the existing pool commands
+to check all models. Java tests cover chain reuse, observation reset,
+concurrent pressure, fractional expiry and non-debit on rejection.
