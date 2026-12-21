@@ -20,6 +20,7 @@ final class LifecycleExactTier {
     private final int[] pages;
     private final int logicalSize;
     private final int sharedSets;
+    private final SegmentedExactTier segments;
     private int reclaimCursor;
     private long version;
     private final long firstSalt = ThreadLocalRandom.current().nextLong();
@@ -43,6 +44,7 @@ final class LifecycleExactTier {
         sharedSets = pool == null ? 0 : (capacity - 1) / 4 + 1;
         logicalSize = Math.addExact(local, Math.multiplyExact(sharedSets, 4));
         pages = pool == null ? null : new int[(sharedSets - 1) / (pool.pageSlots / 4) + 1];
+        segments = pool == null || pool.links == null ? null : new SegmentedExactTier(pool, pages, capacity);
         if (pages != null) {
             Arrays.fill(pages, -1);
         }
@@ -56,7 +58,7 @@ final class LifecycleExactTier {
 
     long starts(long key) {
         int second;
-        if (pool == null) {
+        if (pages == null || segments != null) {
             second = start(key, secondSalt);
         } else {
             long hash = PrimitiveHotCache.mix(key ^ secondSalt);
@@ -85,7 +87,56 @@ final class LifecycleExactTier {
         int a = (int) (starts >>> 32);
         int b = (int) starts;
         int slot = findSet(key, a, now, remainder);
-        return slot >= 0 || a == b ? slot : findSet(key, b, now, remainder);
+        if (slot < 0 && a != b) {
+            slot = findSet(key, b, now, remainder);
+        }
+        if (slot < 0 && segments != null) {
+            int index = segments.lookup(key);
+            if (index >= 0 && live(keys.length + index, now, remainder)) {
+                return keys.length + index;
+            }
+        }
+        return slot;
+    }
+
+    boolean segmented() {
+        return segments != null;
+    }
+
+    /** Compaction can invalidate even a prepared hit. Always re-resolve under the owner lock. */
+    boolean commitSegmented(long key, long starts, long next, int residue, long now, long remainder) {
+        int a = (int) (starts >>> 32);
+        int b = (int) starts;
+        int slot = findSet(key, a, now, remainder);
+        if (slot < 0 && a != b) {
+            slot = findSet(key, b, now, remainder);
+        }
+        if (slot >= 0) {
+            return put(slot, key, next, residue);
+        }
+        int index = segments.lookup(key);
+        if (index >= 0) {
+            return put(keys.length + index, key, next, residue);
+        }
+        slot = selectAbsent(starts, now, remainder);
+        if (!live(slot, now, remainder)) {
+            return put(slot, key, next, residue);
+        }
+        return segments.append(key, next, residue, now, remainder);
+    }
+
+    int liveSharedSlots(long now, long remainder) {
+        int live = 0;
+        for (int base : pages) {
+            if (base >= 0) {
+                for (int i = base; i < base + pool.pageSlots; i++) {
+                    if (less(now, remainder, pool.deadlines[i], pool.residues[i])) {
+                        live++;
+                    }
+                }
+            }
+        }
+        return live;
     }
 
     private int findSet(long key, int start, long now, long remainder) {
@@ -211,6 +262,9 @@ final class LifecycleExactTier {
 
     /** One logical page per check, at most 64 comparisons. Called under owner lock. */
     boolean reclaimOne(long now, long remainder) {
+        if (segments != null) {
+            return segments.sweep(now, remainder, pool.pageSlots);
+        }
         if (pages == null) {
             return false;
         }

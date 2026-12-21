@@ -58,6 +58,34 @@ No live debt crosses policy namespaces, but borrowers can exhaust the
 surplus and induce conservative denials. Isolation is storage
 ownership and quota safety, not guaranteed goodput.
 
+## Incrementally resized segments
+
+Use `withSegmentedExactMemory(81_920, 2_048, 16)` in place of
+`withSharedExactMemory` above for the packed variant. The arena stays
+fixed. Each stripe grows or shrinks its borrowed portion by one page
+at a time. There are two private candidate sets and a fixed bucket
+index over the dense shared prefix. A stripe can address at most 65,535
+shared positions. Links use two bytes per arena slot. Each stripe has
+one two-byte head per bucket, with the bucket count rounded down to a
+power of two from capacity per stripe divided by eight, minimum one.
+
+On expiry a stripe fills the gap with its last record and repairs both
+chains under its own lock. Prepared hits are resolved again at commit.
+A sweep examines up to one page worth of records and returns at most
+one page. A failed or capacity-limited append can check four positions
+for expiry. If a chain already has 32 entries, the stripe is full, or
+no page is available, the incoming deadline goes to local overflow.
+There is no rehash of the entire ledger on resize. Clock rebase still
+walks the owner's mapped pages.
+
+After compaction each nonempty stripe has fewer than one page of
+unused positions. Unswept expired records, live records from a previous
+traffic peak, private reserves and per-stripe limits still affect
+admission. The diagnostic scan `liveSharedExactSlots()` uses each
+stripe's last observed clock. Use it outside timed admission with a
+quiescent limiter. Together with free page counts it measures occupied
+shared slots directly.
+
 ## Benchmark
 
 `SharedPoolReplay` uses eight keyed policies and a scalar root. Each
@@ -99,3 +127,18 @@ read alongside aggregate and protected-cohort utility. Lower
 utility makes a raw latency ranking misleading. Maintenance time is
 reported separately. These virtual-time single-owner results are
 not dedicated hardware or end-to-end HTTP latency.
+
+### Segmented replay
+
+Pass `--engines shared,shared-16,shared-4,isolated,packed,wide,matched,compact,bucket4j,exact`
+and `--shapes skew,balanced,nominal-skew,nominal-balanced,overlap`.
+The packed arm uses 16-slot pages and the original 65,536 policy
+ceiling. Wide doubles only that ceiling and its associated index,
+directory and maintenance budget. Matched uses 61,440 shared slots
+and 16-slot pages to approximate the 64-slot sparse graph size.
+Compact uses 60,288 shared slots and 64-slot pages to approximate
+the isolated graph size. Verify measured bytes on each runtime.
+Nominal phases contain 24,000 offers. Overlap rotates the hot route
+every 30 seconds with only 18 seconds idle and retains earlier debts.
+Maintenance runs at the start of each phase. Occupancy is measured
+after each phase, outside the timed path.

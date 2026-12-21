@@ -17,12 +17,17 @@ final class SharedExactMemory {
     final long[] keys;
     final long[] deadlines;
     final int[] residues;
+    final char[] links;
 
     SharedExactMemory(int slots) {
         this(slots, DEFAULT_PAGE);
     }
 
     SharedExactMemory(int slots, int pageSlots) {
+        this(slots, pageSlots, false);
+    }
+
+    SharedExactMemory(int slots, int pageSlots, boolean segmented) {
         if (pageSlots < 4 || pageSlots > 64 || Integer.bitCount(pageSlots) != 1
                 || slots < pageSlots || slots % pageSlots != 0) {
             throw new IllegalArgumentException("shared slots must align with a 4..64 power-of-two page");
@@ -33,6 +38,7 @@ final class SharedExactMemory {
         keys = new long[slots];
         deadlines = new long[slots];
         residues = new int[slots];
+        links = segmented ? new char[slots] : null;
         free = new int[slots / pageSlots];
         for (int i = 0; i < free.length; i++) {
             free[i] = i * pageSlots;
@@ -56,6 +62,9 @@ final class SharedExactMemory {
         Arrays.fill(keys, base, base + pageSlots, 0L);
         Arrays.fill(deadlines, base, base + pageSlots, 0L);
         Arrays.fill(residues, base, base + pageSlots, 0);
+        if (links != null) {
+            Arrays.fill(links, base, base + pageSlots, (char) 0);
+        }
         synchronized (this) {
             free[available++] = base;
         }

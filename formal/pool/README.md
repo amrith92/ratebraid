@@ -18,7 +18,7 @@ exact authority or the cold estimate, normalized at the owner's clock.
 * Borrow takes one free page (already cleared) and publishes its unique
   logical address under that stripe's lock. No debit is lost if it fails:
   the prepared deadline is published to the same policy's overflow cells.
-* Release is legal only if **all** deadlines on the page are recovered,
+* In the sparse layout release requires **all** deadlines on a page to recover,
   including fractional residues. Unmap under the owner lock, clear all
   slots, then return it to the free list. Neither old nor future owner
   sees another's live entry. No other stripe is consulted while holding
@@ -32,9 +32,35 @@ exact authority or the cold estimate, normalized at the owner's clock.
   and cold state cannot be borrowed, but one policy may exhaust the
   unreserved pool, causing additional conservative denials in another.
 
+## Packed segments
+
+The packed prefix stores every shared record in logical positions below
+the owner’s size. Append borrows at a page boundary. Compaction first
+removes a recovered key, replaces its position with the last record, then
+reduces the length. It returns a tail page only when the retained prefix
+ends before that page. A page that previously held live records can thus
+become reusable without publishing any of them to overflow.
+
+Six additional Lean theorems establish preservation of live records
+in both directions, key uniqueness, append semantics, disjointness
+of the retained prefix from the released tail, a bound on unused tail
+slots for a minimal page count, and another owner's unchanged reads
+after repairing the destination and clearing the released source.
+The waste bound covers unused positions. Expired records still awaiting
+a sweep can consume additional space.
+
+The Segments model has two owners, three keys each and two physical
+pages of two slots each. It explores append, policy-local overflow,
+arbitrary expiry, compaction, tail release and reuse. It abstracts debt
+as live membership and checks physical ownership, packed representation
+and conservation. Removing the tail copy or allowing page theft must
+fail the corresponding invariant. The Java tests separately exercise
+the bounded chain index, fractional timestamps, rebase and contention.
+The model assumes lock serialization and abstracts index operations.
+
 ## Mechanical checks
 
-Lean has 13 audited theorem statements: partial-injection preservation
+The original 13 Lean theorems cover partial-injection preservation
 on borrow/release, mapping/read noninterference, empty borrow, release
 of recovered authority, conservative admission on failed allocation
 and composition. The expiry lemma applies pointwise to every entry

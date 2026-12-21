@@ -58,15 +58,15 @@ def main():
             w.writerows(rows[mode])
         print(stem, [r["grants"] for r in rs], flush=True)
 
-    report = ["# Shared exact page arena: exploratory shared-host comparison",
-              "", "Fresh warmed timing forks and separate reachable-graph runs. Virtual time; not HTTP or dedicated latency.",
+    report = ["# Shared exact page arena: segmented storage comparison",
+              "", "Fresh warmed timing forks and separate reachable-graph runs. Virtual time. Admission timings exclude maintenance and HTTP.",
               "", "| Mode | JVM forks | Offers | Unsafe |", "|---|---:|---:|---:|"]
     for mode, data in rows.items():
         report.append(f"| {mode} | {len(data)//3} | {sum(int(r['offers']) for r in data):,} | {sum(int(r['unsafe']) for r in data)} |")
     for shape in shapes:
         report += ["", f"## {shape}", "",
-                   "| Phase | Engine | Grant/oracle % | Protected/oracle % | Graph MiB | Live keyed obligations/MiB | p99 / p99.9 µs | Released pages | Free pages | Maintenance ms |",
-                   "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+                   "| Phase | Engine | Grant/oracle % | Protected/oracle % | Graph MiB | Live keyed obligations/MiB | p99 / p99.9 µs | Released pages | Free pages | Live / mapped % | Maintenance ms |",
+                   "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for phase in range(3):
             for e in engines:
                 t = [r for r in rows["time"] if r["shape"] == shape and r["engine"] == e and int(r["phase"]) == phase]
@@ -75,7 +75,8 @@ def main():
                 ratio = lambda n,d: statistics.median(100*int(r[n])/int(r[d]) for r in t)
                 mem = statistics.median(int(r["reachableBytes"])/2**20 for r in g)
                 density = statistics.median(int(r["liveDebts"])/(int(r["reachableBytes"])/2**20) for r in g)
-                report.append(f"| {phase} | {e} | {ratio('grants','oracle'):.2f} | {ratio('protectedGrants','protectedOracle'):.2f} | {mem:.3f} | {density:,.0f} | {m('p99ns')/1000:.2f} / {m('p999ns')/1000:.2f} | {m('releasedPages'):.0f} | {m('freePages'):.0f} | {m('maintenanceNs')/1e6:.2f} |")
+                fill = f"{ratio('liveSharedSlots', 'mappedSlots'):.2f}" if all(int(r['mappedSlots']) for r in t) else "–"
+                report.append(f"| {phase} | {e} | {ratio('grants','oracle'):.2f} | {ratio('protectedGrants','protectedOracle'):.2f} | {mem:.3f} | {density:,.0f} | {m('p99ns')/1000:.2f} / {m('p999ns')/1000:.2f} | {m('releasedPages'):.0f} | {m('freePages'):.0f} | {fill} | {m('maintenanceNs')/1e6:.2f} |")
     report += ["", "Live keyed obligations/MiB counts outstanding actual-grant debts across independent keyed namespaces in the same graph fork; not exact retained entries or information bits.",
                "Protected is a measurement-only low-volume route cohort, not a guaranteed service class. Unequal grant utility precludes unconditional latency rankings.",
                "Maintenance time is measured separately; it is an explicit, synchronous clock-domain sweep at phase boundaries."]
