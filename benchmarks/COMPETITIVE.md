@@ -51,3 +51,8 @@ alongside allowedP99Ns. Both include cold calls and timer overhead. heapDelta is
 live heap delta after forced collections with the gate held and released. It is unsuitable for a
 bytes-per-identity claim. For allocation rates use JMH GC output. Treat traces as paired by seed and
 workload. Do not pool their latency samples or compare these values with HTTP completion latency.
+
+The runner checks input hashes independently of decisions. Seeds determine the arrivals.
+Ratebraid also randomizes its internal cache and sketch salts in each JVM. Repeat the entire matrix in
+fresh processes and retain all samples, including runs with conservative rejections. A fixed input
+seed does not guarantee the same collision pattern. Avoid choosing the best run.

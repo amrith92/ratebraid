@@ -14,6 +14,7 @@ def run(jar, output, count, keys, seeds):
             engines = ['ratebraid', 'bucket4j', 'exact']
             random.Random(seed + len(shape)).shuffle(engines)
             controls = set()
+            arrivals = set()
             for engine in engines:
                 cmd = ['java', '-ea', '-Xmx2g', '-XX:+UseSerialGC', '-cp', str(jar),
                        'io.ratebraid.benchmarks.CompetitiveReplay', engine, shape, str(count), str(keys), str(seed)]
@@ -25,10 +26,13 @@ def run(jar, output, count, keys, seeds):
                 if writer is None:
                     writer = csv.DictWriter(f, fieldnames=row.keys())
                     writer.writeheader()
+                arrivals.add((row['attempts'], row['keys'], row['inputHash']))
                 writer.writerow(row)
                 f.flush()
                 if engine != 'ratebraid':
                     controls.add((row['decisionHash'], row['allowed'], row['legitimateAllowed']))
+            if len(arrivals) != 1:
+                raise ValueError(f'arrival mismatch for {shape} seed {seed}')
             if len(controls) != 1:
                 raise ValueError(f'control mismatch for {shape} seed {seed}')
 
