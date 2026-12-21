@@ -1,0 +1,19 @@
+'SharedMemory.borrow_exclusive' depends on axioms: [propext]
+'SharedMemory.release_exclusive' depends on axioms: [propext]
+'SharedMemory.mapping_isolation' depends on axioms: [propext]
+'SharedMemory.released_page_unmapped' depends on axioms: [propext]
+'SharedMemory.write_isolation' depends on axioms: [propext]
+'SharedMemory.release_other_read' depends on axioms: [propext]
+'SharedMemory.borrow_empty' depends on axioms: [propext]
+'SharedMemory.expired_release_conservation' depends on axioms: [propext]
+'SharedMemory.release_recovered_page' depends on axioms: [propext]
+'SharedMemory.empty_borrow_conservation' does not depend on any axioms
+'SharedMemory.reserve_and_cold_isolation' does not depend on any axioms
+'SharedMemory.failed_borrow_spill_conservation' depends on axioms: [propext, Quot.sound]
+'SharedMemory.prepared_composed_conservation' does not depend on any axioms
+'SharedMemory.compact_live_iff' depends on axioms: [propext, Quot.sound]
+'SharedMemory.compact_injective' depends on axioms: [propext, Quot.sound]
+'SharedMemory.append_preserves_prefix' depends on axioms: [propext, Quot.sound]
+'SharedMemory.tail_release_disjoint' depends on axioms: [propext]
+'SharedMemory.packed_waste_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SharedMemory.compact_other_read' depends on axioms: [propext]

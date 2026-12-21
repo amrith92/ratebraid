@@ -1,0 +1,30 @@
+--- a/benchmarks/src/jmh/java/io/ratebraid/benchmarks/SharedPoolReplay.java
++++ b/benchmarks/src/jmh/java/io/ratebraid/benchmarks/SharedPoolReplay.java
+@@ -108,9 +108,10 @@
+         for (int phase = 0; phase < 3; phase++) {
+             // Overlap deliberately retains prior route debts. Other shapes use a
+             // quiet gap longer than every recovery horizon. No synthetic admissions.
+-            long start = SECOND + phase * (shape.equals("overlap") ? 30L : 82L) * SECOND;
++            long start = SECOND + phase * (shape.startsWith("overlap") ? 30L : 82L) * SECOND;
+             long m0 = System.nanoTime();
+-            int released = gate instanceof Hybrid h ? h.maintain(start) : 0;
++            boolean incremental = shape.equals("overlap-periodic");
++            int released = !incremental && gate instanceof Hybrid h ? h.maintain(start) : 0;
+             long maintenance = System.nanoTime() - m0;
+             long grants = 0, oracle = 0, protectedGrants = 0, protectedOracle = 0, denied = 0, unsafe = 0;
+             long[] nanos = footprint ? null : new long[count];
+@@ -118,6 +119,14 @@
+                 Arrays.fill(r.keys, 0L);
+                 r.keys[0] = 1;
+                 r.time = start + i * SECOND / RATE;
++                // Redistribute exactly the phase budget into 120 calls, every 100 ms.
++                if (incremental && i % 1000 == 0 && gate instanceof Hybrid h) {
++                    long t = System.nanoTime();
++                    int tick = i / 1000;
++                    int budget = (tick + 1) * h.maintenance / 120 - tick * h.maintenance / 120;
++                    released += h.limiter.reclaimSharedExactMemory(r.time, budget);
++                    maintenance += System.nanoTime() - t;
++                }
+                 boolean protectedRoute = rng.nextInt(20) == 0;
+                 int route = protectedRoute ? 6 : shape.endsWith("balanced") ? 1 + rng.nextInt(5)
+                         : rng.nextInt(20) == 0 ? 1 + rng.nextInt(5) : 1 + phase;

@@ -1,0 +1,54 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 20 and seed -7988084596740709747 with 2 workers on 9 cores with 910MB heap and 64MB offheap memory [pid: 166] (Linux 6.18.64 amd64, Debian 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/pool/Segments.tla
+Parsing file /tmp/Naturals.tla
+Parsing file /tmp/Sequences.tla
+Parsing file /tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Segments
+Starting... (2026-12-21 20:27:59)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 20:27:59.
+Error: Invariant Conservation is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ live = {}
+/\ mem = <<<<0, 0>>, <<0, 0>>, <<0, 0>>, <<0, 0>>>>
+/\ n = <<0, 0>>
+/\ dir = <<<<>>, <<>>>>
+/\ cold = {}
+
+State 2: <Grant line 19, col 5 to line 31, col 29 of module Segments>
+/\ live = {<<1, 1>>}
+/\ mem = <<<<1, 1>>, <<0, 0>>, <<0, 0>>, <<0, 0>>>>
+/\ n = <<1, 0>>
+/\ dir = <<<<1>>, <<>>>>
+/\ cold = {}
+
+State 3: <Grant line 19, col 5 to line 31, col 29 of module Segments>
+/\ live = {<<1, 1>>, <<1, 2>>}
+/\ mem = <<<<1, 1>>, <<1, 2>>, <<0, 0>>, <<0, 0>>>>
+/\ n = <<2, 0>>
+/\ dir = <<<<1>>, <<>>>>
+/\ cold = {}
+
+State 4: <Next line 46, col 12 to line 46, col 37 of module Segments>
+/\ live = {<<1, 2>>}
+/\ mem = <<<<1, 1>>, <<1, 2>>, <<0, 0>>, <<0, 0>>>>
+/\ n = <<2, 0>>
+/\ dir = <<<<1>>, <<>>>>
+/\ cold = {}
+
+State 5: <Next line 47, col 24 to line 47, col 53 of module Segments>
+/\ live = {<<1, 2>>}
+/\ mem = <<<<1, 1>>, <<0, 0>>, <<0, 0>>, <<0, 0>>>>
+/\ n = <<1, 0>>
+/\ dir = <<<<1>>, <<>>>>
+/\ cold = {}
+
+327 states generated, 188 distinct states found, 144 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 4 (minimum is 0, the maximum 12 and the 95th percentile is 6).
+Finished in 00s at (2026-12-21 20:27:59)

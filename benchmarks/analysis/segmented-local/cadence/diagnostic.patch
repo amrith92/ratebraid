@@ -1,0 +1,88 @@
+--- a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
++++ b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+@@ -517,6 +517,10 @@
+                     previous = target.ledger;
+                 }
+                 long targetRetry = target.ledger.prepare(target.key, rate, burst, target.probe);
++                if (targetRetry > 0) {
++                    boolean route = target.policyLedger.policy.id().startsWith("route-");
++                    denialMask |= !route ? 4 : target.ledger.isHot(target.key) ? 2 : 1;
++                }
+                 if (target.role == 0) {
+                     retry = Math.max(retry, targetRetry);
+                 } else if (target.role == 1) {
+@@ -882,6 +886,9 @@
+         }
+     }
+ 
++    // Diagnostic only, a single-threaded replay resets this before each call.
++    public int denialMask;
++
+     private static final class Target {
+         private PolicyLedger policyLedger;
+         private int stripe;
+--- a/benchmarks/src/jmh/java/io/ratebraid/benchmarks/SharedPoolReplay.java
++++ b/benchmarks/src/jmh/java/io/ratebraid/benchmarks/SharedPoolReplay.java
+@@ -108,16 +108,27 @@
+         for (int phase = 0; phase < 3; phase++) {
+             // Overlap deliberately retains prior route debts. Other shapes use a
+             // quiet gap longer than every recovery horizon. No synthetic admissions.
+-            long start = SECOND + phase * (shape.equals("overlap") ? 30L : 82L) * SECOND;
++            long start = SECOND + phase * (shape.startsWith("overlap") ? 30L : 82L) * SECOND;
+             long m0 = System.nanoTime();
+-            int released = gate instanceof Hybrid h ? h.maintain(start) : 0;
++            boolean incremental = shape.equals("overlap-periodic");
++            int released = !incremental && gate instanceof Hybrid h ? h.maintain(start) : 0;
+             long maintenance = System.nanoTime() - m0;
+             long grants = 0, oracle = 0, protectedGrants = 0, protectedOracle = 0, denied = 0, unsafe = 0;
++            int routeColdOnly = 0, routeColdWhileFree = 0, legalWhileFree = 0;
++            Hybrid diagnostic = (Hybrid) gate;
+             long[] nanos = footprint ? null : new long[count];
+             for (int i = 0; i < count; i++) {
+                 Arrays.fill(r.keys, 0L);
+                 r.keys[0] = 1;
+                 r.time = start + i * SECOND / RATE;
++                // Redistribute exactly the phase budget into 120 calls, every 100 ms.
++                if (incremental && i % 1000 == 0 && gate instanceof Hybrid h) {
++                    long t = System.nanoTime();
++                    int tick = i / 1000;
++                    int budget = (tick + 1) * h.maintenance / 120 - tick * h.maintenance / 120;
++                    released += h.limiter.reclaimSharedExactMemory(r.time, budget);
++                    maintenance += System.nanoTime() - t;
++                }
+                 boolean protectedRoute = rng.nextInt(20) == 0;
+                 int route = protectedRoute ? 6 : shape.endsWith("balanced") ? 1 + rng.nextInt(5)
+                         : rng.nextInt(20) == 0 ? 1 + rng.nextInt(5) : 1 + phase;
+@@ -136,7 +147,20 @@
+                     }
+                 }
+                 long t0 = footprint ? 0 : System.nanoTime();
++                diagnostic.limiter.denialMask = 0;
+                 boolean granted = gate.admit(r);
++                if (legal && !granted) {
++                    boolean freeNow = diagnostic.free() > 0;
++                    if (freeNow) {
++                        legalWhileFree++;
++                    }
++                    if (diagnostic.limiter.denialMask == 1) {
++                        routeColdOnly++;
++                        if (freeNow) {
++                            routeColdWhileFree++;
++                        }
++                    }
++                }
+                 if (!footprint) {
+                     nanos[i] = System.nanoTime() - t0;
+                 }
+@@ -179,6 +203,11 @@
+                         DynamicCardinality.indebted(actual, r.time), DynamicCardinality.indebted(ideal, r.time),
+                         mapped, live);
+             }
++            if (emit) {
++                System.err.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
++                        engine, shape, seed, phase, grants, oracle, denied, routeColdOnly, legalWhileFree,
++                        routeColdWhileFree, released, free, unsafe);
++            }
+             if (unsafe != 0) {
+                 throw new AssertionError("unsafe grant " + engine + " " + unsafe);
+             }
