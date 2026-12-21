@@ -199,3 +199,7 @@ Use `frontier` for a repeat at exact expiry and `frontier-heavy` for
 and `fine` with the same seeds. Score `oracleHits / oracle` in phase 2
 and report all-call tails alongside grant and denial tails. A zero
 percentile for an empty outcome group is a missing value.
+
+The [dedicated comparison and raw measurements](analysis/fine-expiry/)
+show the recovery gain at the 64-second boundary, the higher admission
+p99, and the drop in fidelity when the spill arena fills.
