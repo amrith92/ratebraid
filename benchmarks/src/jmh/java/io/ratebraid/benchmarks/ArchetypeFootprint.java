@@ -17,7 +17,7 @@ import java.util.TreeMap;
  * application/JDK instance fields. Run independently of latency measurements.
  */
 public final class ArchetypeFootprint {
-    private static final class Graph {
+    static final class Graph {
         final IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
         final Map<Class<?>, Field[]> fields = new HashMap<>();
         final Map<String, Long> excluded = new TreeMap<>();

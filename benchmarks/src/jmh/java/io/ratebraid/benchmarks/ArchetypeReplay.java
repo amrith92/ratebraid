@@ -186,17 +186,30 @@ public final class ArchetypeReplay {
      * expiration; only a committed debit inserts a record. No size eviction of live debt.
      * Rehash drops only fully recovered entries. Single owner removes cross-lock overhead.
      */
+    static final class Lifecycle {
+        long bytes, peakBytes, probes, expired, rebuilds, copySlots, moved;
+        void allocate(long bytes) {
+            this.bytes += bytes;
+            peakBytes = Math.max(peakBytes, this.bytes);
+        }
+    }
     static final class DebtMap {
         long[] keys;
         long[] debt;
         final boolean bounded;
+        final Lifecycle lifecycle;
+        final boolean shrink;
         int live, used, cursor;
-        DebtMap(int fixedSlots) {
+        DebtMap(int fixedSlots) { this(fixedSlots, null, false); }
+        DebtMap(int fixedSlots, Lifecycle lifecycle, boolean shrink) {
+            this.lifecycle = lifecycle;
+            this.shrink = shrink;
             bounded = fixedSlots != 0;
             int size = bounded ? fixedSlots : 16;
             if (size < 16 || Integer.bitCount(size) != 1) throw new IllegalArgumentException("power-of-two slots");
             keys = new long[size];
             debt = new long[size];
+            if (lifecycle != null) lifecycle.allocate(16L * size);
         }
         static int mix(long x) {
             x ^= x >>> 33; x *= 0xff51afd7ed558ccdL;
@@ -213,11 +226,16 @@ public final class ArchetypeReplay {
         void sweep(long now) {
             for (int scan = 0; scan < 8; scan++) {
                 int i = cursor++ & (keys.length - 1);
+                if (lifecycle != null) lifecycle.probes++;
                 if (keys[i] != 0 && keys[i] != -1 && debt[i] <= now) {
+                    if (lifecycle != null) lifecycle.expired++;
                     if (bounded) delete(i);
                     else { keys[i] = -1; live--; }
                 }
             }
+            // Hysteresis, evaluated on ordinary traffic, no knowledge of phase boundaries.
+            if (shrink && !bounded && keys.length > 16 && live * 8L < keys.length
+                    && (cursor & (keys.length - 1)) < 8) rebuild(now);
         }
         // Backward-shift deletion avoids accumulating tombstones in a fixed-size table.
         void delete(int hole) {
@@ -227,6 +245,7 @@ public final class ArchetypeReplay {
                 int home = mix(keys[i]) & mask;
                 if (((i - home) & mask) >= ((i - hole) & mask)) {
                     keys[hole] = keys[i]; debt[hole] = debt[i]; hole = i;
+                    if (lifecycle != null) lifecycle.moved++;
                 }
                 i = (i + 1) & mask;
             }
@@ -258,10 +277,18 @@ public final class ArchetypeReplay {
                 if (oldKeys[i] != 0 && oldKeys[i] != -1 && oldDebt[i] > now) survivors++;
             int size = 16;
             while (size * 6L < (survivors + 1L) * 10) size *= 2;
+            if (lifecycle != null) {
+                lifecycle.rebuilds++;
+                lifecycle.copySlots += 2L * oldKeys.length;
+                lifecycle.allocate(16L * size);
+            }
             keys = new long[size]; debt = new long[size]; live = 0; used = 0; cursor = 0;
             for (int i = 0; i < oldKeys.length; i++)
-                if (oldKeys[i] != 0 && oldKeys[i] != -1 && oldDebt[i] > now)
+                if (oldKeys[i] != 0 && oldKeys[i] != -1 && oldDebt[i] > now) {
                     put(oldKeys[i], oldDebt[i], now);
+                    if (lifecycle != null) lifecycle.moved++;
+                }
+            if (lifecycle != null) lifecycle.bytes -= 16L * oldKeys.length;
         }
     }
 
@@ -274,6 +301,9 @@ public final class ArchetypeReplay {
         final boolean[] initialized;
         final long[] prepared;
         PrimitiveExact(Scenario s, boolean pooled, int fixedSlots) {
+            this(s, pooled, fixedSlots, null, false);
+        }
+        PrimitiveExact(Scenario s, boolean pooled, int fixedSlots, Lifecycle lifecycle, boolean shrink) {
             this.pooled = pooled;
             empty = s.regional();
             limits = s.regional() && !pooled ? Arrays.stream(s.limits).map(Limit::half).toArray(Limit[]::new) : s.limits;
@@ -283,7 +313,7 @@ public final class ArchetypeReplay {
             initialized = new boolean[owners];
             prepared = new long[limits.length];
             for (int m = 0; m < owners; m++)
-                for (int i = 0; i < limits.length; i++) if (!limits[i].pinned) maps[m][i] = new DebtMap(fixedSlots);
+                for (int i = 0; i < limits.length; i++) if (!limits[i].pinned) maps[m][i] = new DebtMap(fixedSlots, lifecycle, shrink);
         }
         public boolean admit(Request r) {
             int m = pooled ? 0 : r.member;

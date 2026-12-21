@@ -162,3 +162,7 @@ material improvement (e.g. 2x retained-memory reduction or 2x workload CPU
 reduction) at a fixed application deadline-miss budget. Select the thresholds
 with a real adopter. These results may instead justify using a compact exact
 ledger for more workloads and relegating sketches to a narrow overflow policy.
+
+## Follow-up: dynamic cardinality
+
+See [changing debt-bearing cardinality, lifecycle and concurrent reclamation](DYNAMIC-CARDINALITY.md) for repeated pressure/recovery cycles and specialized deadline-aware exact controls.
