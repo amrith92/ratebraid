@@ -1,0 +1,46 @@
+[0.001s][warning][perf,memops] Cannot use file /tmp/hsperfdata_agent/43 because it is locked by another process (errno = 11)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 115 and seed -2757041472307925065 with 1 worker on 9 cores with 910MB heap and 64MB offheap memory [pid: 43] (Linux 6.18.64 amd64, Debian 21.0.13.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /workspace/scratch/4c607150df8c/repo/formal/hybrid/Hybrid.tla
+Parsing file /tmp/Naturals.tla
+Parsing file /tmp/FiniteSets.tla
+Parsing file /tmp/TLC.tla
+Parsing file /tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Hybrid
+Starting... (2026-12-21 17:18:11)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 17:18:12.
+Error: Invariant Conservation is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ now = 0
+/\ bad = FALSE
+/\ cells = <<0, 0, 0, 0>>
+/\ exact = 0
+/\ truth = <<0, 0, 0>>
+/\ tat = 0
+
+State 2: <Next line 55, col 63 to line 55, col 106 of module Hybrid>
+/\ now = 0
+/\ bad = FALSE
+/\ cells = <<1, 0, 0, 1>>
+/\ exact = 1
+/\ truth = <<1, 1, 0>>
+/\ tat = 1
+
+State 3: <Next line 55, col 63 to line 55, col 106 of module Hybrid>
+/\ now = 0
+/\ bad = FALSE
+/\ cells = <<1, 0, 0, 1>>
+/\ exact = 2
+/\ truth = <<1, 2, 0>>
+/\ tat = 2
+
+39 states generated, 35 distinct states found, 28 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 6 (minimum is 5, the maximum 7 and the 95th percentile is 7).
+Finished in 00s at (2026-12-21 17:18:12)

@@ -6,5 +6,6 @@ import java.lang.instrument.Instrumentation;
 public final class ArchetypeFootprintAgent {
     static volatile Instrumentation instrument;
     private ArchetypeFootprintAgent() { }
-    public static void premain(String args, Instrumentation value) { instrument = value; }
+    public static void premain(String args, Instrumentation value) {
+         instrument = value; }
 }
