@@ -32,6 +32,7 @@ final class PermitLedger {
     private final long[] salts;
     private final PrimitiveHotCache hot;
     private final LifecycleExactTier lifecycle;
+    private final RotatingOverflow rotating;
     private final long[][] counts;
     private final long[][] epochs;
     private final long observationNanos;
@@ -64,6 +65,15 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve) {
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, pool, reserve, false);
+    }
+
+    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
+                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
+                 boolean rotate) {
+        if (rotate && (!lifecycleAware || pool == null || pool.links == null)) {
+            throw new IllegalArgumentException("rotating overflow requires segmented exact memory");
+        }
         if (lifecycleAware && !fixed) {
             throw new IllegalArgumentException("lifecycle requires fixed-point accounting");
         }
@@ -78,8 +88,9 @@ final class PermitLedger {
         this.epochs = new long[depth][width];
         this.observationNanos = observationWindow.toNanos();
         this.debt = fixed ? null : new double[depth][width];
-        this.fixedDebt = fixed ? new long[depth][width] : null;
-        this.fixedResidues = fractional ? new int[depth][width] : null;
+        this.rotating = rotate ? new RotatingOverflow(depth, width, fractional) : null;
+        this.fixedDebt = fixed && !rotate ? new long[depth][width] : null;
+        this.fixedResidues = fractional && !rotate ? new int[depth][width] : null;
         this.salts = new long[depth];
         for (int i = 0; i < depth; i++) {
             salts[i] = ThreadLocalRandom.current().nextLong();
@@ -99,6 +110,7 @@ final class PermitLedger {
         widthMask = -1;
         hot = null;
         lifecycle = null;
+        rotating = null;
         counts = null;
         epochs = null;
         debt = null;
@@ -213,8 +225,11 @@ final class PermitLedger {
     }
 
     private void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt, boolean autoReclaim) {
+        if (rotating != null && grant.cap() != FixedPointQuota.ONE) {
+            throw new IllegalStateException("rotating overflow needs one permit");
+        }
         if ((!initialized || previousGeneration != grant.generation()) && !pinned
-                && fixedResidues == null && grant.rate() % FixedPointQuota.ONE != 0) {
+                && rotating == null && fixedResidues == null && grant.rate() % FixedPointQuota.ONE != 0) {
             throw new IllegalStateException("fractional grant requires residue storage");
         }
         if (!initialized) {
@@ -266,13 +281,17 @@ final class PermitLedger {
             if (pinned) {
                 fixedPinnedTat = Math.max(0L, fixedPinnedTat - fixedNow);
             } else {
-                for (int r = 0; r < fixedDebt.length; r++) {
-                    long[] row = fixedDebt[r];
-                    for (int i = 0; i < row.length; i++) {
-                        if (fixedResidues != null && row[i] < fixedNow) {
-                            fixedResidues[r][i] = 0;
+                if (rotating != null) {
+                    rotating.rebase(fixedNow);
+                } else {
+                    for (int r = 0; r < fixedDebt.length; r++) {
+                        long[] row = fixedDebt[r];
+                        for (int i = 0; i < row.length; i++) {
+                            if (fixedResidues != null && row[i] < fixedNow) {
+                                fixedResidues[r][i] = 0;
+                            }
+                            row[i] = Math.max(0L, row[i] - fixedNow);
                         }
-                        row[i] = Math.max(0L, row[i] - fixedNow);
                     }
                 }
                 if (lifecycle != null) {
@@ -329,6 +348,13 @@ final class PermitLedger {
                 residue = lifecycle == null ? hot.residue(slot) : lifecycle.residue(slot);
                 if (lifecycle == null) {
                     hot.touch(slot);
+                }
+            } else if (rotating != null) {
+                RotatingOverflow.Bank bank = rotating.match(key, fixedNow, fixedRemainder);
+                tat = fixedInitialDebt;
+                if (bank != null && bank.deadline() >= tat) {
+                    tat = bank.deadline();
+                    residue = bank.residue();
                 }
             } else {
                 if (!probe.cellsReady) {
@@ -461,7 +487,11 @@ final class PermitLedger {
         int residue = probe.fixedNextResidue;
         if (lifecycle.segmented()) {
             if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
-                spill(key, next, residue);
+                if (rotating != null) {
+                    rotating.spill(key, fixedNow, fixedRemainder);
+                } else {
+                    spill(key, next, residue);
+                }
             }
             return;
         }

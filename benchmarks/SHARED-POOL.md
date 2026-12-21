@@ -147,3 +147,16 @@ Nominal phases contain 24,000 offers. Overlap rotates the hot route
 every 30 seconds with only 18 seconds idle and retains earlier debts.
 Maintenance runs at the start of each phase. Occupancy is measured
 after each phase, outside the timed path.
+
+## Experimental recovery after overflow saturation
+
+For segmented storage, add `withRotatingOverflow()` to try two policy-local
+Bloom filters per stripe on keyed budgets with exactly one allocated burst
+permit. Larger bursts retain the existing deadline sketch. No setting
+changes by default. Retain the same sketch dimensions for observations.
+
+The [recovery experiment](analysis/rotating-overflow/README.md) reports
+same-request fidelity under rotation, at refill boundaries, after idle
+time and during sustained pressure. Review the grouped expiry penalty
+and tail timings before enabling this mode. Never replace a live ledger
+with an empty filter while debt remains outstanding.

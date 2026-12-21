@@ -63,12 +63,16 @@ class SharedExactMemoryTest {
 
     @Test
     void concurrentOwnersAndMaintenanceConserveAtomicBudgets() throws Exception {
-        concurrentOwners(false);
-        concurrentOwners(true);
+        concurrentOwners(false, false);
+        concurrentOwners(true, false);
+        concurrentOwners(true, true);
     }
 
-    private void concurrentOwners(boolean segmented) throws Exception {
+    private void concurrentOwners(boolean segmented, boolean rotating) throws Exception {
         var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 64).withShardCapacity(16);
+        if (rotating) {
+            builder.withRotatingOverflow();
+        }
         var limiter = (segmented ? builder.withSegmentedExactMemory(64, 4, 64)
                 : builder.withSharedExactMemory(64, 4)).build();
         var one = new LimitPolicy("one", 1, 1, 1);

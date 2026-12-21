@@ -246,3 +246,91 @@ end SharedMemory
 #print axioms SharedMemory.tail_release_disjoint
 #print axioms SharedMemory.packed_waste_bound
 #print axioms SharedMemory.compact_other_read
+
+/- One integer time unit includes the full fractional residue. A key's
+   footprint is any set of bits, including fully colliding footprints. -/
+namespace SharedMemory
+
+abbrev Mask := Key → Nat → Prop
+
+structure Bank where
+  bits : Nat → Prop
+  stop : Nat
+
+def bankCovers (m : Mask) (b : Bank) (k : Key) (d : Nat) : Prop :=
+  d ≤ b.stop ∧ ∀ i, m k i → b.bits i
+
+def overflowSafe (m : Mask) (cur prev : Bank) (now : Nat) (debt : Key → Nat) : Prop :=
+  ∀ k, now < debt k → bankCovers m cur k (debt k) ∨ bankCovers m prev k (debt k)
+
+def bankAdd (m : Mask) (b : Bank) (k : Key) (d : Nat) : Bank :=
+  ⟨fun i => b.bits i ∨ m k i, d⟩
+
+def bankRecord (debt : Key → Nat) (k : Key) (d : Nat) : Key → Nat :=
+  fun j => if j = k then d else debt j
+
+theorem append_safe (m : Mask) (a b : Bank) (now d k : Nat) (debt : Key → Nat)
+    (s : overflowSafe m a b now debt) (later : a.stop ≤ d) :
+    overflowSafe m (bankAdd m a k d) b now (bankRecord debt k d) := by
+  intro j hj
+  by_cases h : j = k
+  · subst j
+    exact Or.inl ⟨by simp [bankRecord, bankAdd], fun _ hi => Or.inr hi⟩
+  · simp only [bankRecord, if_neg h] at hj ⊢
+    rcases s j hj with live | live
+    · exact Or.inl ⟨Nat.le_trans live.1 later, fun i hi => Or.inl (live.2 i hi)⟩
+    · exact Or.inr live
+
+theorem rotate_safe (m : Mask) (a b : Bank) (now d k : Nat) (debt : Key → Nat)
+    (s : overflowSafe m a b now debt) (clear : b.stop ≤ now) :
+    overflowSafe m ⟨m k, d⟩ a now (bankRecord debt k d) := by
+  intro j hj
+  by_cases h : j = k
+  · subst j
+    exact Or.inl ⟨by simp [bankRecord], fun _ hi => hi⟩
+  · simp only [bankRecord, if_neg h] at hj ⊢
+    rcases s j hj with live | live
+    · exact Or.inr live
+    · exact False.elim (Nat.not_le_of_lt hj (Nat.le_trans live.1 clear))
+
+def bankShift (b : Bank) (origin : Nat) : Bank := ⟨b.bits, b.stop - origin⟩
+
+theorem shift_safe (m : Mask) (a b : Bank) (now o : Nat) (debt : Key → Nat)
+    (s : overflowSafe m a b now debt) :
+    overflowSafe m (bankShift a o) (bankShift b o) (now - o) (fun k => debt k - o) := by
+  intro k h
+  change now - o < debt k - o at h
+  have hl : now < debt k := by omega
+  rcases s k hl with live | live
+  · exact Or.inl ⟨Nat.sub_le_sub_right live.1 o, live.2⟩
+  · exact Or.inr ⟨Nat.sub_le_sub_right live.1 o, live.2⟩
+
+theorem miss_safe (m : Mask) (a b : Bank) (now k : Nat) (debt : Key → Nat)
+    (s : overflowSafe m a b now debt) (order : b.stop ≤ a.stop)
+    (miss : a.stop ≤ now ∨ (¬ bankCovers m a k (now+1) ∧ ¬ bankCovers m b k (now+1))) :
+    debt k ≤ now := by
+  apply Nat.le_of_not_lt
+  intro h
+  rcases s k h with live | live
+  · rcases miss with expired | absent
+    · exact Nat.not_le_of_lt h (Nat.le_trans live.1 expired)
+    · exact absent.1 ⟨Nat.le_trans h live.1, live.2⟩
+  · rcases miss with expired | absent
+    · exact Nat.not_le_of_lt h (Nat.le_trans live.1 (Nat.le_trans order expired))
+    · exact absent.2 ⟨Nat.le_trans h live.1, live.2⟩
+
+theorem turn_is_safe (prevStop first now interval : Nat)
+    (order : prevStop ≤ first + interval) (turn : first + interval ≤ now) :
+    prevStop ≤ now := Nat.le_trans order turn
+
+theorem cohort_expiry (first t last interval : Nat)
+    (start : first ≤ t) (finish : t ≤ last) (window : last < first + interval) :
+    t + interval ≤ last + interval ∧ last + interval < t + 2 * interval := by omega
+
+#print axioms append_safe
+#print axioms rotate_safe
+#print axioms shift_safe
+#print axioms miss_safe
+#print axioms turn_is_safe
+#print axioms cohort_expiry
+end SharedMemory

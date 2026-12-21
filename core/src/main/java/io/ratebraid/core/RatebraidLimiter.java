@@ -46,6 +46,7 @@ public final class RatebraidLimiter {
     private final boolean emptyOnStart;
     private final boolean conservationLedger;
     private final boolean lifecycleAwareLedger;
+    private final boolean rotatingOverflow;
     private final boolean leasedQuota;
     private final SharedExactMemory sharedExact;
     private final int reservedExactSlots;
@@ -79,6 +80,10 @@ public final class RatebraidLimiter {
         conservationLedger = builder.conservationLedger;
         leasedQuota = builder.leasedQuota;
         lifecycleAwareLedger = builder.lifecycleAwareLedger;
+        rotatingOverflow = builder.rotatingOverflow;
+        if (rotatingOverflow && !builder.segmented) {
+            throw new IllegalArgumentException("rotating overflow requires segmented exact memory");
+        }
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
@@ -1006,7 +1011,8 @@ public final class RatebraidLimiter {
                         owner.observationWindow, owner.conservationLedger,
                         fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
                         owner.lifecycleAwareLedger, owner.sharedExact,
-                        owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount);
+                        owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount,
+                        owner.rotatingOverflow && fixedStatic.cap() == FixedPointQuota.ONE);
                 if (owner.sharedExact != null) {
                     owner.poolOwners.set(order * stripeCount + i, new PoolOwner(result[i], fixedStatic));
                 }
@@ -1320,6 +1326,7 @@ public final class RatebraidLimiter {
         private boolean conservationLedger;
         private boolean lifecycleAwareLedger;
         private boolean segmented;
+        private boolean rotatingOverflow;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1398,6 +1405,16 @@ public final class RatebraidLimiter {
         public Builder withSegmentedExactMemory(int sharedSlots, int reservePerPolicy, int pageSlots) {
             withSharedExactMemory(sharedSlots, reservePerPolicy, pageSlots);
             segmented = true;
+            return this;
+        }
+
+        /**
+         * Experimental. Use two rotating Bloom filters for static keyed policies
+         * with one allocated burst permit and segmented exact memory. False
+         * positives can extend denials. Other burst sizes retain the debt sketch.
+         */
+        public Builder withRotatingOverflow() {
+            rotatingOverflow = true;
             return this;
         }
 
