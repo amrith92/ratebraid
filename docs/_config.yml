@@ -1,5 +1,5 @@
 title: Ratebraid
-description: Embedded, bounded-state admission control for high-cardinality Java services.
+description: A composable admission-control engine with predictable resource consumption and formally grounded capacity guarantees.
 url: https://amrith92.github.io
 baseurl: /ratebraid
 repository: amrith92/ratebraid

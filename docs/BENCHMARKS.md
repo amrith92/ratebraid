@@ -1,39 +1,29 @@
-# Benchmarks: design goals and measured evidence
+# Benchmarks: design principles and measured evidence
 
-Ratebraid aims to bound high-cardinality state, enforce composed quotas without
-unsafe admissions, preserve legitimate goodput where trusted isolation is
-possible, and reduce admission overhead. This page presents measured evidence
-for the **1.0.0** release, including adverse results and limits. A separate
-[source-build section](#source-build-evidence) covers the later merged conservation
-and gateway features. It is not a network or production load-test report.
+Ratebraid's objective is a sound admission decision with predictable resource
+consumption, not the fastest individual bucket. Evaluate safety and composition
+first, then resource use and isolation under the same capacity contract.
+The guarantees matter even at moderate identity counts; a million-key replay
+is a stress test of predictability, not a threshold for using the engine.
 
-| Goal | Evidence | Result in these workloads |
+This page presents measured evidence for the **1.0.0** release, including
+adverse results and limits. A separate [source-build section](#source-build-evidence)
+covers the later merged conservation and gateway features. It is not a network
+or production load-test report.
+
+| Principle | Evidence | Result in these workloads |
 | --- | --- | --- |
-| Bounded state | [Cardinality](#bounded-high-cardinality-state) | 1M distinct keys with fixed sketch dimensions; increasing width reduced conservative denials. |
-| Safe, composable enforcement | [Reference fidelity](#enforce-budgets-across-traffic-shapes) | Zero unsafe admissions observed; worst class fidelity 99.68%. |
-| Coordination-free isolation | [Regional entitlement and lanes](#protect-goodput-under-floods) | Verified admissions remained unchanged under a synthetic anonymous flood. |
-| Low overhead | [Allocation and contention](#reduce-admission-overhead) | Lower mean cost in four matched cases; one measured p99.9 regression. |
-| Local scalability | [Adaptive escrow](#reduce-local-contention-without-stranding-capacity) | Adaptive ownership recovered capacity under worker skew; reclaim has a cost. |
+| Safety | [Reference fidelity](#enforce-budgets-across-traffic-shapes) | Zero unsafe admissions observed; worst class fidelity 99.68%. |
+| Composition | [Composed traffic checks](#enforce-budgets-across-traffic-shapes) and [atomic decision contract](ALGORITHMIC_DESIGN.md#composition) | Independent limits enforced together; the reference replays test the configured envelopes under 12 shapes. |
+| Predictability | [Cardinality](#bounded-high-cardinality-state), [allocation and contention](#reduce-admission-overhead), [escrow](#reduce-local-contention-without-stranding-capacity) | 1M distinct keys with configured state; increasing width reduced conservative denials. Four matched mean-cost cases improved; one measured p99.9 regressed. Adaptive ownership recovered capacity under skew, with reclaim cost. |
+| Isolation | [Regional entitlement and lanes](#protect-goodput-under-floods) | Verified admissions remained unchanged under a synthetic anonymous flood, given trusted separation and fixed entitlement. |
 
-## Bounded high-cardinality state
-
-![Conservative denials per million distinct keys decrease as sketch width and primitive-array memory increase; three trials per width.](assets/benchmarks/cardinality.svg)
-
-One million distinct synthetic keys over 60 logical seconds, each with a 1/s
-rate and burst 1. Depth 4, exact-cache capacity 65,536. Each width was tested
-in three independent JVMs using the published `ratebraid-core:1.0.0` JAR.
-
-| Width | Primitive arrays per active generic policy | Conservative denials / 1M |
-| ---: | ---: | ---: |
-| 65,536 | 6 MiB | 2,518–2,594 |
-| 131,072 | 12 MiB | 190–221 |
-| 262,144 | 24 MiB | 7–15 |
-
-Memory is calculated as depth × width × 24 bytes (debt, observation and epoch
-arrays), **not measured resident heap**. It excludes hot-cache metadata, objects,
-locks and JVM overhead. Distinct keys are logical events, not one million
-requests/s. Collision frequency varies with key distribution and random salts.
-See [tuning examples](TUNING_GUIDE.md#example-1-size-a-high-cardinality-policy).
+Interpret each result on its own terms: a capacity-envelope check is not a
+latency measurement, configured state dimensions are not a whole-JVM memory
+measurement, and admitted legitimate requests are not completed downstream work.
+The [formal specification](FORMAL_VERIFICATION.md) establishes mathematical
+properties under its assumptions; runtime tests and measurements establish
+different evidence.
 
 ## Enforce budgets across traffic shapes
 
@@ -80,6 +70,26 @@ indistinguishable control, shared/excess admitted 99.76% of abuse and 99.80% of
 legitimate work: rate limiting is not classification. These are in-process
 replays, not a claim to absorb a network DDoS or guarantee downstream success.
 See [admission lanes](ANONYMOUS_GOODPUT.md).
+
+## Bounded high-cardinality state
+
+![Conservative denials per million distinct keys decrease as sketch width and primitive-array memory increase; three trials per width.](assets/benchmarks/cardinality.svg)
+
+One million distinct synthetic keys over 60 logical seconds, each with a 1/s
+rate and burst 1. Depth 4, exact-cache capacity 65,536. Each width was tested
+in three independent JVMs using the published `ratebraid-core:1.0.0` JAR.
+
+| Width | Primitive arrays per active generic policy | Conservative denials / 1M |
+| ---: | ---: | ---: |
+| 65,536 | 6 MiB | 2,518–2,594 |
+| 131,072 | 12 MiB | 190–221 |
+| 262,144 | 24 MiB | 7–15 |
+
+Memory is calculated as depth × width × 24 bytes (debt, observation and epoch
+arrays), **not measured resident heap**. It excludes hot-cache metadata, objects,
+locks and JVM overhead. Distinct keys are logical events, not one million
+requests/s. Collision frequency varies with key distribution and random salts.
+See [tuning examples](TUNING_GUIDE.md#example-1-size-a-high-cardinality-policy).
 
 ## Reduce admission overhead
 

@@ -1,14 +1,34 @@
 # Ratebraid concepts
 
 Imagine a checkout service that can safely begin 500 requests per second.
-A single customer should not be able to use its entire capacity, and a surge
-from many new clients should not make the rate limiter itself run out of memory.
+It also needs to limit each account and source independently. An individual
+account running out of capacity should not waste capacity that other accounts
+could use.
 
-Ratebraid helps decide **whether a request may start work now**. You run it
-inside your Java service, before calling a database, another API or performing
-other costly work. It is an admission controller: it only decides whether work
-can start. It does not identify attackers, queue requests or limit how many
-requests are already running.
+Ratebraid is a composable admission-control engine. It answers **whether a
+request may start work now** inside your Java service, before a database call,
+another API or other costly work.
+
+Four principles guide the design:
+
+- **Safety:** do not create more permitted work than the configured capacity
+  allows; if a budget rejects a request, do not spend permits from any of its
+  applicable budgets.
+- **Composition:** evaluate every applicable constraint as one decision,
+  rather than selecting only one limit or combining identity dimensions.
+- **Predictability:** account for admission state and work even when identities,
+  contention and arrival patterns change.
+- **Isolation:** reserve separate capacity for different owners or traffic
+  classes without consulting a distributed quota service for every decision.
+
+The same reasoning applies to a small partner integration with ten tenants
+or a checkout service with 100,000 accounts. High-cardinality traffic tests
+predictability especially hard, but is not required for composition or safety
+to matter.
+
+Admission here concerns the rate at which work starts. Ratebraid does not
+identify attackers, schedule requests or limit how many requests are already
+running. Combine other controls where those are needed.
 
 ## Rate, burst and admission
 
@@ -24,6 +44,13 @@ If the bucket is full, 20 requests can start immediately. While the bucket is
 empty, Ratebraid denies additional requests; callers may retry later after
 permits replenish. This mechanism is called a token bucket. It limits the rate
 of starts; it does not promise how quickly or successfully the work completes.
+
+**Safety:** at a fixed 100/s rate and burst 20, the budget can fund at most
+220 admitted starts over a two-second interval (20 saved permits plus 200
+new permits). An admission spends credit, refill earns it, and unused credit
+may be discarded but not duplicated. This is the basis of the
+[capacity envelope and conservation model](FORMAL_VERIFICATION.md#the-kernel).
+The bound assumes valid ownership and time accounting.
 
 Ratebraid's `checkNanos` returns zero when it admits a request and spends its
 permits. If it returns a positive value, the request is denied; that value is
@@ -87,6 +114,11 @@ limiter more restrictive and deny a request an exact, unbounded implementation
 would allow; this is a **conservative denial**. Collisions must not create
 additional permits. A wider sketch uses more memory to reduce collisions; a
 larger hot cache keeps more identities exact while resident.
+
+Predictability means choosing how much state a policy can occupy before
+traffic arrives, rather than relying on a small observed identity set forever.
+It does not mean an exact result for every key, constant wall-clock latency
+or no contention. Rebase work and the number of applicable budgets also matter.
 
 A shared service-wide budget can follow a separate exact path rather than
 being approximate. The [cardinality experiment](BENCHMARKS.md#bounded-high-cardinality-state)
@@ -172,18 +204,26 @@ See the [source-build guide](SOURCE_BUILD.md) for how to enable these features.
 
 ## Read the evidence correctly
 
-When evaluating a limiter, it helps to distinguish several measurements:
+Safety and composition are requirements of the admission decision. Predictability
+and isolation need evaluation under the deployment's normal and adverse traffic.
+Keep the following measurements distinct:
 
 - **Safety:** whether each admission fits every applicable exact budget.
+- **Composition:** whether a denied multi-budget decision leaves admission
+  credit untouched and an admitted one charges every selected budget.
 - **Reference fidelity:** total admissions compared with a reference
   implementation using exact state and the same policies. High fidelity
   does not imply high legitimate goodput.
 - **Legitimate goodput:** admitted legitimate requests divided by all offered
   legitimate requests. An admitted request may still fail downstream, so
   measure actual successful service work separately.
-- **Allocation and operation latency:** memory allocated per operation and
-  time spent by the limiter, measured with JMH in the release experiments.
+- **Predictability:** configured state versus actual heap, allocation per
+  operation, latency distribution and synchronization work under churn, contention
+  and saturation. JMH measures operation latency in the release experiments.
   These do not include network time, application work or queueing.
+
+A mathematical proof of the capacity law is not a proof of all JVM behavior.
+See [formal verification](FORMAL_VERIFICATION.md) and [measured evidence](BENCHMARKS.md).
 
 Continue with [getting started](GETTING_STARTED.md), [use cases](USE_CASES.md),
 [comparison](COMPARISON.md), [tuning](TUNING_GUIDE.md) and

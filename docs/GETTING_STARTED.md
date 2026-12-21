@@ -1,8 +1,10 @@
 # Getting started
 
-Ratebraid is a Java 17+ library that helps you decide whether a request may
-start work. In this guide, we protect a checkout API with three limits: one
+Ratebraid is a Java 17+ composable admission-control engine. It decides
+whether work may start within every applicable rate and burst budget. In this guide, we protect a checkout API with three limits: one
 for the entire service, one for each account, and one for each source IP.
+The goal is one safe, atomic admission decision, even if the service has only
+a modest number of accounts.
 
 Create one long-lived Ratebraid instance (a **gate**) for each independent
 quota owner, then check each request before the expensive work begins.

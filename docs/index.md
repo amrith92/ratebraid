@@ -1,35 +1,51 @@
 ---
 layout: default
 title: Ratebraid
-description: Production documentation for Ratebraid.
+description: A composable admission-control engine with predictable resource consumption and formally grounded capacity guarantees.
 ---
 
 # Ratebraid
 
-Ratebraid is a Java 17+ library that decides whether a request may start work
-now. Imagine a checkout service where every request must fit within both the
-service's overall capacity and the account's individual limit. If either limit
-is reached, the request is denied without spending permits from the other.
+**A composable admission-control engine with predictable resource consumption and formally grounded capacity guarantees.**
 
-The library runs inside your application, can handle many changing identities
-with bounded memory, and can split a shared quota across application instances.
+Ratebraid runs inside a Java service and decides whether work may start.
+Imagine a checkout request that must fit within the service's overall
+capacity, its tenant's allowance and the account's individual limit.
+Each budget holds permits. If one runs out, the request is denied without
+spending permits from the others.
 
-![Ratebraid checkout admission: independent budgets, atomic decisions, bounded local state and capacity isolation; source-build options for fixed-point accounting, redundant-budget elimination and fenced ownership.](assets/ratebraid-architecture.svg)
+| Principle | What it means |
+| --- | --- |
+| **Safety** | Never manufacture capacity or partially debit a transaction rejected by a budget. |
+| **Composition** | Enforce independent, overlapping resource constraints atomically. |
+| **Predictability** | Bound state and control admission overhead under adverse workloads. |
+| **Isolation** | Preserve capacity entitlements without synchronous distributed coordination on every request. |
+
+The foundation is useful at any scale where independent constraints must be
+enforced together, even for a deployment with only 100,000 identities.
+Bounded memory and efficient execution make the admission contract practical.
+They are not prerequisites for needing it.
+
+These are the admission contract and design objectives, not a claim of universally bounded latency or a fully proved Java implementation. Capacity guarantees rely on the configured rate/burst, trusted request context and valid, non-overlapping ownership. See [algorithm and guarantees](ALGORITHMIC_DESIGN.md)
+and [formal verification](FORMAL_VERIFICATION.md).
+
+![Ratebraid admission contract: safe all-or-none spending across independent budgets, predictable bounded state and isolated entitlements; source-build conservation, compilation and fencing.](assets/ratebraid-architecture.svg)
 
 **Version note:** Maven Central's latest published release is **1.0.0**. Features marked *source build* are merged on `main` after that release; build from a pinned source revision to use them. See [source-build features](SOURCE_BUILD.md).
 
 ## Where it fits
 
-Protect a scarce resource before work starts, while enforcing independent
-constraints on the service, tenant, account, source or traffic class. The
-transaction either spends all required permits or none.
+Use Ratebraid when work must satisfy multiple independent rate and burst
+constraints at the same time, or when capacity must remain isolated across
+traffic classes and deployment members. A single simple limit may be better
+served by an ordinary exact bucket.
 
 - [Use cases](USE_CASES.md) — six detailed exemplars, from account recovery and multi-tenant APIs to regional quotas and background work.
 - [Compare alternatives](COMPARISON.md) — understand when to use Ratebraid, an exact token bucket, a shared store, a gateway, or adaptive overload control.
 
 ## Start here
 
-- [Concepts](CONCEPTS.md) — understand rate, burst, independent budgets, bounded state and quota isolation.
+- [Concepts](CONCEPTS.md) — learn the four principles through rate, burst and composed budget examples.
 - [Getting started](GETTING_STARTED.md) — installation, first policy, Java integration and examples.
 - [Policy reference](POLICY_REFERENCE.md) — matchers, independent key dimensions, partitions and validation.
 - [Spring Boot](SPRING_BOOT.md) — opt-in MVC auto-configuration and trusted request identity.
@@ -37,11 +53,11 @@ transaction either spends all required permits or none.
 - [Source-build features](SOURCE_BUILD.md) — exact permit accounting, safe budget elimination and durable single-host ownership.
 - [Resilience4j](RESILIENCE4J.md) — outbound decorators, retries, circuit breakers and async handling.
 - [Production guide](PRODUCTION_GUIDE.md) — rollout, metrics, quota modes, failure handling and operations.
-- [Tuning guide](TUNING_GUIDE.md) — memory sizing, high-cardinality trade-offs and performance controls.
+- [Tuning guide](TUNING_GUIDE.md) — budget memory, conservative denials and admission overhead.
 
 ## Design and evidence
 
-- [Benchmarks and visualizations](BENCHMARKS.md) — measured high-cardinality, exact-reference, isolation, allocation and escrow results.
+- [Benchmarks and visualizations](BENCHMARKS.md) — evidence for safety, composition, predictability and isolation.
 - [Algorithm and guarantees](ALGORITHMIC_DESIGN.md)
 - [Formal verification](FORMAL_VERIFICATION.md) — audited Lean theorems and bounded TLA+ models.
 - [Conservation ledger and compiler](CONSERVATION_REFINEMENT.md) — opt-in arithmetic, redundancy proofs and measured trade-offs.

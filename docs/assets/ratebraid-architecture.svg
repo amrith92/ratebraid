@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 1290" role="img" aria-labelledby="title desc">
-  <title id="title">Ratebraid — one request, independent budgets, one decision</title>
-  <desc id="desc">The application supplies a checkout route, an authenticated account and a resolved source IP. In one Ratebraid JVM, every matching policy selects its own budget. The route budget has three available permits, the account zero, and the source two. The account is exhausted, so the request is denied and the balances remain three, zero and two. If every budget allows, admission spends one permit from each. A shared route budget uses an exact shared balance or experimental opt-in local worker escrow. Per-identity budgets keep exact resident hot keys and a bounded sketch that preserves committed debt; collisions can conservatively deny. Optional traffic-class partitions reserve separate budgets selected by server-validated application labels (verified or anonymous in this example), and static member allocations split a global rate and burst among uniquely owned JVMs. Idle shares are not automatically borrowed. The split examples use different illustrative policies from the checkout flow. A separate source-build panel shows integer nano-permit accounting, a redundant aggregate omitted only if complete children fit its rate and burst, and same-host generation fencing with an OS lock and durable epoch. These options are merged after 1.0.0 and do not change the default path.</desc>
+  <title id="title">Ratebraid — safety, composition, predictability and isolation</title>
+  <desc id="desc">The figure illustrates safety, composition, predictability and isolation. The application supplies a checkout route, an authenticated account and a resolved source IP. In one Ratebraid JVM, every matching policy selects its own budget. The route budget has three available permits, the account zero, and the source two. The account is exhausted, so the request is denied and the balances remain three, zero and two. If every budget allows, admission spends one permit from each. A shared route budget uses an exact shared balance or experimental opt-in local worker escrow. Per-identity budgets keep exact resident hot keys and a bounded sketch that preserves committed debt; collisions can conservatively deny. Optional traffic-class partitions reserve separate budgets selected by server-validated application labels (verified or anonymous in this example), and static member allocations split a global rate and burst among uniquely owned JVMs. Idle shares are not automatically borrowed. The split examples use different illustrative policies from the checkout flow. A separate source-build panel shows integer nano-permit accounting, a redundant aggregate omitted only if complete children fit its rate and burst, and same-host generation fencing with an OS lock and durable epoch. These options are merged after 1.0.0 and do not change the default path.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 7 4 0 7Z" fill="#111"/></marker>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#111" stroke-width=".7"/></pattern>
@@ -21,7 +21,7 @@
     </style>
   </defs>
   <rect width="1060" height="1290" fill="#fff"/>
-  <text x="34" y="41" class="title">How Ratebraid admits a request</text>
+  <text x="34" y="41" class="title">Ratebraid: composable admission control</text>
   <text x="34" y="67" class="body" font-style="italic">A checkout request must find capacity in the route, account and source budgets.</text>
   <path d="M34 79H1026" class="rule"/>
 
@@ -37,7 +37,7 @@
 
   <!-- One transaction; the examples depict checks, not separate debits. -->
   <rect x="34" y="213" width="992" height="385" class="box" style="stroke-width:2"/>
-  <text x="51" y="244" class="heading">Ratebraid · local admission</text>
+  <text x="51" y="244" class="heading">Safety and composition · local admission</text>
   <text x="1009" y="244" text-anchor="end" class="small">One JVM · no network call</text>
   <text x="51" y="272" class="body">Match every applicable policy. Inspect the separate budgets before spending any permit.</text>
 
@@ -95,7 +95,7 @@
 
   <!-- Local state: exact aggregate, hot exact cache, conservative sketch. -->
   <rect x="34" y="661" width="480" height="330" class="box"/>
-  <text x="51" y="689" class="label">Bounded local state</text>
+  <text x="51" y="689" class="label">Predictability · bounded state</text>
   <text x="51" y="716" class="small">Shared budgets (e.g. a route)</text>
   <rect x="51" y="725" width="446" height="40" class="box"/>
   <text x="274" y="751" text-anchor="middle" class="body" font-weight="bold">Exact shared balance</text>
@@ -116,7 +116,7 @@
 
   <!-- Independent shares: two separate numerical examples. -->
   <rect x="530" y="661" width="496" height="330" class="box"/>
-  <text x="547" y="689" class="label">Optional capacity splits</text>
+  <text x="547" y="689" class="label">Isolation · optional capacity splits</text>
   <text x="547" y="714" class="small">Traffic lanes · reserve capacity for server-verified requests</text>
   <text x="1009" y="736" text-anchor="end" class="micro">Total 1,000/s · burst 200</text>
   <rect x="547" y="743" width="462" height="18" class="box"/>

@@ -1,23 +1,34 @@
 # Ratebraid
 
-Ratebraid is a Java 17+ library that helps a service decide **whether a request
-may start work now**. For example, a checkout request might need to fit within
-the total checkout capacity, its customer's allowance, and its account's
-allowance. Ratebraid checks these separate budgets together and spends permits
-only if all allow the request.
+**A composable admission-control engine with predictable resource consumption and formally grounded capacity guarantees.**
 
-It runs inside the JVM rather than calling a remote quota service for every
-decision. For services with many changing identities, it bounds the memory
-used by the limiter, with a deliberate trade-off: some requests may be denied
-that a fully exact unbounded limiter would admit. For deployments across
-several servers, it can enforce fixed, independent shares of one total quota.
+Ratebraid runs inside Java 17+ services and decides whether a request may start
+work now. A checkout request may need capacity from the service, its tenant and
+its account. Each has an independent budget of permits; every applicable budget
+must allow the request before any of them is charged.
 
-Start with [concepts](docs/CONCEPTS.md) or the [use cases](docs/USE_CASES.md).
+| Principle | What it means |
+| --- | --- |
+| **Safety** | Never manufacture capacity or partially debit a transaction rejected by a budget. |
+| **Composition** | Enforce independent, overlapping resource constraints atomically. |
+| **Predictability** | Bound state and control admission overhead under adverse workloads. |
+| **Isolation** | Preserve capacity entitlements without synchronous distributed coordination on every request. |
+
+These principles matter even with 100,000 identities or fewer. A service with
+only a few hundred tenants may still need to protect several overlapping
+resource limits, avoid wasting permits when one is exhausted, and maintain
+separate allocations across replicas. Bounded memory and low admission cost
+make that contract practical; they are not the contract itself.
+
+These are the admission contract and design objectives, not a claim of universally bounded latency or a fully proved Java implementation. Capacity guarantees rely on the configured rate/burst, trusted request context and valid, non-overlapping ownership. See [algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md)
+and [formal verification](docs/FORMAL_VERIFICATION.md).
+
+Start with [concepts](docs/CONCEPTS.md) or [exemplar use cases](docs/USE_CASES.md).
 For simple exact buckets, fully pooled global counters, queueing or adaptive
 concurrency, other tools may be a better fit. See the
 [comparison and selection guide](docs/COMPARISON.md).
 
-![Ratebraid checkout admission: independent budgets, atomic decisions, bounded local state and capacity isolation; source-build options for fixed-point accounting, redundant-budget elimination and fenced ownership.](docs/assets/ratebraid-architecture.svg)
+![Ratebraid admission contract: safe all-or-none spending across independent budgets, predictable bounded state and isolated entitlements; source-build conservation, compilation and fencing.](docs/assets/ratebraid-architecture.svg)
 
 Install version 1.0.0 from Maven Central:
 
@@ -36,11 +47,13 @@ published 1.0.0 artifacts. Released defaults are unchanged.
 
 ## Where Ratebraid fits
 
+Choose Ratebraid for the admission semantics a workload needs, not a minimum identity count.
+
 | Exemplar | What Ratebraid protects |
 | --- | --- |
 | [Password reset / OTP](docs/USE_CASES.md#keep-account-recovery-available-during-anonymous-saturation) | Finite route capacity and separately reserved trusted traffic |
 | [Multi-tenant API](docs/USE_CASES.md#multi-tenant-saas-enforce-overlapping-customer-and-resource-limits) | Service, tenant and account quotas without partial debit |
-| [Public search](docs/USE_CASES.md#public-search-keep-limiter-state-bounded-under-churn) | Bounded limiter state under identity churn |
+| [Public search](docs/USE_CASES.md#public-search-keep-limiter-state-bounded-under-churn) | Search capacity and predictable limiter state under identity churn |
 | [Multi-region dependency](docs/USE_CASES.md#multi-region-protect-fixed-entitlements-without-a-quota-rpc) | Non-overlapping rate/burst entitlements without a runtime quota service |
 | [Partner API](docs/USE_CASES.md#outbound-calls-protect-a-partner-api-and-contain-noisy-tenants) | Outbound attempt budget, including retries |
 | [Live vs batch](docs/USE_CASES.md#protect-live-work-from-batch-exports) | Trusted class start-rate isolation, alongside concurrency limits |
@@ -53,16 +66,16 @@ published 1.0.0 artifacts. Released defaults are unchanged.
 | --- | --- |
 | [Use cases](docs/USE_CASES.md) | Six example deployments with policies, trade-offs and validation goals |
 | [Compare alternatives](docs/COMPARISON.md) | Bucket4j, Guava, Resilience4j, gateways, quota stores and overload control |
-| [Concepts](docs/CONCEPTS.md) | Admission, independent budgets, bounded state and isolation |
+| [Concepts](docs/CONCEPTS.md) | Safety, composition, predictability and isolation through a checkout example |
 | [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
 | [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
 | [Spring Boot starter](docs/SPRING_BOOT.md) | Opt-in auto-configuration and MVC admission |
 | [Release process](docs/RELEASING.md) | Signed Maven Central publication and owner setup |
 | [Resilience4j integration](docs/RESILIENCE4J.md) | Real 2.x decorators, retries, circuit breakers and async handling |
-| [Tuning](docs/TUNING_GUIDE.md) | Memory sizing and performance trade-offs |
-| [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
-| [Benchmark visualizations](docs/BENCHMARKS.md) | Measured safety, cardinality, goodput, overhead and escrow trade-offs |
+| [Tuning](docs/TUNING_GUIDE.md) | Resource budgets, precision and admission overhead trade-offs |
+| [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Capacity envelope, atomic composition, bounded state and quota ownership |
+| [Benchmark visualizations](docs/BENCHMARKS.md) | Evidence against the four design principles, including adverse results |
 | [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |
 | [Source-build features](docs/SOURCE_BUILD.md) | Fixed-point accounting, redundant budget elimination, fenced ownership |
 | [Reference gateway](docs/REFERENCE_GATEWAY.md) | Runnable checkout gateway with shadow, enforcement and rollback modes |
@@ -73,11 +86,13 @@ published 1.0.0 artifacts. Released defaults are unchanged.
 ## Guarantees and limits
 
 - All matched policies and all of their independent budgets must admit a request. Admission
-  is transactional: a rejection consumes no permits in any of the budgets.
+  is transactional: a budget rejection consumes no permits in any of its budgets.
 - Each budget has a rate and burst. It does not acquire a new burst at a sketch rotation,
   promotion, or eviction. Cold collisions can cause conservative rejection; this is not
   an exact per-key limiter for an unbounded population.
 - State is bounded per configured policy; policy-local stripes provide independent locks.
+  This is a memory contract, not a hard wall-clock latency bound. Contention, rebase
+  work and the number of selected budgets affect admission cost.
 - Explicit quota shares bound local allocations of global rate and burst. Only a trusted
   allocator may change a leased share. Raw QPS is telemetry, not quota ownership.
 - No claim of an exact cluster-wide cap without properly partitioned quotas, controlled

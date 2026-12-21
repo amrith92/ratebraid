@@ -1,5 +1,13 @@
 # Ratebraid tuning
 
+Tune for predictable resource consumption while preserving the configured
+capacity contract. Start with the set of independent budgets, their rates and
+bursts, and their ownership. Then set a memory budget and measure conservative
+denials, actual useful work and admission overhead under the expected traffic
+and adverse conditions. Do not trade away capacity safety or atomic composition
+to improve a microbenchmark. A small identity set may still exercise contended
+shared budgets or overlapping constraints.
+
 | Setting | Meaning |
 | --- | --- |
 | `withShardCapacity(int)` | Total exact-cache entries **per policy**, split across stripes. |
@@ -20,7 +28,8 @@ width are partitioned, not multiplied by stripe count. Policy count, per-policy
 capacity and sketch dimensions are trusted deployment config, not request inputs.
 
 Measure false-denial rate against a reference limiter with identical offered workload,
-not just hit rate. Include a million unique keys, heavy hitters, Zipf distribution,
+not just hit rate. Include the intended population (including moderate cardinalities), churn stress
+such as a million unique keys, heavy hitters, Zipf distribution,
 rotation boundaries, saturated collisions, evicted hot keys, authenticated versus
 anonymous budgets, and 1/8/32/64 concurrent threads. Measure throughput, p50/p95/p99/p999,
 allocation/op, GC, resident set, and accepted goodput. Never compare cumulative exact

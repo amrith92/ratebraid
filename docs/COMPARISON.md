@@ -5,28 +5,38 @@ title: Comparison
 
 # Choosing Ratebraid vs other limiters and admission controllers
 
-Ratebraid 1.0.0 is a Java library that decides whether a request may begin
-work. For example, a request may need capacity from a service-wide budget,
-a customer's budget and an account's budget. Ratebraid's distinctive
-combination is:
+Ratebraid is a composable admission-control engine with predictable resource
+consumption and formally grounded capacity guarantees. Its central question
+is whether work can start under every applicable resource constraint, not
+which individual bucket implementation is fastest.
 
-- It checks all applicable budgets together. If one is exhausted, none is
-  charged (atomic admission).
-- It limits the memory used to track many changing identities. The trade-off
-  is that it may deny some requests that an exact, unbounded limiter would
-  admit (conservative denials).
-- Instances make decisions inside the JVM; optional fixed quota shares across
-  instances and reserved capacity for trusted traffic groups protect each
-  group's allocation, without a remote call on each check.
+Compare solutions on four independent axes:
 
-See [concepts](CONCEPTS.md) for how these mechanisms work.
+| Principle | Selection question |
+| --- | --- |
+| **Safety** | What prevents extra capacity from being created on rejection, eviction, expiry or ownership change? |
+| **Composition** | If several independently keyed limits apply, can they all be charged or rejected in one decision? |
+| **Predictability** | How does state and admission work scale with policy width, identity churn, contention and offered traffic? |
+| **Isolation** | Can owners and traffic classes keep separate capacity entitlements without a synchronous distributed decision on each request? |
 
-None of these mechanisms individually makes every workload faster or fairer
-than another limiter. This guide compares contracts and deployment models, not
-an implementation-speed leaderboard. The selection matrices describe released 1.0.0 behavior. The current
-[source-build guide](SOURCE_BUILD.md) separately describes merged opt-in
-conservation, budget elimination and same-host fencing. See [use cases](USE_CASES.md) for
-concrete configurations.
+The answer matters even for a service with 100,000 identities, or fewer.
+A multi-tenant service may need a database-wide budget, a tenant allowance and
+an account cap regardless of how many keys it tracks. An exact state map may
+be perfectly affordable at that scale; the question is still how to enforce
+the constraints together, and what ownership model is required.
+
+Ratebraid enforces fixed rate/burst budgets, not arbitrary resource costs or
+in-flight resource occupancy. It bounds configured state, accepts conservative
+denials for generic keyed budgets, and reserves fixed deployment shares rather
+than automatically pooling unused capacity. No mechanism guarantees a better
+p99 than every alternative. This guide compares contracts and deployment models.
+
+The selection matrices describe released 1.0.0 behavior. The current
+[source-build guide](SOURCE_BUILD.md) separately describes the merged opt-in
+conservation ledger, budget elimination and same-host fencing.
+[Formal verification](FORMAL_VERIFICATION.md) grounds the capacity laws in
+mathematical and bounded-model evidence without claiming a complete proof of
+the runtime. See [concepts](CONCEPTS.md) and [use cases](USE_CASES.md).
 
 ## First choose the control objective
 
@@ -39,8 +49,8 @@ concrete configurations.
 | Overload controller | Is the service or downstream graph able to absorb more work now? | Latency, completion feedback, congestion |
 | Edge/WAF protection | Which traffic should reach application infrastructure at all? | Requests, connections, bytes, risk signals |
 
-Ratebraid implements the first row and supports statically partitioned rate
-quotas. It is not durable usage accounting, in-flight tracking, a scheduler,
+Ratebraid provides composed rate-based admission and statically partitioned
+rate quotas: several rate constraints can govern one work-start decision. It can be combined with the other controls below. It is not durable usage accounting, in-flight tracking, a scheduler,
 a downstream congestion feedback controller, or an edge security service.
 Experimental adaptive worker escrow adjusts ownership of existing permits
 inside a JVM, not the configured global entitlement.
@@ -52,7 +62,7 @@ every optional plugin, custom extension or hosted offering.
 
 | Solution | Main enforcement and state model | Composition and scope | When to prefer it |
 | --- | --- | --- | --- |
-| **Ratebraid** | In-process Java; bounded sketch + exact resident hot cache, pinned aggregate scalars. | Atomic independent budgets; fixed member ceilings or optional authenticated leases; no synchronous quota dependency. | Many transient identities, overlapping service/tenant/key constraints, bounded memory and local decisions. Accept conservative false denials and potentially stranded regional quota. |
+| **Ratebraid** | In-process Java; conservative bounded keyed ledger and exact pinned aggregates. | Atomic independent budgets; fixed member ceilings or optional authenticated leases; no synchronous quota dependency. | Overlapping service/tenant/key constraints, controlled resource use and isolated entitlements, even at modest identity counts. Accept conservative false denials and potentially stranded regional quota. |
 | [Bucket4j][bucket4j] | Java token buckets with integer arithmetic; local buckets or backed by external stores. | Multiple bandwidths in one bucket support simultaneous limits on that bucket's identity; distinct independently keyed buckets require an appropriate composition strategy. | Exact per-bucket state, multiple time scales, configurable refill/reservation behavior, external-store integrations or configuration replacement. Manage cardinality and retention. |
 | [Guava RateLimiter][guava] | Local Java permits at a configured rate, with optional warm-up and waiting. | One limiter governs one logical resource; application manages identities and any cross-limiter transaction. | Simple outbound pacing or resource-level throttling with few scopes; no need for a policy compiler or sketch. |
 | [Resilience4j RateLimiter][r4j] | In-JVM permissions per refresh cycle; in-memory named limiter registry. | Function decorators and configured waits; a registry alone is not an atomic transaction across independent identity scopes. | A modest number of dependencies/operations with straightforward rate limiting and the established resilience ecosystem. Ratebraid has [an adapter](RESILIENCE4J.md), not a drop-in registry replacement. |
@@ -117,8 +127,10 @@ Exact implementations and careful expiration are valid alternatives.
 Ratebraid bounds generic state per policy rather than per observed key.
 Collisions can reject legitimate requests; tuning reduces but cannot
 eliminate that possibility for arbitrary workloads. A stable small key set
-with strict exactness requirements is a better fit for a conventional exact
-bucket. An aggregate pinned budget is not approximate merely because generic
+with strict exactness requirements and straightforward scopes may be a better
+fit for a conventional exact bucket. If an exact alternative must cover several
+independent budgets, validate its transaction and ownership semantics separately
+from its memory footprint. An aggregate pinned budget is not approximate merely because generic
 keyed ledgers are approximate. Check the actual [memory and precision
 trade-off](BENCHMARKS.md#bounded-high-cardinality-state).
 
@@ -163,8 +175,9 @@ which failure signals are observed.
 
 ## When NOT to deploy Ratebraid
 
-- Just a few stable keys with straightforward token buckets; start with a simple
-  exact limiter rather than introducing sketch tuning.
+- Just a few straightforward limits with no need for atomic composition or
+  isolated ownership, especially on stable keys: start with a simple exact
+  limiter rather than introducing sketch tuning.
 - Exact durable, globally shared counters, billing-grade integer usage,
   multi-permit/variable-cost requests, calendar-window quotas or an externally
   enforced business contract that cannot tolerate approximation or restart loss.
@@ -181,13 +194,13 @@ which failure signals are observed.
 The following results are from the published Ratebraid 1.0.0 experiments;
 the scope and limitations of each measurement are part of its interpretation.
 
-| Ratebraid 1.0.0 evidence | Interpretation |
-| --- | --- |
-| [1M distinct keys](BENCHMARKS.md#bounded-high-cardinality-state), 190–221 conservative denials at depth 4, width 131,072; 12 MiB estimated primitive arrays per generic policy. | Demonstrates a memory/false-denial trade-off in three sampled synthetic runs; not a bound on all keys or full heap. |
-| [12 synthetic traffic shapes, 72 combinations](BENCHMARKS.md#enforce-budgets-across-traffic-shapes); no unsafe admits observed, minimum per-class oracle fidelity 99.68%. | Tests safety against the configured policies, not legitimate success or an arbitrary-workload proof. |
-| [Static member/class reservations](BENCHMARKS.md#protect-goodput-under-floods) maintained verified legitimate admissions under anonymous flood in the tested model. | Depends on trusted eligibility; anonymous goodput was low and classification leakage hurt results. |
-| [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. |
-| [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
+| Principle | Ratebraid 1.0.0 evidence | Interpretation |
+| --- | --- | --- |
+| Safety and composition | [12 synthetic traffic shapes, 72 combinations](BENCHMARKS.md#enforce-budgets-across-traffic-shapes); no unsafe admits observed, minimum per-class oracle fidelity 99.68%. | Tests safety against the configured policies, not legitimate success or an arbitrary-workload proof. |
+| Isolation | [Static member/class reservations](BENCHMARKS.md#protect-goodput-under-floods) maintained verified legitimate admissions under anonymous flood in the tested model. | Depends on trusted eligibility; anonymous goodput was low and classification leakage hurt results. |
+| Predictability (state) | [1M distinct keys](BENCHMARKS.md#bounded-high-cardinality-state), 190–221 conservative denials at depth 4, width 131,072; 12 MiB estimated primitive arrays per generic policy. | Demonstrates a memory/false-denial trade-off in three sampled synthetic runs; not a bound on all keys or full heap. |
+| Predictability (operation cost) | [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. |
+| Predictability (local reclaim) | [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
 
 For the later merged source tree, [verified evidence](BENCHMARKS.md#source-build-evidence)
 includes hosted mathematical/model verification and Java builds, closed-partition

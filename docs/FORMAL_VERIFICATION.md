@@ -1,7 +1,10 @@
 # Conservation laws and formal verification
 
-Ratebraid's admission engine is intended to enforce capacity by conserving
-permit credit, rather than predicting traffic. The formal specification is independent of Java performance heuristics and
+The mathematical foundation of Ratebraid's capacity guarantees is conservation
+of permit credit: refill earns credit and admissions spend it, while composition
+and ownership rules prevent credit from being spent partially or duplicated.
+These laws concern every valid trace, not a minimum number of identities or a
+particular traffic distribution. The formal specification is independent of Java performance heuristics and
 is now accompanied by an opt-in [Java refinement](CONSERVATION_REFINEMENT.md)
 merged after 1.0.0.
 

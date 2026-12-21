@@ -1,5 +1,9 @@
 # Production deployment and operations
 
+A deployment should define its capacity contract before optimizing admission:
+which budgets must hold together, what memory and execution overhead is
+acceptable, and which owners or traffic groups have reserved capacity.
+
 ## Know the boundary
 
 Ratebraid performs local admission before expensive work. It is not a concurrency

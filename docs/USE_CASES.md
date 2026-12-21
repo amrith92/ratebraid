@@ -8,7 +8,14 @@ title: Use cases
 Every service has a limit to the amount of work it can safely start: a database
 has finite throughput, an SMS provider has a quota, and a search engine has
 limited processing capacity. Ratebraid answers a straightforward question
-**before that work begins: should this request be allowed now?**
+**before that work begins: should this request be allowed now, under every
+applicable constraint?**
+
+The exemplars show safety (keep capacity conserved), composition (one decision
+across independent budgets), predictability (control admission resources under
+stress), and isolation (protect reserved capacity). A very large identity set is
+one workload characteristic, not a prerequisite. Rate and burst are the units of
+capacity in these examples.
 
 A few ideas appear throughout these examples:
 
@@ -185,6 +192,10 @@ to cap simultaneous expensive operations. See
 *tenants*. Each tenant has many user accounts, and they all share a database.
 We want to protect the database from excessive total traffic, each tenant
 from a runaway account, and the service from a particularly busy tenant.
+Consider just 100 customer organizations with 1,000 accounts each (100,000
+accounts). An exact map might be affordable at this size; the reason to use a
+composed admission engine is that the database, tenant and account are three
+independent constraints. Their relationship does not change with identity count.
 
 **Three budgets, one decision.** Imagine the following limits:
 
@@ -297,7 +308,9 @@ a fixed-size shared structure (a **sketch**) for other keys. The sketch
 remembers outstanding usage, even when a key leaves the cache. Since
 different identities can map to the same cells, it may deny a request
 that a full exact limiter would admit. We call this a conservative denial.
-The benefit is bounded memory; the cost is possible extra denials.
+The benefit is a configured state budget whose size does not grow with every
+new identity; the cost is possible extra denials. This is predictability in
+support of safety and composition, not an exactness or latency guarantee.
 
 The sketch has a configurable number of rows (*depth*) and cells per row
 (*width*). A wider sketch uses more memory but reduces the chances of

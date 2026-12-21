@@ -1,6 +1,10 @@
 # Ratebraid admission and allocation design
 
-The default ledger and the 1.0.0 contract are described first. Optional
+The architecture is organized around safety (conserve capacity), composition
+(one decision over all relevant budgets), predictability (bounded configured
+state and controlled admission work), and isolation (non-overlapping capacity
+entitlements with local checks). These properties do not depend on a minimum
+identity population. The default ledger and the 1.0.0 contract are described first. Optional
 [source-build modes](SOURCE_BUILD.md) refine the accounting and ownership
 without changing the default builder.
 

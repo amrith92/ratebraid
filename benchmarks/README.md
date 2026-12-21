@@ -1,6 +1,9 @@
 # Ratebraid benchmarks
 
-The JMH module measures local admission paths. Treat throughput as attempted
+The JMH module measures one aspect of admission predictability: operation cost.
+Treat the correctness of the composed capacity contract (safety, atomicity and
+entitlement isolation) as a prerequisite for interpreting speed or memory data.
+See the [evidence guide](../docs/BENCHMARKS.md) for replay and formal/model results. Treat throughput as attempted
 operations unless the associated admission counters show successful work.
 Use matching workloads, JVM settings, CPU allocation and forks when comparing
 implementations. Hosted CI smoke runs check for regressions, not production SLOs.
