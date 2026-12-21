@@ -1,0 +1,18 @@
+{
+  "command": {
+    "classpath": "out-pinned:deps/*",
+    "output": "evidence/cardinality",
+    "scenarios": "cardinality-churn",
+    "seconds": 5,
+    "attempts": 1000000,
+    "universe": 10000000,
+    "seeds": "42,43,44",
+    "widths": "65536,262144,1048576",
+    "hot": 4096,
+    "heap": "2g",
+    "timeout": 180
+  },
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "processors": 9,
+  "java": "openjdk version \"21.0.13.1\" 2026-11-17\nOpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)\nOpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)\n"
+}

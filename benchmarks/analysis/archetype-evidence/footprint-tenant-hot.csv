@@ -1,0 +1,4 @@
+engine,scenario,attempts,universe,seed,width,hot,allowed,good,entries,objects,reachableBytes,arrayObjectBytes
+primitive,tenant-hot,100000,1000000,42,65536,4096,15099,10000,308,29,9512,9128
+bucket4j,tenant-hot,100000,1000000,42,65536,4096,15099,10000,3116,46829,1310352,233800
+ratebraid,tenant-hot,100000,1000000,42,65536,4096,15099,10000,-1,5098,19470456,19397952
