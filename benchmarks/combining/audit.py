@@ -87,7 +87,7 @@ def audit(folder, local, blocks):
                     continue
                 vals=[v/u for u,v in pairs if u>0]
                 summary=[median(vals),min(vals),max(vals)] if len(vals)==len(pairs) else ['']*3
-                writer.writerow([*case,('one-' if x==y else '')+x,y,len(pairs),
+                writer.writerow([*case,metric,('one-' if x==y else '')+x,y,len(pairs),
                                  *[median(z) for z in zip(*pairs)],*summary,
                                  sum(v>u for u,v in pairs),sum(v<u for u,v in pairs)])
     print(len(rows),'forks,',calls,'uninstrumented calls. All trial identities, masks and bounds checked.')
