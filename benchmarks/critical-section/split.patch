@@ -1,0 +1,130 @@
+diff --git a/core/src/main/java/io/ratebraid/core/PermitLedger.java b/core/src/main/java/io/ratebraid/core/PermitLedger.java
+index 99ac4de..1ffe432 100644
+--- a/core/src/main/java/io/ratebraid/core/PermitLedger.java
++++ b/core/src/main/java/io/ratebraid/core/PermitLedger.java
+@@ -56,6 +56,34 @@ final class PermitLedger {
+     private long fixedRemainder;
+     volatile PinnedDenial denial;
+     private int poolChecks;
++    private boolean inPair;
++    private boolean sweepDue;
++
++    // Always called under the stripe lock. The write of exact or overflow
++    // debt stays inside the joint decision. Only counting and the periodic
++    // sweep may run after the serial guard is released.
++    boolean beginPair() {
++        inPair = lifecycle != null && lifecycle.segmented();
++        return inPair;
++    }
++
++    void finishPair(long key, Probe probe, boolean paid) {
++        inPair = false;
++        if (paid) {
++            if (!probe.cellsReady) {
++                precomputeCells(key, probe);
++            }
++            for (int row = 0; row < salts.length; row++) {
++                long[] cells = fixedCells[row];
++                int offset = probe.cells[row] * WORDS;
++                observe(cells, offset + 1, cells, offset + 2);
++            }
++        }
++        if (sweepDue) {
++            sweepDue = false;
++            lifecycle.reclaimOne(fixedNow, fixedRemainder);
++        }
++    }
+
+     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed, boolean fractional) {
+         this(capacity, depth, width, observationWindow, fixed, fractional, false);
+@@ -322,7 +350,11 @@ final class PermitLedger {
+
+     private void reclaimUnderPressure() {
+         if (lifecycle != null && lifecycle.underPressure() && (++poolChecks & 63) == 0) {
+-            lifecycle.reclaimOne(fixedNow, fixedRemainder);
++            if (inPair) {
++                sweepDue = true;
++            } else {
++                lifecycle.reclaimOne(fixedNow, fixedRemainder);
++            }
+         }
+     }
+
+@@ -517,6 +549,9 @@ final class PermitLedger {
+         }
+         if (lifecycle != null) {
+             commitLifecycle(key, probe);
++            if (inPair) {
++                return;
++            }
+         } else if (fixed) {
+             hot.commitFixed(probe.slot, key, probe.fixedNextTat, probe.fixedNextResidue);
+         } else {
+diff --git a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+index 488ad10..f5797ba 100644
+--- a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
++++ b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+@@ -674,6 +674,8 @@ public final class RatebraidLimiter {
+         long retry;
+         long now;
+         ledger.acquireComposite();
++        boolean split = ledger.beginPair();
++        boolean paid = false;
+         try {
+             escrow.lockWorker(worker);
+             try {
+@@ -691,6 +693,7 @@ public final class RatebraidLimiter {
+                 if (retry == 0) {
+                     escrow.commitLocal(worker, index, now);
+                     ledger.commit(account.key, account.probe);
++                    paid = true;
+                 }
+                 if (retry != LocalPermitEscrow.NEED_GLOBAL) {
+                     escrow.record(worker, false, retry, pairController == null && local > 0);
+@@ -699,7 +702,13 @@ public final class RatebraidLimiter {
+                 escrow.unlockWorker(worker);
+             }
+         } finally {
+-            ledger.lock.unlock();
++            try {
++                if (split) {
++                    ledger.finishPair(account.key, account.probe, paid);
++                }
++            } finally {
++                ledger.lock.unlock();
++            }
+         }
+         if (retry == LocalPermitEscrow.NEED_GLOBAL) {
+             // Generic preparation visits the pinned route first in either caller order.
+@@ -955,6 +964,8 @@ public final class RatebraidLimiter {
+             a.ledger.lock.unlock();
+             acquireTargets(targets, 2);
+         }
++        boolean split = a.stripe < 0 && b.stripe >= 0 && b.ledger.beginPair();
++        boolean paid = false;
+         try {
+             now = b.ledger.effectiveNow(a.ledger.effectiveNow(now));
+             if (a.ledger.initialized() && b.ledger.initialized()) {
+@@ -972,10 +983,20 @@ public final class RatebraidLimiter {
+             if (retry == 0) {
+                 a.ledger.commit(a.key, a.probe);
+                 b.ledger.commit(b.key, b.probe);
++                paid = true;
+             }
+         } finally {
+-            b.ledger.lock.unlock();
+-            a.ledger.lock.unlock();
++            if (split) {
++                try {
++                    a.ledger.lock.unlock();
++                    b.ledger.finishPair(b.key, b.probe, paid);
++                } finally {
++                    b.ledger.lock.unlock();
++                }
++            } else {
++                b.ledger.lock.unlock();
++                a.ledger.lock.unlock();
++            }
+         }
+         record(retry, estimator.recordLocalPermits(1L, now));
+         return retry;

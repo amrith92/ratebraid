@@ -76,4 +76,9 @@ run AdaptivePages AdaptivePages success
 run AdaptivePages AdaptivePagesSkipDebit Budget
 run AdaptivePages AdaptivePagesPublishDirty Cleared
 run AdaptivePages AdaptivePagesUseStaleHint Budget
+run PairTail PairTail success
+run PairTail PairTailEarlyKey Exclusive
+run PairTail PairTailSkipSpill Stored
+run PairTail PairTailLoseCount Counts
+run PairTail PairTailLiveSweep Stored
 bash ../pool/check.sh "$jar" "$evidence/pool"

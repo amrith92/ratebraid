@@ -1473,5 +1473,77 @@ theorem preparedChainRoom (depth removed : Nat) (room : depth < 32) :
 #print axioms noRecoveryBeforeFloor
 #print axioms preparedChainRoom
 
+/- A fixed-order, work-conserving serial resource, in time quanta.
+   Wait includes unfinished service, not the caller's own post-release work.
+   Comparing different request orders or unconstrained pauses is invalid. -/
+def backlog (wait service gap : Nat) := wait + service - gap
+
+theorem backlogMonotone (w v h k gap : Nat) (hw : w ≤ v) (hh : h ≤ k) :
+    backlog w h gap ≤ backlog v k gap := by unfold backlog; omega
+
+def drainTrace (w : Nat) : List (Nat × Nat) → Nat
+  | [] => w
+  | (h, a) :: xs => drainTrace (backlog w h a) xs
+
+inductive MatchedHolds : List (Nat × Nat) → List (Nat × Nat) → Prop where
+  | nil : MatchedHolds [] []
+  | cons {x y a : Nat} {xs ys : List (Nat × Nat)} :
+      x ≤ y → MatchedHolds xs ys → MatchedHolds ((x,a)::xs) ((y,a)::ys)
+
+theorem prefixWait (w v : Nat) (xs ys : List (Nat × Nat)) (start : w ≤ v)
+    (matched : MatchedHolds xs ys) :
+    drainTrace w xs ≤ drainTrace v ys := by
+  induction matched generalizing w v with
+  | nil => exact start
+  | cons hs _ ih => exact ih _ _ (backlogMonotone _ _ _ _ _ start hs)
+
+/-- A separate arrival envelope measured in units of time. Charge the
+    entire hold including blocking, handoff and pauses. Regenerate one
+    unit per elapsed quantum. A request burst allowance alone cannot
+    supply this hypothesis for the admission engine. -/
+theorem boundedSerialWait (burst credit wait charge service gap : Nat)
+    (inv : wait + credit ≤ burst) (fits : charge ≤ credit)
+    (cost : service ≤ charge) :
+    wait + service ≤ burst ∧
+    backlog wait service gap + min burst (credit - charge + gap) ≤ burst := by
+  unfold backlog
+  omega
+
+#print axioms boundedSerialWait
+
+/-- The pause and handoff overhead must fit the work moved off the route. -/
+theorem splitHold (common moved overhead oldPause newPause : Nat)
+    (budget : overhead + newPause ≤ moved + oldPause) :
+    common + overhead + newPause ≤ common + moved + oldPause := by omega
+
+/-- Even a strictly shorter hold need not improve completion if it
+    delays release of the keyed stripe or a worker is descheduled. -/
+theorem splitCompletion (oldWait newWait core moved extra : Nat) :
+    newWait + core + moved + extra ≤ oldWait + core + moved ↔
+    newWait + extra ≤ oldWait := by omega
+
+theorem arbitraryOwnerDelay (limit core removed : Nat) :
+    ∃ pause, backlog 0 (core + pause) 0 > limit + core + removed := by
+  exact ⟨limit + removed + 1, by unfold backlog; omega⟩
+
+/-- Exact or conservative overflow writes precede publication. If a
+    deferred scan moves or retires a record, all live debt remains covered. -/
+theorem afterPairSweep (now required exact cold : Nat)
+    (covered : required ≤ now ∨ required ≤ exact ∨ required ≤ cold)
+    (retired : exact ≤ now) :
+    required ≤ max now cold := by omega
+
+theorem pairObservationDebt (paid observed pending : Nat)
+    (accounted : observed + pending = paid) (held : 0 < pending) :
+    observed + 1 + (pending - 1) = paid := by omega
+
+#print axioms backlogMonotone
+#print axioms prefixWait
+#print axioms splitHold
+#print axioms splitCompletion
+#print axioms arbitraryOwnerDelay
+#print axioms afterPairSweep
+#print axioms pairObservationDebt
+
 end Synchronization
 end RatebraidFormal
