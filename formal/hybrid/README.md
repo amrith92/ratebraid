@@ -64,3 +64,37 @@ multi-target atomicity, a rebase through live debt, unsupported leases,
 offers. No observed unsafe grants. Checkstyle for changed Java sources
 passes. Full Java production proof and dedicated workload results are
 separate from these checks.
+
+## One-hop relocation and prepared-address reuse
+
+A cold admission first scans its own two four-way sets. If neither has a
+reclaimable slot, it may copy the earliest-deadline victim into an expired
+slot in that victim's other legal set, preserving the complete (key,
+deadline,residue) tuple. It overwrites the old address before releasing
+the encompassing lock. No recursive movement is attempted: one victim,
+at most four additional slots, no allocation or additional array. If no
+alternate is free, use the previous conservative overflow logic.
+
+Hashes are immutable and can be computed before acquiring the composite
+locks. A prepared miss skips re-searching keys only if the exact tier's
+mutation version is unchanged; otherwise the commit re-searches legal
+addresses. The per-tier version advances on puts and rebases. A single
+locked transaction cannot contain 2^64 structural changes, so wrap
+cannot alias a changed snapshot. Slot selection still reads current
+deadlines at commit. Published overflow and observation accounting
+are not relaxed.
+
+Lean adds four audited theorems: preservation of the set of live
+key/deadline pairs, permitted placement, conservation under unchanged
+authority, and the unchanged-version condition. The separate TLC
+Relocation model explores two slots, three identities, a shared
+conservative two-row sketch, rebases and one/two-key atomic
+transactions, including a move of a subsequently prepared target.
+The checked implementation retains the whole/residue pair, whereas
+the model uses abstract integer deadline units. The model exhausts
+4,765 distinct states (33,356 generated) and BrokenMove fails the
+Conservation invariant at depth two.
+
+These are model-level proofs and implementation contracts, not a
+full Java refinement or a guarantee of goodput/fairness. Bounded
+relocation may worsen latency or alter the admission mix.

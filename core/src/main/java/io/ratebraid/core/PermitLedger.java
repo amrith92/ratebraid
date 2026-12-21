@@ -176,6 +176,13 @@ final class PermitLedger {
     }
 
     void precompute(long key, Probe probe) {
+        precomputeCells(key, probe);
+        if (lifecycle != null) {
+            probe.lifecycleStarts = lifecycle.starts(key);
+        }
+    }
+
+    private void precomputeCells(long key, Probe probe) {
         if (pinned) {
             return;
         }
@@ -285,7 +292,16 @@ final class PermitLedger {
         if (pinned) {
             tat = fixedPinnedTat;
         } else {
-            int slot = lifecycle == null ? hot.find(key) : lifecycle.find(key, fixedNow, fixedRemainder);
+            if (lifecycle != null) {
+                if (!probe.cellsReady) {
+                    // A hot hit needs no cell reads; hash starts now when the single-key path
+                    // did not precompute them outside the lock.
+                    probe.lifecycleStarts = lifecycle.starts(key);
+                }
+                probe.lifecycleVersion = lifecycle.version();
+            }
+            int slot = lifecycle == null ? hot.find(key)
+                    : lifecycle.find(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
             if (slot >= 0) {
                 tat = lifecycle == null ? hot.fixedTat(slot) : lifecycle.deadline(slot);
                 residue = lifecycle == null ? hot.residue(slot) : lifecycle.residue(slot);
@@ -294,7 +310,7 @@ final class PermitLedger {
                 }
             } else {
                 if (!probe.cellsReady) {
-                    precompute(key, probe);
+                    precomputeCells(key, probe);
                 }
                 tat = Long.MAX_VALUE;
                 for (int row = 0; row < salts.length; row++) {
@@ -347,7 +363,7 @@ final class PermitLedger {
             hot.touch(slot);
         } else {
             if (!probe.cellsReady) {
-                precompute(key, probe);
+                precomputeCells(key, probe);
             }
             tat = estimateTat(probe);
             if (hot.repeated(key)) {
@@ -388,7 +404,7 @@ final class PermitLedger {
             hot.commit(probe.slot, key, probe.nextTat);
         }
         if (!probe.cellsReady) {
-            precompute(key, probe);
+            precomputeCells(key, probe);
         }
         for (int row = 0; row < salts.length; row++) {
             int cell = probe.cells[row];
@@ -422,8 +438,17 @@ final class PermitLedger {
             lifecycle.put(slot, key, next, residue);
             return;
         }
-        slot = lifecycle.select(key, fixedNow, fixedRemainder);
+        // Another selected target may have relocated/displaced this key. Revalidate
+        // the miss snapshot by version, otherwise search all legal positions again.
+        slot = slot < 0 && probe.lifecycleVersion == lifecycle.version()
+                ? lifecycle.selectAbsent(probe.lifecycleStarts, fixedNow, fixedRemainder)
+                : lifecycle.select(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
         if (lifecycle.live(slot, fixedNow, fixedRemainder) && lifecycle.key(slot) != key) {
+            // Preserve exact authority whenever the victim has an expired alternate slot.
+            if (lifecycle.relocateVictim(slot, fixedNow, fixedRemainder)) {
+                lifecycle.put(slot, key, next, residue);
+                return;
+            }
             long victimTat = lifecycle.deadline(slot);
             int victimResidue = lifecycle.residue(slot);
             // Retain longer-lived exact authority; alternatively spill the incoming debt.
@@ -485,6 +510,8 @@ final class PermitLedger {
 
     static final class Probe {
         private int slot;
+        private long lifecycleStarts;
+        private long lifecycleVersion;
         private double nextTat;
         private long fixedNextTat;
         private int fixedNextResidue;

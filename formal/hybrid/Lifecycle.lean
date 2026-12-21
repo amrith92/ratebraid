@@ -293,6 +293,66 @@ theorem accept_envelope (s : State) (h : Safe s) (cost : Nat)
   simp [transaction, hk]
   exact prepared_grant_safe s h k cost (cap k) (preflight k hk)
 
+/- One-hop relocation is a representation-only move. Copy a live entry
+   into a logically expired alternate address and retire the old address
+   under the transaction lock. The complete set of live key/deadline pairs
+   is unchanged; no sketch mutation or new credit is needed. -/
+abbrev Entry := Key × Deadline
+
+def moveSlot (slots : Nat → Option Entry) (src dst : Nat) : Nat → Option Entry :=
+  update (update slots dst (slots src)) src none
+
+theorem relocate_live_iff (slots : Nat → Option Entry) (src dst now : Nat)
+    (distinct : src ≠ dst) (expired : ∀ e, slots dst = some e → e.2 ≤ now)
+    (entry : Entry) (live : now < entry.2) :
+    (∃ i, moveSlot slots src dst i = some entry) ↔
+      (∃ i, slots i = some entry) := by
+  constructor
+  · rintro ⟨i, hi⟩
+    by_cases hsrc : i = src
+    · subst i; simp [moveSlot, update] at hi
+    · by_cases hdst : i = dst
+      · subst i
+        exact ⟨src, by simpa [moveSlot, update, Ne.symm distinct] using hi⟩
+      · exact ⟨i, by simpa [moveSlot, update, hsrc, hdst] using hi⟩
+  · rintro ⟨i, hi⟩
+    by_cases hsrc : i = src
+    · subst i
+      exact ⟨dst, by simp [moveSlot, update, Ne.symm distinct, hi]⟩
+    · by_cases hdst : i = dst
+      · subst i
+        have hx := expired entry hi
+        exact False.elim ((Nat.not_lt_of_ge hx) live)
+      · exact ⟨i, by simp [moveSlot, update, hsrc, hdst, hi]⟩
+
+theorem relocate_placement (slots : Nat → Option Entry) (src dst : Nat)
+    (allowed : Nat → Key → Prop)
+    (valid : ∀ i e, slots i = some e → allowed i e.1)
+    (alternate : ∀ e, slots src = some e → allowed dst e.1) :
+    ∀ i e, moveSlot slots src dst i = some e → allowed i e.1 := by
+  intro i e he
+  by_cases hsrc : i = src
+  · subst i; simp [moveSlot, update] at he
+  · by_cases hdst : i = dst
+    · subst i
+      apply alternate e
+      simpa [moveSlot, update, hsrc] using he
+    · exact valid i e (by simpa [moveSlot, update, hsrc, hdst] using he)
+
+theorem relocate_conserves (before after : State)
+    (now : after.now = before.now) (truth : after.truth = before.truth)
+    (authorityEq : ∀ k, authority after k = authority before k)
+    (h : Safe before) : Safe after := by
+  intro k
+  rw [now, truth, authorityEq]
+  exact h k
+
+/- Within one lock-held transaction, equality of monotone mutation versions
+   implies no publication affecting the exact placement has intervened.
+   The Java counter is modular; a transaction has far fewer than 2^64 writes. -/
+theorem same_version_no_writes (v writes : Nat) (h : v + writes = v) :
+    writes = 0 := by omega
+
 end Lifecycle
 
 #print axioms Lifecycle.initial_safe
@@ -312,3 +372,8 @@ end Lifecycle
 #print axioms Lifecycle.accept_envelope
 #print axioms Lifecycle.rebase_safe
 #print axioms Lifecycle.rebase_bound
+
+#print axioms Lifecycle.relocate_live_iff
+#print axioms Lifecycle.relocate_placement
+#print axioms Lifecycle.relocate_conserves
+#print axioms Lifecycle.same_version_no_writes
