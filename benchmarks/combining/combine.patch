@@ -2,15 +2,12 @@ diff --git a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java b/core/s
 index 6717dd5..f74c72d 100644
 --- a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
 +++ b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
-@@ -21,6 +21,8 @@ import java.util.Map;
- import java.util.Objects;
- import java.util.concurrent.ConcurrentHashMap;
+@@ -23,4 +23,5 @@
+ import java.util.concurrent.atomic.AtomicInteger;
  import java.util.concurrent.atomic.AtomicReference;
-+import java.util.concurrent.atomic.AtomicReferenceArray;
+ import java.util.concurrent.atomic.AtomicReferenceArray;
 +import java.util.concurrent.locks.LockSupport;
  import java.util.function.LongSupplier;
-
- /**
 @@ -846,9 +848,17 @@ public final class RatebraidLimiter {
          // Only a later effective timestamp invalidates the precomputed epoch.
          long sampled = now;

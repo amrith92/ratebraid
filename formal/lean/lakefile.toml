@@ -7,3 +7,6 @@ name = "RatebraidFormal"
 
 [[lean_lib]]
 name = "Synchronization"
+
+[[lean_lib]]
+name = "SharedMemory"

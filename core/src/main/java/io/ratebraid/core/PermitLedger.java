@@ -6,9 +6,9 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * A policy-local, bounded virtual-time debt ledger. Pinned keys have scalar state.
- * For other keys, every accepted permit is mirrored to all sketch rows,
- * including permits granted by an exact hot entry.
- * A cold key uses the minimum of its cells; collisions can only increase debt.
+ * Default keyed mode mirrors each debit to the sketch, including hot entries.
+ * Opt-in lifecycle mode uses exact authority until expiry or conservative
+ * spill. A cold key uses the minimum of its cells; collisions increase debt.
  * All ledger state except the published denial certificate requires the lock.
  */
 final class PermitLedger {
@@ -34,6 +34,7 @@ final class PermitLedger {
     private final int[][] fixedResidues;
     private final long[] salts;
     private final PrimitiveHotCache hot;
+    private final LifecycleExactTier lifecycle;
     private final long[][] counts;
     private final long[][] epochs;
     private final long observationNanos;
@@ -54,12 +55,27 @@ final class PermitLedger {
     private long fixedCap;
     private long fixedRemainder;
     volatile PinnedDenial denial;
+    private int poolChecks;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed, boolean fractional) {
+        this(capacity, depth, width, observationWindow, fixed, fractional, false);
+    }
+
+    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
+                 boolean fractional, boolean lifecycleAware) {
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, null, capacity);
+    }
+
+    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
+                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve) {
+        if (lifecycleAware && !fixed) {
+            throw new IllegalArgumentException("lifecycle requires fixed-point accounting");
+        }
         this.fixed = fixed;
         this.pinned = false;
         this.pinnedSpins = 0;
-        this.hot = new PrimitiveHotCache(capacity, fractional);
+        this.hot = lifecycleAware ? null : new PrimitiveHotCache(capacity, fractional);
+        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve) : null;
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = fixed ? null : new long[depth][width];
@@ -86,6 +102,7 @@ final class PermitLedger {
         width = 0;
         widthMask = -1;
         hot = null;
+        lifecycle = null;
         counts = null;
         epochs = null;
         debt = null;
@@ -185,6 +202,13 @@ final class PermitLedger {
     }
 
     void precompute(long key, Probe probe) {
+        precomputeCells(key, probe);
+        if (lifecycle != null) {
+            probe.lifecycleStarts = lifecycle.starts(key);
+        }
+    }
+
+    private void precomputeCells(long key, Probe probe) {
         if (pinned) {
             return;
         }
@@ -205,6 +229,10 @@ final class PermitLedger {
      * possible outstanding debt), and rebase before any addition can overflow.
      */
     void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt) {
+        advanceFixed(now, grant, coldStartDebt, true);
+    }
+
+    private void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt, boolean autoReclaim) {
         if ((!initialized || previousGeneration != grant.generation()) && !pinned
                 && fixedResidues == null && grant.rate() % FixedPointQuota.ONE != 0) {
             throw new IllegalStateException("fractional grant requires residue storage");
@@ -222,6 +250,9 @@ final class PermitLedger {
         }
         long elapsed = now - lastNanos;
         if (previousGeneration != grant.generation()) {
+            if (lifecycle != null) {
+                throw new IllegalStateException("lifecycle ledger requires static generation");
+            }
             // Never carry fractional earned credit across a grant boundary.
             fixedRemainder = 0;
             // A new grant starts empty. Move the virtual origin past any
@@ -271,7 +302,11 @@ final class PermitLedger {
                         row[i] = Math.max(0L, row[i] - fixedNow);
                     }
                 }
-                hot.clear();
+                if (lifecycle != null) {
+                    lifecycle.rebase(fixedNow);
+                } else {
+                    hot.clear();
+                }
             }
             fixedInitialDebt = Math.max(0L, fixedInitialDebt - fixedNow);
             fixedNow = 0;
@@ -279,6 +314,24 @@ final class PermitLedger {
         fixedRate = grant.rate();
         fixedCap = grant.cap();
         previousGeneration = grant.generation();
+        if (autoReclaim) {
+            reclaimUnderPressure();
+        }
+    }
+
+    private void reclaimUnderPressure() {
+        if (lifecycle != null && lifecycle.underPressure() && (++poolChecks & 63) == 0) {
+            lifecycle.reclaimOne(fixedNow, fixedRemainder);
+        }
+    }
+
+    /** Explicit maintenance in the same monotonic time domain as admission. */
+    boolean reclaimSharedPage(long now, FixedPointQuota.Grant grant) {
+        if (!initialized || lifecycle == null) {
+            return false;
+        }
+        advanceFixed(effectiveNow(now), grant, 0L, false);
+        return lifecycle.reclaimOne(fixedNow, fixedRemainder);
     }
 
     long epochAt(long now) {
@@ -291,6 +344,7 @@ final class PermitLedger {
     void advanceStatic(long now, long epoch, FixedPointQuota.Grant grant) {
         long elapsed = now - lastNanos;
         if (elapsed <= 0) {
+            reclaimUnderPressure();
             return;
         }
         if (elapsed <= FixedPointQuota.ONE && fixedRate % FixedPointQuota.ONE == 0) {
@@ -299,6 +353,7 @@ final class PermitLedger {
                 fixedNow = next;
                 lastNanos = now;
                 observationEpoch = epoch;
+                reclaimUnderPressure();
                 return;
             }
         }
@@ -354,14 +409,25 @@ final class PermitLedger {
         if (pinned) {
             tat = fixedPinnedTat;
         } else {
-            int slot = hot.find(key);
+            if (lifecycle != null) {
+                if (!probe.cellsReady) {
+                    // A hot hit needs no cell reads; hash starts now when the single-key path
+                    // did not precompute them outside the lock.
+                    probe.lifecycleStarts = lifecycle.starts(key);
+                }
+                probe.lifecycleVersion = lifecycle.version();
+            }
+            int slot = lifecycle == null ? hot.find(key)
+                    : lifecycle.find(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
             if (slot >= 0) {
-                tat = hot.fixedTat(slot);
-                residue = hot.residue(slot);
-                hot.touch(slot);
+                tat = lifecycle == null ? hot.fixedTat(slot) : lifecycle.deadline(slot);
+                residue = lifecycle == null ? hot.residue(slot) : lifecycle.residue(slot);
+                if (lifecycle == null) {
+                    hot.touch(slot);
+                }
             } else {
                 if (!probe.cellsReady) {
-                    precompute(key, probe);
+                    precomputeCells(key, probe);
                 }
                 tat = Long.MAX_VALUE;
                 for (int row = 0; row < salts.length; row++) {
@@ -377,7 +443,7 @@ final class PermitLedger {
                     tat = fixedInitialDebt;
                     residue = 0;
                 }
-                if (hot.repeated(key)) {
+                if (lifecycle == null && hot.repeated(key)) {
                     slot = hot.insertFixed(key, tat, residue);
                 }
             }
@@ -414,7 +480,7 @@ final class PermitLedger {
             hot.touch(slot);
         } else {
             if (!probe.cellsReady) {
-                precompute(key, probe);
+                precomputeCells(key, probe);
             }
             tat = estimateTat(probe);
             if (hot.repeated(key)) {
@@ -447,19 +513,26 @@ final class PermitLedger {
             }
             return;
         }
-        if (fixed) {
+        if (lifecycle != null) {
+            commitLifecycle(key, probe);
+        } else if (fixed) {
             hot.commitFixed(probe.slot, key, probe.fixedNextTat, probe.fixedNextResidue);
         } else {
             hot.commit(probe.slot, key, probe.nextTat);
         }
         if (!probe.cellsReady) {
-            precompute(key, probe);
+            precomputeCells(key, probe);
         }
         for (int row = 0; row < salts.length; row++) {
             int cell = probe.cells[row];
             if (fixed) {
                 long[] cells = fixedCells[row];
                 int offset = cell * WORDS;
+                if (lifecycle != null) {
+                    // Only overflow publishes debt. Count every committed observation.
+                    observe(cells, offset + 1, cells, offset + 2);
+                    continue;
+                }
                 if (fixedResidues == null) {
                     cells[offset] = Math.max(cells[offset], probe.fixedNextTat);
                 } else if (earlier(cells[offset], fixedResidues[row][cell],
@@ -484,8 +557,69 @@ final class PermitLedger {
         }
     }
 
+    int liveSharedSlots() {
+        return lifecycle.liveSharedSlots(fixedNow, fixedRemainder);
+    }
+
+    private void commitLifecycle(long key, Probe probe) {
+        long next = probe.fixedNextTat;
+        int residue = probe.fixedNextResidue;
+        if (lifecycle.segmented()) {
+            if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
+                spill(key, next, residue);
+            }
+            return;
+        }
+        int slot = probe.slot;
+        if (slot >= 0 && lifecycle.live(slot, fixedNow, fixedRemainder) && lifecycle.key(slot) == key) {
+            lifecycle.put(slot, key, next, residue);
+            return;
+        }
+        // Another selected target may have relocated/displaced this key. Revalidate
+        // the miss snapshot by version, otherwise search all legal positions again.
+        slot = slot < 0 && probe.lifecycleVersion == lifecycle.version()
+                ? lifecycle.selectAbsent(probe.lifecycleStarts, fixedNow, fixedRemainder)
+                : lifecycle.select(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
+        if (lifecycle.live(slot, fixedNow, fixedRemainder) && lifecycle.key(slot) != key) {
+            // Preserve exact authority whenever the victim has an expired alternate slot.
+            if (lifecycle.relocateVictim(slot, fixedNow, fixedRemainder)) {
+                lifecycle.put(slot, key, next, residue);
+                return;
+            }
+            long victimTat = lifecycle.deadline(slot);
+            int victimResidue = lifecycle.residue(slot);
+            // Retain longer-lived exact authority; alternatively spill the incoming debt.
+            if (!earlier(victimTat, victimResidue, next, residue)) {
+                spill(key, next, residue);
+                return;
+            }
+            // Publication precedes overwrite; lock spans the whole composed transaction.
+            spill(lifecycle.key(slot), victimTat, victimResidue);
+        }
+        // Snapshot preparation may have seen an entry subsequently displaced by
+        // another distinct target of this transaction. Its prepared deadline is
+        // still a conservative upper bound on that key's true committed debt.
+        if (!lifecycle.put(slot, key, next, residue)) {
+            spill(key, next, residue);
+        }
+    }
+
+    private void spill(long key, long next, int residue) {
+        for (int row = 0; row < salts.length; row++) {
+            int cell = index(key, row);
+            int part = fixedResidues == null ? 0 : fixedResidues[row][cell];
+            if (earlier(fixedCells[row][cell * WORDS], part, next, residue)) {
+                fixedCells[row][cell * WORDS] = next;
+                if (fixedResidues != null) {
+                    fixedResidues[row][cell] = residue;
+                }
+            }
+        }
+    }
+
     boolean isHot(long key) {
-        return pinned ? initialized : hot.find(key) >= 0;
+        return pinned ? initialized : lifecycle != null
+                ? lifecycle.find(key, fixedNow, fixedRemainder) >= 0 : hot.find(key) >= 0;
     }
 
     long observations(long key) {
@@ -523,6 +657,8 @@ final class PermitLedger {
 
     static final class Probe {
         private int slot;
+        private long lifecycleStarts;
+        private long lifecycleVersion;
         private double nextTat;
         private long fixedNextTat;
         private int fixedNextResidue;

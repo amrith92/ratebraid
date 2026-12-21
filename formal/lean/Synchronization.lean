@@ -1,4 +1,5 @@
 import Lean
+import SharedMemory
 
 /-!
 All-shard work for sequential escrow replays. One event is one offered request,
@@ -1400,6 +1401,44 @@ theorem oneExecutor (claimed busy : Bool) :
 #print axioms sweepConservation
 #print axioms sweepBound
 #print axioms oneExecutor
+
+/-- One synchronous pair at the commit point. The worker has already
+    reserved any donor credit. A successful debit either stores the exact
+    deadline or raises every overflow row. No page grants route credit. -/
+theorem segmentedPairCommit (now truth cold cost cap localCredit held donor spent issued : Nat)
+    (exact : Option Nat) (stored : Bool) (raised : Nat)
+    (prior : SharedMemory.safe now truth exact cold)
+    (balance : localCredit + held + donor + spent = issued)
+    (funded : cost ≤ localCredit + held) (positive : 0 < cost)
+    (admit : max now (SharedMemory.authority now exact cold) + cost ≤ now + cap)
+    (spill : stored = false → max now (SharedMemory.authority now exact cold) + cost ≤ raised) :
+    let next := max now (SharedMemory.authority now exact cold) + cost
+    localCredit + held - cost + donor + (spent + cost) = issued ∧
+    max now truth + cost ≤ now + cap ∧
+    SharedMemory.safe now (max now truth + cost)
+      (if stored then some next else none) (if stored then cold else raised) := by
+  unfold SharedMemory.safe at prior
+  dsimp only
+  refine ⟨by omega, by omega, ?_⟩
+  cases stored with
+  | false =>
+    have := spill rfl
+    simp only [SharedMemory.safe, Bool.false_eq_true, if_false, SharedMemory.authority]
+    omega
+  | true =>
+    have live : now < max now (SharedMemory.authority now exact cold) + cost := by omega
+    simp only [SharedMemory.safe, if_true]
+    rw [SharedMemory.authority, if_pos live]
+    omega
+
+/-- If a fresh account probe rejects after a donor reservation, return
+    the held amount exactly once. No deadline publication is needed. -/
+theorem segmentedPairAbort (localCredit held donor spent issued : Nat)
+    (balance : localCredit + held + donor + spent = issued) :
+    localCredit + (donor + held) + spent = issued := by omega
+
+#print axioms segmentedPairCommit
+#print axioms segmentedPairAbort
 
 end Synchronization
 end RatebraidFormal

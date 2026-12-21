@@ -69,3 +69,7 @@ run CombiningSweep CombiningSweepGood success
 run CombiningSweep CombiningSweepStale Ownership
 run CombiningSweep CombiningSweepEarly Atomic
 run CombiningSweep CombiningSweepRescan Bound
+run SegmentedPair SegmentedPair success
+run SegmentedPair SegmentedPairBrokenSpill Stored
+run SegmentedPair SegmentedPairBrokenTime Stored
+bash ../pool/check.sh "$jar" "$evidence/pool"
