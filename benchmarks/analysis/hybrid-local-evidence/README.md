@@ -28,3 +28,18 @@ The dedicated run 50796513109 passed the build/contract gate but the
 provider's fr-par-2 offer was sold out, with zero resources and no
 rental attempted. No dedicated results are included here. The Lean
 audit now lists all 17 theorems (including the rebase_bound helper).
+
+An additional shared-host 4x, seed-82 smoke confirms pressure beyond
+the configured exact tier: 301,572/803,999 admissible first-pressure
+grants for wide hybrid, 330,466/803,999 for fixed exact, 803,999/803,999
+for dynamic exact FIFO. Late labelled-good cohorts grant 1,551/40,326
+for hybrid versus zero for fixed exact (dynamic FIFO grants all).
+All three observe zero unsafe grants. This is not an equal-memory
+comparison with dynamic exact, nor a fairness guarantee. The unmerged
+dedicated study is pinned to 0e4fdca (same engine and replay source).
+
+For a paired analysis of the dedicated artifact's CSVs, run
+`python3 benchmarks/analysis/hybrid-paired.py <results-directory>`.
+This includes descriptive paired-seed percentile intervals (five
+matched traces), reports only ranges when there are fewer seeds, and
+suppresses timing ranks at unmatched aggregate/labelled-good utility.
