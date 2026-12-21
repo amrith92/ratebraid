@@ -1,14 +1,14 @@
 package io.ratebraid.benchmarks;
 
 import io.ratebraid.core.RatebraidLimiter;
-import io.ratebraid.core.policy.LimitPolicy;
 import io.ratebraid.core.adaptive.StaticQuotaPlan;
+import io.ratebraid.core.policy.LimitPolicy;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.HashMap;
-import java.util.SplittableRandom;
+import java.util.List;
 import java.util.Map;
+import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -18,7 +18,9 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class ArchetypeContracts {
     private static final long START = 1_000_000_000L;
     private static void require(boolean yes, String reason) {
-        if (!yes) throw new AssertionError(reason);
+        if (!yes) {
+            throw new AssertionError(reason);
+        }
     }
 
     private static void twoBudget(String engine) {
@@ -63,17 +65,27 @@ public final class ArchetypeContracts {
                     gate.await();
                     for (int i = 0; i < cap; i++) {
                         batch.add(root, 1); batch.add(blocked, 1);
-                        if (batch.checkNanos(START) == 0) rejectedGrants.incrementAndGet();
+                        if (batch.checkNanos(START) == 0) {
+                            rejectedGrants.incrementAndGet();
+                        }
                         batch.add(root, 1); batch.add(good, 1);
-                        if (batch.checkNanos(START) == 0) granted.incrementAndGet();
+                        if (batch.checkNanos(START) == 0) {
+                            granted.incrementAndGet();
+                        }
                     }
-                } catch (Throwable ex) { failure.compareAndSet(null, ex); }
+                } catch (Throwable ex) {
+                     failure.compareAndSet(null, ex);
+                     }
             });
             threads.add(thread); thread.start();
         }
         gate.countDown();
-        for (Thread t : threads) t.join();
-        if (failure.get() != null) throw new AssertionError(failure.get());
+        for (Thread t : threads) {
+            t.join();
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
         require(rejectedGrants.get() == 0, "grant against exhausted budget");
         require(granted.get() == cap, "lost or manufactured root capacity: " + granted.get());
         require(root.checkNanos(1, START) != 0, "root must be exhausted");
@@ -109,16 +121,26 @@ public final class ArchetypeContracts {
                             total.incrementAndGet(); tenants.incrementAndGet(group); identities.incrementAndGet(id);
                         }
                     }
-                } catch (Throwable ex) { failure.compareAndSet(null, ex); }
+                } catch (Throwable ex) {
+                     failure.compareAndSet(null, ex);
+                     }
             });
             threads.add(thread); thread.start();
         }
         gate.countDown();
-        for (Thread t : threads) t.join();
-        if (failure.get() != null) throw new AssertionError(failure.get());
+        for (Thread t : threads) {
+            t.join();
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
         require(total.get() <= 1000 && total.get() > 0, "root bound");
-        for (int i = 0; i < tenants.length(); i++) require(tenants.get(i) <= 128, "tenant bound");
-        for (int i = 0; i < identities.length(); i++) require(identities.get(i) <= 4, "identity bound");
+        for (int i = 0; i < tenants.length(); i++) {
+            require(tenants.get(i) <= 128, "tenant bound");
+        }
+        for (int i = 0; i < identities.length(); i++) {
+            require(identities.get(i) <= 4, "identity bound");
+        }
         System.out.printf("keyed workers=%d validGrants=%d attempts=%d%n", workers, total.get(), 4096L * workers);
     }
 
@@ -132,7 +154,9 @@ public final class ArchetypeContracts {
         var a = owner(plan, "a"); var b = owner(plan, "b");
         require(a.checkNanos(1, START) != 0 && b.checkNanos(1, START) != 0, "empty start");
         long now = START + 100_000_000L;
-        for (int i = 0; i < 10; i++) require(a.checkNanos(1, now) == 0 && b.checkNanos(1, now) == 0, "member entitlement");
+        for (int i = 0; i < 10; i++) {
+            require(a.checkNanos(1, now) == 0 && b.checkNanos(1, now) == 0, "member entitlement");
+        }
         require(a.checkNanos(1, now) != 0 && b.checkNanos(1, now) != 0, "member burst cap");
         a = null; // retire previous owner before replacing it; not a cross-host fence test
         var replacement = owner(plan, "a");
@@ -147,14 +171,19 @@ public final class ArchetypeContracts {
         int denied = 0;
         for (long now = 1; now <= 20000; now++) {
             map.sweep(now);
-            for (var entry : expected.entrySet())
-                if (entry.getValue() > now) require(map.get(entry.getKey()) == entry.getValue(), "lost live debt");
+            for (var entry : expected.entrySet()) {
+                if (entry.getValue() > now) {
+                    require(map.get(entry.getKey()) == entry.getValue(), "lost live debt");
+                }
+            }
             long key = ArchetypeReplay.key(1 + rng.nextInt(128));
             if (map.canInsert(key)) {
                 long deadline = Math.max(now, map.get(key)) + 40;
                 map.put(key, deadline, now);
                 expected.put(key, deadline);
-            } else denied++;
+            } else {
+                denied++;
+            }
             require(map.keys.length == 16 && map.live <= 11, "fixed table capacity");
         }
         require(denied > 0, "overflow control must be exercised");
@@ -166,8 +195,10 @@ public final class ArchetypeContracts {
             twoBudget(engine);
             System.out.println(engine + ": denied requests did not debit either budget");
         }
-        for (int w : new int[]{1, 4, 8}) for (int run = 0; run < 3; run++) {
+        for (int w : new int[]{1, 4, 8}) {
+            for (int run = 0; run < 3; run++) {
             concurrent(w); concurrentKeyed(w);
+        }
         }
         restart();
         fixedMapChurn();

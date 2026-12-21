@@ -43,6 +43,7 @@ public final class RatebraidLimiter {
     private final Duration observationWindow;
     private final boolean emptyOnStart;
     private final boolean conservationLedger;
+    private final boolean lifecycleAwareLedger;
     private final boolean leasedQuota;
     // An elided parent is a virtual envelope, not an independently spendable
     // budget. Reserve its ID under the registry lock before exposing the lanes.
@@ -71,6 +72,10 @@ public final class RatebraidLimiter {
         emptyOnStart = builder.emptyOnStart;
         conservationLedger = builder.conservationLedger;
         leasedQuota = builder.leasedQuota;
+        lifecycleAwareLedger = builder.lifecycleAwareLedger;
+        if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
+            throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
+        }
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
@@ -917,7 +922,8 @@ public final class RatebraidLimiter {
                 int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
                 result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
                         owner.observationWindow, owner.conservationLedger,
-                        fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0));
+                        fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
+                        owner.lifecycleAwareLedger);
             }
             return result;
         }
@@ -1226,6 +1232,7 @@ public final class RatebraidLimiter {
         private boolean gatedEscrow;
         private boolean incrementalEscrow;
         private boolean conservationLedger;
+        private boolean lifecycleAwareLedger;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
         private Duration rotationPeriod = Duration.ofSeconds(1);
@@ -1258,6 +1265,18 @@ public final class RatebraidLimiter {
         public Builder withConservationLedger() {
             conservationLedger = true;
             return this;
+        }
+
+        /**
+         * Experimental fixed-capacity exact-first keyed ledger. Recovered exact
+         * slots are reusable; live victims are conservatively published to a
+         * bounded overflow sketch before reuse. Static fixed-point grants only.
+         * The shard capacity now specifies exact slots per keyed policy, not
+         * an observation-selected hot-cache capacity.
+         */
+        public Builder withLifecycleAwareLedger() {
+            lifecycleAwareLedger = true;
+            return withConservationLedger();
         }
 
         /** Experimental adaptive-16 with one selected donor at a time. */
