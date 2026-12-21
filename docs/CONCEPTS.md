@@ -4,6 +4,10 @@ Ratebraid is an embedded admission controller. It decides whether a request may
 start work now, using independently configured budgets. It does not identify
 attackers, queue work, or limit how many requests are already running.
 
+For deployment patterns see [use cases](USE_CASES.md). For trade-offs against
+exact buckets, proxies, shared quota stores and feedback-based overload
+controllers see [comparison](COMPARISON.md).
+
 ## Rate, burst and admission
 
 A token bucket has a refill rate and a maximum balance (burst). A standalone

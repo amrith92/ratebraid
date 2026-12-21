@@ -1,8 +1,17 @@
 # Ratebraid
 
-Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It combines
-a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
-Decisions are local to the JVM: no network or external datastore is required.
+Ratebraid is an embedded Java 17+ admission-control library for high-cardinality
+traffic. It enforces independent aggregate, tenant, account, source or other
+budgets in **one all-or-nothing decision**, with bounded generic identity state
+and optional fixed deployment-wide quota shares. Decisions are local to the JVM:
+no network or external datastore is required. The long-tail ledger trades
+exactness for conservative denials; it does not forget outstanding debt on
+eviction.
+
+Use it when overlapping policy constraints, unpredictable identity cardinality
+and local enforcement matter together. For simple exact buckets, fully pooled
+global counters, queueing or adaptive concurrency, other tools may be a better
+fit. See [comparison and selection guide](docs/COMPARISON.md).
 
 ![Ratebraid request flow: match independent route, account and source budgets; admit atomically only if every budget allows; state remains bounded and local](docs/assets/ratebraid-architecture.svg)
 
@@ -16,12 +25,25 @@ dependencies {
 
 See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release](https://github.com/amrith92/ratebraid/releases/tag/v1.0.0).
 
+## Where Ratebraid fits
+
+| Exemplar | What Ratebraid protects |
+| --- | --- |
+| [Password reset / OTP](docs/USE_CASES.md#keep-account-recovery-available-during-anonymous-saturation) | Finite route capacity and separately reserved trusted traffic |
+| [Multi-tenant API](docs/USE_CASES.md#multi-tenant-saas-enforce-overlapping-customer-and-resource-limits) | Service, tenant and account quotas without partial debit |
+| [Public search](docs/USE_CASES.md#public-search-keep-limiter-state-bounded-under-churn) | Bounded limiter state under identity churn |
+| [Multi-region dependency](docs/USE_CASES.md#multi-region-protect-fixed-entitlements-without-a-quota-rpc) | Non-overlapping rate/burst entitlements without a runtime quota service |
+| [Partner API](docs/USE_CASES.md#outbound-calls-protect-a-partner-api-and-contain-noisy-tenants) | Outbound attempt budget, including retries |
+| [Live vs batch](docs/USE_CASES.md#protect-live-work-from-batch-exports) | Trusted class start-rate isolation, alongside concurrency limits |
+
 ## Documentation
 
 **[Read the documentation site](https://amrith92.github.io/ratebraid/)**
 
 | Guide | Start here for |
 | --- | --- |
+| [Use cases](docs/USE_CASES.md) | Six example deployments with policies, trade-offs and validation goals |
+| [Compare alternatives](docs/COMPARISON.md) | Bucket4j, Guava, Resilience4j, gateways, quota stores and overload control |
 | [Concepts](docs/CONCEPTS.md) | Admission, independent budgets, bounded state and isolation |
 | [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
