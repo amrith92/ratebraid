@@ -281,6 +281,30 @@ final class PermitLedger {
         previousGeneration = grant.generation();
     }
 
+    long epochAt(long now) {
+        return Math.floorDiv(now, observationNanos);
+    }
+
+    // Only initialized static grants. An integral rate has zero residue
+    // from construction through every refill. The guarded product is at
+    // most MAX, and fixedNow is strictly below MAX on entry.
+    void advanceStatic(long now, long epoch, FixedPointQuota.Grant grant) {
+        long elapsed = now - lastNanos;
+        if (elapsed <= 0) {
+            return;
+        }
+        if (elapsed <= FixedPointQuota.ONE && fixedRate % FixedPointQuota.ONE == 0) {
+            long next = fixedNow + elapsed * (fixedRate / FixedPointQuota.ONE);
+            if (next < FixedPointQuota.MAX) {
+                fixedNow = next;
+                lastNanos = now;
+                observationEpoch = epoch;
+                return;
+            }
+        }
+        advanceFixed(now, grant, 0);
+    }
+
     // Both pinned locks held. The compiler requires integral permits/sec,
     // so elapsed nanoseconds times the rate gives exact nano-permits.
     long clipped(long now, PermitLedger other) {

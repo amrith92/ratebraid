@@ -1323,5 +1323,49 @@ theorem asyncWorkBound (cells k visits : Nat) (t : AsyncWork cells k visits) :
 #print axioms asyncAtomic
 #print axioms asyncWorkBound
 
+/-- The static shortcut uses permits per second, while the general refill
+    divides the full fixed-point product. No residue is generated. -/
+theorem staticRefill (dt rate : Nat) :
+    dt * (rate * 1000000000) / 1000000000 = dt * rate ∧
+    dt * (rate * 1000000000) % 1000000000 = 0 := by
+  rw [← Nat.mul_assoc]
+  simp
+
+/-- Bounds before the rebase test, including the first value requiring
+    fallback. This also justifies comparing next against MAX in signed Java. -/
+theorem staticFits (clock dt rate : Nat) (hc : clock < 1000000000000000000)
+    (ht : dt ≤ 1000000000) (hr : rate ≤ 1000000000) :
+    clock + dt * rate < 9223372036854775807 := by
+  have bound := Nat.mul_le_mul ht hr
+  omega
+
+/-- Epoch selection is independent of when a queued caller sampled its
+    timestamp. The division is shared because the window is limiter-wide. -/
+theorem staticEpoch (sample effective window : Int) :
+    (if sample = effective then sample / window else effective / window)
+      = effective / window := by
+  split
+  · subst sample; rfl
+  · rfl
+
+/-- The physical stores occur under both locks. Project the pending
+    account debit at the route write and discharge it before either unlock.
+    Inputs are available credit after the common-time refill. -/
+theorem sharedLinearize (r a cost : Nat) (pos : 0 < cost) :
+    let due := if cost ≤ r ∧ cost ≤ a then cost else 0
+    let projected := (r - due, a - due)
+    (due = 0 ↔ r < cost ∨ a < cost) ∧
+    projected.1 + due = r ∧ projected.2 + due = a ∧
+    (r - due, (a - due) - 0) = projected := by
+  dsimp
+  by_cases h : cost ≤ r ∧ cost ≤ a
+  · simp [h, Nat.sub_add_cancel h.1, Nat.sub_add_cancel h.2] <;> omega
+  · simp [h] <;> omega
+
+#print axioms staticRefill
+#print axioms staticFits
+#print axioms staticEpoch
+#print axioms sharedLinearize
+
 end Synchronization
 end RatebraidFormal

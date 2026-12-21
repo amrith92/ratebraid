@@ -57,3 +57,7 @@ run PairOwnership PairOwnership success
 run PairOwnership PairOwnershipBrokenEarlyRate Envelope
 run PairOwnership PairOwnershipBrokenCopyCredit Conservation
 run PairOwnership PairOwnershipBrokenDebitDenied Atomic
+run SharedPair SharedPair success
+run SharedPair SharedPairBrokenUnlockEarly Atomic
+run SharedPair SharedPairBrokenStaleEpoch CurrentEpoch
+run SharedPair SharedPairBrokenChargeDenied Conservation

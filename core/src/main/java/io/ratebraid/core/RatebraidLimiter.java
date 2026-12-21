@@ -842,6 +842,10 @@ public final class RatebraidLimiter {
         b.probe.resetCells();
         a.ledger.precompute(a.key, a.probe);
         b.ledger.precompute(b.key, b.probe);
+        // Both ledgers belong to this limiter and share its window.
+        // Only a later effective timestamp invalidates the precomputed epoch.
+        long sampled = now;
+        long epoch = a.ledger.epochAt(sampled);
         long retry;
         if (a.stripe < 0 && b.stripe >= 0) {
             a.ledger.acquireRoutePair();
@@ -854,9 +858,17 @@ public final class RatebraidLimiter {
         }
         try {
             now = b.ledger.effectiveNow(a.ledger.effectiveNow(now));
-            var grant = allocation.snapshot(now);
-            advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
-            advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
+            if (a.ledger.initialized() && b.ledger.initialized()) {
+                if (now != sampled) {
+                    epoch = a.ledger.epochAt(now);
+                }
+                a.ledger.advanceStatic(now, epoch, a.policyLedger.fixedStatic);
+                b.ledger.advanceStatic(now, epoch, b.policyLedger.fixedStatic);
+            } else {
+                var grant = allocation.snapshot(now);
+                advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
+                advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
+            }
             retry = Math.max(a.ledger.prepare(a.key, 0, 0, a.probe), b.ledger.prepare(b.key, 0, 0, b.probe));
             if (retry == 0) {
                 a.ledger.commit(a.key, a.probe);
