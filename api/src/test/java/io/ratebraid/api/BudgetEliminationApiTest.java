@@ -24,6 +24,19 @@ class BudgetEliminationApiTest {
     }
 
     @Test
+    void collapsedChildSharesItsRejectionWindowAcrossSessions() {
+        var gate = builder().withBudgetElimination().withPinnedRejection().build();
+        var first = gate.newAdmissionSession();
+        var second = gate.newAdmissionSession();
+        var request = new PolicyContext(null, "/", Map.of());
+        assertEquals(0, first.checkNanos(request, 0));
+        assertEquals(200_000_000L, second.checkNanos(request, 0));
+        assertEquals(1, first.checkNanos(request, 199_999_999L));
+        assertEquals(1, second.checkNanos(request, 3));
+        assertEquals(0, first.checkNanos(request, 200_000_000L));
+    }
+
+    @Test
     void facadePreservesLogicalPoliciesAndUsesOnlyConfiguredIds() {
         assertThrows(IllegalArgumentException.class, () -> builder().withPinnedWaitSpins(-1));
         assertThrows(IllegalArgumentException.class, () -> builder().withPinnedWaitSpins(1025));

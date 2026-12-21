@@ -489,4 +489,63 @@ theorem compiledEnvelope (charges caps rates : List Nat) (cap rate dt : Nat)
 #print axioms fullOwnerExchange
 #print axioms grantResetFloor
 
+/-- A static pinned denial uses a deficit in units of 10^-18 permits, including
+    both signed residue contributions. A successful reader observes the maximum
+    elapsed time before the first affordable instant. Its remaining wait agrees
+    exactly with recomputing the integer retry after the deferred refill. -/
+theorem pinnedRetry (missing rate elapsed : Nat) (hm : 0 < missing) (hr : 0 < rate)
+    (inside : elapsed < 1 + (missing - 1) / rate) :
+    let remaining := missing - elapsed * rate
+    0 < remaining ∧
+      1 + (remaining - 1) / rate = (1 + (missing - 1) / rate) - elapsed := by
+  have before := (retryMinimal missing rate hm hr).2 elapsed inside
+  have pos : 0 < missing - elapsed * rate := by omega
+  have orig := retryMinimal missing rate hm hr
+  have rest := retryMinimal (missing - elapsed * rate) rate pos hr
+  let d := 1 + (missing - 1) / rate
+  let r := 1 + (missing - elapsed * rate - 1) / rate
+  change 0 < missing - elapsed * rate ∧ r = d - elapsed
+  refine ⟨pos, ?_⟩
+  apply Nat.le_antisymm
+  · apply Nat.le_of_not_lt
+    intro bad
+    have short := rest.2 (d - elapsed) bad
+    have enough : missing ≤ d * rate := orig.1
+    have split : d * rate = (d - elapsed) * rate + elapsed * rate := by
+      rw [← Nat.add_mul, Nat.sub_add_cancel (Nat.le_of_lt inside)]
+    omega
+  · apply Nat.le_of_not_lt
+    intro bad
+    have shorter : r + elapsed < d := by omega
+    have short := orig.2 (r + elapsed) shorter
+    rw [Nat.add_mul] at short
+    have enough : missing - elapsed * rate ≤ r * rate := rest.1
+    omega
+
+/-- Refill observed by an in-window reader cannot saturate a bucket of
+    capacity at least one permit. Folding that refill into the next locked
+    operation preserves credit, even if that operation reaches saturation. -/
+theorem pinnedDrain (credit unit cap rate elapsed later : Nat)
+    (low : credit < unit) (fits : unit ≤ cap) (hr : 0 < rate)
+    (inside : elapsed < 1 + (unit - credit - 1) / rate) :
+    credit + elapsed * rate < unit ∧
+    min cap (min cap (credit + elapsed * rate) + later * rate) =
+      min cap (credit + (elapsed + later) * rate) := by
+  have short := (retryMinimal (unit - credit) rate (by omega) hr).2 elapsed inside
+  have h : credit + elapsed * rate < unit := by omega
+  refine ⟨h, ?_⟩
+  rw [Nat.min_eq_right (by omega : credit + elapsed * rate ≤ cap), Nat.add_mul, Nat.add_assoc]
+
+/-- The successful forward CAS adds two nonnegative signed longs. Its strict
+    precondition keeps the result below the wait and away from the closed tag. -/
+theorem pinnedCursor (seen step delay : Nat) (active : seen < delay)
+    (short : step < delay - seen) (bound : delay ≤ 1000000000000000000) :
+    seen + step < delay ∧ seen + step < 9223372036854775807 ∧
+      0 < delay - seen - step ∧ delay - seen - step = delay - (seen + step) := by
+  omega
+
+#print axioms pinnedRetry
+#print axioms pinnedDrain
+#print axioms pinnedCursor
+
 end RatebraidFormal

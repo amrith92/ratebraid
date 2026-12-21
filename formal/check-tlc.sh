@@ -34,3 +34,7 @@ run EscrowGate EscrowGateBrokenPublish Conservation
 run Incremental Incremental success
 run Incremental IncrementalBrokenDrain Conservation
 run Incremental IncrementalBrokenRefund Conservation
+run PinnedDenial PinnedDenial success
+run PinnedDenial PinnedDenialBrokenReuse Refinement
+run PinnedDenial PinnedDenialBrokenSkipDrain Refinement
+run PinnedDenial PinnedDenialBrokenIncludeEnd Refinement

@@ -9,7 +9,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * For other keys, every accepted permit is mirrored to all sketch rows,
  * including permits granted by an exact hot entry.
  * A cold key uses the minimum of its cells; collisions can only increase debt.
- * All accesses (including diagnostics) must hold lock.
+ * All ledger state except the published denial certificate requires the lock.
  */
 final class PermitLedger {
 
@@ -50,6 +50,7 @@ final class PermitLedger {
     private long fixedRate;
     private long fixedCap;
     private long fixedRemainder;
+    volatile PinnedDenial denial;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed, boolean fractional) {
         this.fixed = fixed;
@@ -122,6 +123,16 @@ final class PermitLedger {
     }
 
     long effectiveNow(long now) {
+        // Called with the lock held, including before selecting a common batch time.
+        // Replay the deferred refill once. No credit could have saturated before expiry.
+        PinnedDenial current = denial;
+        if (current != null) {
+            long observed = current.closeAndDrain();
+            denial = null;
+            if (observed != lastNanos) {
+                advanceFixed(observed, current.grant, 0);
+            }
+        }
         return initialized && now - lastNanos < 0 ? lastNanos : now;
     }
 
@@ -396,7 +407,9 @@ final class PermitLedger {
 
     long observations(long key) {
         if (pinned) {
-            return pinnedEpoch == observationEpoch ? pinnedCount : 0L;
+            PinnedDenial current = denial;
+            long epoch = current == null ? observationEpoch : Math.floorDiv(current.observedTime(), observationNanos);
+            return pinnedEpoch == epoch ? pinnedCount : 0L;
         }
         long min = Long.MAX_VALUE;
         for (int row = 0; row < salts.length; row++) {

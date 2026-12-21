@@ -44,6 +44,7 @@ public final class RatebraidLimiter {
     private final boolean emptyOnStart;
     private final boolean conservationLedger;
     private final boolean leasedQuota;
+    private final boolean pinnedRejection;
     // An elided parent is a virtual envelope, not an independently spendable
     // budget. Reserve its ID under the registry lock before exposing the lanes.
     private final HashSet<String> virtualParents = new HashSet<>();
@@ -71,6 +72,7 @@ public final class RatebraidLimiter {
         emptyOnStart = builder.emptyOnStart;
         conservationLedger = builder.conservationLedger;
         leasedQuota = builder.leasedQuota;
+        pinnedRejection = builder.pinnedRejection && conservationLedger && !leasedQuota && builder.escrowWorkers == 0;
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
@@ -95,6 +97,17 @@ public final class RatebraidLimiter {
             return checkEscrowSingle(policyLedger, escrow.currentWorker());
         }
         PermitLedger ledger = policyLedger.forKey(keyHash);
+        boolean eligible = pinnedRejection && ledger == policyLedger.pinned;
+        if (eligible) {
+            PinnedDenial current = ledger.denial;
+            if (current != null) {
+                long cached = current.retry(nowNanos);
+                if (cached > 0) {
+                    record(cached, estimator.recordWithoutWaiting(current.timeOf(cached)));
+                    return cached;
+                }
+            }
+        }
         ledger.acquire();
         long retry;
         long effectiveNow;
@@ -110,6 +123,8 @@ public final class RatebraidLimiter {
             retry = ledger.prepare(keyHash, rate, burst, ledger.singleProbe);
             if (retry == 0L) {
                 ledger.commit(keyHash, ledger.singleProbe);
+            } else if (eligible && retry != Long.MAX_VALUE) {
+                ledger.denial = new PinnedDenial(effectiveNow, retry, policyLedger.fixedStatic);
             }
         } finally {
             ledger.lock.unlock();
@@ -1226,6 +1241,7 @@ public final class RatebraidLimiter {
         private boolean gatedEscrow;
         private boolean incrementalEscrow;
         private boolean conservationLedger;
+        private boolean pinnedRejection;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
         private Duration rotationPeriod = Duration.ofSeconds(1);
@@ -1252,6 +1268,17 @@ public final class RatebraidLimiter {
             }
             pinnedWaitSpins = spins;
             return this;
+        }
+
+        /**
+         * Enable fixed-point accounting and lock-free rejection for already exhausted,
+         * static pinned single-budget checks. Grants and compositions still take locks.
+         * Leases, escrow and ordinary keyed budgets retain the normal decision path.
+         * User metrics callbacks remain synchronous.
+         */
+        public Builder withPinnedRejection() {
+            pinnedRejection = true;
+            return withConservationLedger();
         }
 
         /** Opt in to integer nano-permit accounting. Leased generations start empty. */

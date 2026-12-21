@@ -21,7 +21,7 @@ done
 
 ## Shared key
 
-The four implementations share one key across all threads in their own JVM. One case is fully funded.
+Each implementation shares one key across all threads in their own JVM. One case is fully funded.
 The other starts with a consumed one-per-day allowance. Each benchmark invocation checks the expected
 outcome and aborts on any mismatch. Compare successful and denied costs separately, including allocation
 per operation. Resilience4j refreshes periodically and serves only as a non-waiting single-key control.
@@ -56,3 +56,30 @@ The runner checks input hashes independently of decisions. Seeds determine the a
 Ratebraid also randomizes its internal cache and sketch salts in each JVM. Repeat the entire matrix in
 fresh processes and retain all samples, including runs with conservative rejections. A fixed input
 seed does not guarantee the same collision pattern. Avoid choosing the best run.
+
+## Pinned rejection under contention
+
+Use Java 21 and run the following commands from the root. Select four available physical cores on
+the same socket for the worker JVMs. The example uses Linux CPUs 1 through 4.
+
+```bash
+./gradlew :benchmarks:jmhJar
+jar=$(ls benchmarks/build/libs/*-jmh.jar)
+taskset -c 1-4 python3 benchmarks/pinned_contention.py "$jar" benchmarks/build/pinned 4
+taskset -c 1-4 java -jar "$jar" '.*CompetitiveRefillBenchmark.admission$' \
+  -t 4 -bm thrpt -tu s -f 5 -wi 2 -i 3 -w 500ms -r 500ms -prof gc -foe true \
+  -jvmArgsAppend '-Xms512m -Xmx512m -XX:+UseSerialGC' \
+  -rf json -rff benchmarks/build/pinned/refill.json
+```
+
+The script rotates four engines through five blocks of fresh JVMs. Each block includes funded and
+depleted outcomes for each engine, in separate processes. Sample latency and throughput run separately.
+The `ratebraid` arm uses the ordinary pinned fixed-point path. The `fast` arm enables
+`withPinnedRejection()`. The synchronized `exact` implementation is still available via JMH directly.
+The summary prints the engine, expected outcome and medians of fork p50, p99, p99.9 in ns, attempts
+per second and bytes per attempt from the throughput runs. Preserve the per-fork CSV, JSON and GC data.
+
+A second benchmark repeatedly spends the single permit and waits for the 100 µs refill. Inspect
+`allowed` and `denied` separately. This exercises certificate construction, invalidation and the
+ordinary grant path. Resilience4j resets at a period boundary. Its goodput can differ from continuous
+refill with a one-permit cap. No benchmark here measures downstream completion or open-loop tail latency.

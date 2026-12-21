@@ -3,6 +3,7 @@ package io.ratebraid.core.adaptive;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Local offered-demand EWMA with optional, expiring cluster hints. */
 public final class EwmaTrafficEstimator {
@@ -12,6 +13,7 @@ public final class EwmaTrafficEstimator {
     private static final long SAMPLE_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
     private static final long HINT_TTL_NANOS = Duration.ofSeconds(10).toNanos();
 
+    private final ReentrantLock sampling = new ReentrantLock();
     private final LongAdder pendingPermits = new LongAdder();
     private volatile long lastSampleNanos;
     private volatile long hintNanos;
@@ -35,25 +37,50 @@ public final class EwmaTrafficEstimator {
         return state;
     }
 
-    public synchronized AdaptiveState ingestClusterEstimate(double clusterQps, long nowNanos) {
-        if (!Double.isFinite(clusterQps) || clusterQps <= 0d) {
-            throw new IllegalArgumentException("cluster QPS must be finite and positive");
+    /** Count one offered request. An in-progress telemetry flush can finish the sample. */
+    public AdaptiveState recordWithoutWaiting(long nowNanos) {
+        if (due(nowNanos) && sampling.tryLock()) {
+            try {
+                flushSamples(nowNanos);
+            } finally {
+                sampling.unlock();
+            }
         }
-        flushSamples(nowNanos);
-        if (!hasHint || nowNanos - hintNanos >= 0L) {
-            clusterHint = hasHint ? smooth(clusterHint, clusterQps) : clusterQps;
-            hasHint = true;
-            hintNanos = nowNanos;
-            publish(state.localQps(), nowNanos);
-        }
+        pendingPermits.increment();
         return state;
     }
 
+    public AdaptiveState ingestClusterEstimate(double clusterQps, long nowNanos) {
+        if (!Double.isFinite(clusterQps) || clusterQps <= 0d) {
+            throw new IllegalArgumentException("cluster QPS must be finite and positive");
+        }
+        sampling.lock();
+        try {
+            flushSamples(nowNanos);
+            if (!hasHint || nowNanos - hintNanos >= 0L) {
+                clusterHint = hasHint ? smooth(clusterHint, clusterQps) : clusterQps;
+                hasHint = true;
+                hintNanos = nowNanos;
+                publish(state.localQps(), nowNanos);
+            }
+            return state;
+        } finally {
+            sampling.unlock();
+        }
+    }
+
+    private boolean due(long nowNanos) {
+        return !initialized || nowNanos - lastSampleNanos >= SAMPLE_INTERVAL_NANOS
+                || (hasHint && nowNanos - hintNanos >= HINT_TTL_NANOS);
+    }
+
     private void maybeFlush(long nowNanos) {
-        if (!initialized || nowNanos - lastSampleNanos >= SAMPLE_INTERVAL_NANOS
-                || (hasHint && nowNanos - hintNanos >= HINT_TTL_NANOS)) {
-            synchronized (this) {
+        if (due(nowNanos)) {
+            sampling.lock();
+            try {
                 flushSamples(nowNanos);
+            } finally {
+                sampling.unlock();
             }
         }
     }

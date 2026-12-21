@@ -59,7 +59,9 @@ public final class Ratebraid {
         if (builder.pinnedWaitSpins >= 0) {
             engineBuilder.withPinnedWaitSpins(builder.pinnedWaitSpins);
         }
-        if (builder.conservationLedger) {
+        if (builder.pinnedRejection) {
+            engineBuilder.withPinnedRejection();
+        } else if (builder.conservationLedger) {
             engineBuilder.withConservationLedger();
         }
         if (builder.incrementalEscrow) {
@@ -177,6 +179,7 @@ public final class Ratebraid {
         private long escrowReclaim;
         private boolean adaptiveEscrow;
         private boolean conservationLedger;
+        private boolean pinnedRejection;
         private boolean eliminateBudgets;
         private boolean conservationEscrow;
         private boolean coalescedEscrow;
@@ -266,6 +269,17 @@ public final class Ratebraid {
          */
         public Builder withBudgetElimination() {
             eliminateBudgets = true;
+            return withConservationLedger();
+        }
+
+        /**
+         * Enable fixed-point accounting and lock-free rejection for already exhausted,
+         * static pinned single-budget checks. Grants and compositions still take locks.
+         * Leases, escrow and ordinary keyed budgets retain the normal decision path.
+         * User metrics callbacks remain synchronous.
+         */
+        public Builder withPinnedRejection() {
+            pinnedRejection = true;
             return withConservationLedger();
         }
 

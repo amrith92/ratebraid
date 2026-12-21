@@ -244,3 +244,37 @@ abort. Removing the selected peer drain or refunding a committed loan
 violates conservation. The model assumes one coordinator and projects
 a failed sibling as an abort. It does not model JVM memory ordering,
 lease installation or a complete Java refinement.
+
+## Pinned rejection
+
+Enable `withPinnedRejection()` on the core or API builder. This opts into fixed-point accounting.
+The shortcut applies to one static pinned key, including a plan reduced to one physical budget.
+Leased allocations, worker escrow, ordinary keyed storage and multi-budget decisions retain their
+locked implementations. The reference gateway's combined route and source check stays atomic.
+
+The first locked finite denial publishes an object containing the effective time, exact delay,
+immutable grant and a zero offset. No grant is cached. Until that delay expires, a reader advances
+the offset with compare-and-set, or reads the current offset for stale calls. Each hit counts as
+one offered and blocked request. The decision is lock-free while the interval is valid. It can
+retry after contention. User callbacks and outer lifecycle locks have their own progress guarantees.
+
+Every locked writer closes the object with an atomic exchange before choosing a common transaction
+time. A writer advances the ledger once to the final observed time. A late CAS on the retired object
+fails. Each publication has a distinct identity, including at the same timestamp. Equality with the
+deadline goes through ordinary admission. Nano-time differences require less than half the signed
+clock cycle between successive observations. The implementation never orders absolute deadlines.
+One new certificate and its atomic offset are allocated per published interval. Short alternating
+grant and denial intervals can therefore cost more than sustained rejection.
+
+In the Lean module, `pinnedRetry` proves exact residual retry for every positive deficit and rate.
+`pinnedDrain` shows why refill can be deferred through any denied prefix without losing saturation.
+`pinnedCursor` bounds the signed offset update. The proofs assume the locked ledger's integer
+deficit and the Java atomic operations' specified semantics. They do not verify JVM bytecode.
+
+The TLC model `PinnedDenial` checks two readers, delayed CAS, stale timestamps, partial admission
+failure and a writer against an eager reference clock. The bounded scenario has six ticks after
+time zero, one permit worth five units, two units per tick and three locked transitions. Mutations
+that recycle the object, skip draining or include the expiry instant must violate refinement.
+Run the normal Lean and TLC commands for this directory. Java tests compare every retry with the
+locked implementation, exercise wrap and fractional rates, and hold the ledger lock while a
+separate reader completes a denial.

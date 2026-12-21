@@ -18,7 +18,7 @@ import java.util.function.BooleanSupplier;
 /** Contended, non-waiting single key. Compare only the two stable outcomes. */
 @State(Scope.Benchmark)
 public class CompetitiveBenchmark {
-    @Param({"ratebraid", "bucket4j", "resilience4j", "exact"})
+    @Param({"ratebraid", "fast", "bucket4j", "resilience4j", "exact"})
     public String engine;
     @Param({"true", "false"})
     public boolean allow;
@@ -28,10 +28,20 @@ public class CompetitiveBenchmark {
     public void setup() {
         int capacity = allow ? 1_000_000_000 : 1;
         Duration period = allow ? Duration.ofSeconds(1) : Duration.ofDays(1);
-        check = switch (engine) {
-            case "ratebraid" -> {
-                var limiter = RatebraidLimiter.builder().withPolicies(List.of()).withConservationLedger().build();
-                double rate = capacity / (double) period.toSeconds();
+        check = create(engine, capacity, period, capacity / (double) period.toSeconds());
+        if (!check.getAsBoolean()) {
+            throw new AssertionError("expected a full bucket");
+        }
+    }
+
+    static BooleanSupplier create(String engine, int capacity, Duration period, double rate) {
+        return switch (engine) {
+            case "ratebraid", "fast" -> {
+                var builder = RatebraidLimiter.builder().withPolicies(List.of()).withConservationLedger();
+                if (engine.equals("fast")) {
+                    builder.withPinnedRejection();
+                }
+                var limiter = builder.build();
                 var budget = limiter.bindPinned(new LimitPolicy("route", rate, capacity, 1), 1);
                 yield () -> budget.checkNanos(1, System.nanoTime()) == 0;
             }
@@ -45,9 +55,6 @@ public class CompetitiveBenchmark {
             case "exact" -> new Exact(capacity, period.toNanos() / capacity);
             default -> throw new IllegalArgumentException(engine);
         };
-        if (!check.getAsBoolean()) {
-            throw new AssertionError("expected a full bucket");
-        }
     }
 
     @Benchmark
