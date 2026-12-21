@@ -118,6 +118,7 @@ public final class CompetitiveReplay {
         int granted = 0, good = 0, missed = 0, forbidden = 0;
         long balance = BURST * SECOND;
         long hash = 0;
+        long arrivals = 0;
         int users = keys / 10;
         for (int i = 0; i < count; i++) {
             boolean legitimate = i % 10 == 0;
@@ -128,6 +129,7 @@ public final class CompetitiveReplay {
             };
             long now = SECOND + 50_000L * i;
             long key = (id + 1L) * 0x9e3779b97f4a7c15L;
+            arrivals = arrivals * 31 + key;
             long start = System.nanoTime();
             boolean admitted = gate.admit(key, now);
             elapsed[i] = System.nanoTime() - start;
@@ -159,10 +161,10 @@ public final class CompetitiveReplay {
         Arrays.sort(elapsed);
         Arrays.sort(success, 0, granted);
         System.out.println("engine,shape,attempts,keys,seed,allowed,legitimateAllowed,legalDenied,forbidden,"
-                + "p99Ns,allowedP99Ns,heapDelta,decisionHash");
-        System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n", engine, shape, count, keys, seed,
+                + "p99Ns,allowedP99Ns,heapDelta,decisionHash,inputHash");
+        System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n", engine, shape, count, keys, seed,
                 granted, good, missed, forbidden, elapsed[(int) ((count * 99L - 1) / 100)],
-                granted == 0 ? -1 : success[(int) ((granted * 99L - 1) / 100)], retained, hash);
+                granted == 0 ? -1 : success[(int) ((granted * 99L - 1) / 100)], retained, hash, arrivals);
         if (forbidden != 0 || (!engine.equals("ratebraid") && missed != 0)) {
             throw new AssertionError("contract violation");
         }
