@@ -1,17 +1,21 @@
 # Ratebraid
 
-Ratebraid is an embedded Java 17+ admission-control library for high-cardinality
-traffic. It enforces independent aggregate, tenant, account, source or other
-budgets in **one all-or-nothing decision**, with bounded generic identity state
-and optional fixed deployment-wide quota shares. Decisions are local to the JVM:
-no network or external datastore is required. The long-tail ledger trades
-exactness for conservative denials; it does not forget outstanding debt on
-eviction.
+Ratebraid is a Java 17+ library that helps a service decide **whether a request
+may start work now**. For example, a checkout request might need to fit within
+the total checkout capacity, its customer's allowance, and its account's
+allowance. Ratebraid checks these separate budgets together and spends permits
+only if all allow the request.
 
-Use it when overlapping policy constraints, unpredictable identity cardinality
-and local enforcement matter together. For simple exact buckets, fully pooled
-global counters, queueing or adaptive concurrency, other tools may be a better
-fit. See [comparison and selection guide](docs/COMPARISON.md).
+It runs inside the JVM rather than calling a remote quota service for every
+decision. For services with many changing identities, it bounds the memory
+used by the limiter, with a deliberate trade-off: some requests may be denied
+that a fully exact unbounded limiter would admit. For deployments across
+several servers, it can enforce fixed, independent shares of one total quota.
+
+Start with [concepts](docs/CONCEPTS.md) or the [use cases](docs/USE_CASES.md).
+For simple exact buckets, fully pooled global counters, queueing or adaptive
+concurrency, other tools may be a better fit. See the
+[comparison and selection guide](docs/COMPARISON.md).
 
 ![Ratebraid request flow: match independent route, account and source budgets; admit atomically only if every budget allows; state remains bounded and local](docs/assets/ratebraid-architecture.svg)
 

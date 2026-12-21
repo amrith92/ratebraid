@@ -1,95 +1,170 @@
 # Ratebraid concepts
 
-Ratebraid is an embedded admission controller. It decides whether a request may
-start work now, using independently configured budgets. It does not identify
-attackers, queue work, or limit how many requests are already running.
+Imagine a checkout service that can safely begin 500 requests per second.
+A single customer should not be able to use its entire capacity, and a surge
+from many new clients should not make the rate limiter itself run out of memory.
 
-For deployment patterns see [use cases](USE_CASES.md). For trade-offs against
-exact buckets, proxies, shared quota stores and feedback-based overload
-controllers see [comparison](COMPARISON.md).
+Ratebraid helps decide **whether a request may start work now**. You run it
+inside your Java service, before calling a database, another API or performing
+other costly work. It is an admission controller: it only decides whether work
+can start. It does not identify attackers, queue requests or limit how many
+requests are already running.
 
 ## Rate, burst and admission
 
-A token bucket has a refill rate and a maximum balance (burst). A standalone
-budget of 100 permits/s with burst 20 can admit 20 simultaneous requests from a
-full bucket. Once depleted, it earns approximately one permit every 10 ms; idle
-capacity accumulates only up to 20. Rate limits govern arrivals, not the duration
-or success of admitted work.
+Think of a budget as a bucket containing permits. Starting one request costs one
+permit. The bucket fills gradually up to a maximum balance.
 
-`checkNanos` spends permits on success and returns zero. A positive result means
-admission was denied; its retry delay is advisory, not a reservation. Static
-multi-member plans start empty by default, avoiding a new startup burst.
+| Setting | Example | Meaning |
+| --- | ---: | --- |
+| Rate | 100 permits/s | Earn about one new permit every 10 ms. |
+| Burst | 20 permits | At most 20 permits can accumulate when idle. |
+
+If the bucket is full, 20 requests can start immediately. While the bucket is
+empty, Ratebraid denies additional requests; callers may retry later after
+permits replenish. This mechanism is called a token bucket. It limits the rate
+of starts; it does not promise how quickly or successfully the work completes.
+
+Ratebraid's `checkNanos` returns zero when it admits a request and spends its
+permits. If it returns a positive value, the request is denied; that value is
+an estimate of how long to wait before attempting the check again, not a
+reservation. For fixed multi-member plans (described below), budgets start
+empty by default so a process restart cannot grant a fresh burst.
 
 ## Independent budgets, one decision
 
-Imagine a checkout API with an aggregate ceiling of 500/s, a per-source ceiling
-of 25/s and a per-account ceiling of 5/s. These are three separate policies:
-`keyBy: [policy]`, `keyBy: [ip]`, and `keyBy: ['attribute:account']` respectively.
-A request must pass all applicable budgets. If its account budget is empty,
-no source or aggregate token is spent. This is different from a composite
-`(route, account, IP)` key, which would permit each combination its own quota.
+Return to the checkout service. We might choose three limits:
 
-Match predicates select *when* a policy applies; key dimensions select *whose*
-budget it uses. Use server-authenticated account identities and canonical source
-addresses; never accept a classification or quota owner directly from a client.
-See [policy configuration](POLICY_REFERENCE.md) and [a runnable example](GETTING_STARTED.md).
+| Budget | Who shares it? | Rate/s | Burst |
+| --- | --- | ---: | ---: |
+| Service | All checkout requests | 500 | 100 |
+| Account | Each signed-in account separately | 5 | 10 |
+| Source | Each caller IP separately | 25 | 50 |
+
+The same request belongs to all three budgets. If its account has run out of
+permits, it must be denied even if the service and source still have permits.
+Those other permits should remain available for another request. Ratebraid
+checks all the applicable budgets and charges all of them only if every budget
+allows the request; this is **atomic admission**.
+
+A *policy* describes when a budget applies and whose usage it tracks. Consider
+the checkout route:
+
+- `match: {route: '/checkout'}` selects the requests the policy applies to.
+- `keyBy: [policy]` defines one budget shared by every matching request.
+- `keyBy: ['attribute:account']` defines a separate budget for every account
+  ID supplied by your application. An attribute is a named value attached to
+  the request context.
+- `keyBy: [ip]` defines a separate budget for each source IP.
+
+These are three independent policies, not a single bucket for each possible
+account/IP combination. The latter could give an account a fresh budget
+whenever the IP changes. The [getting started guide](GETTING_STARTED.md)
+shows the full policy and Java code.
+
+The application must supply reliable identities. Derive the account from the
+authenticated session, not a claimed account ID in a header; resolve addresses
+through trusted proxies. Ratebraid enforces the budgets selected by those
+inputs, but does not authenticate the inputs itself. See
+[policy configuration](POLICY_REFERENCE.md).
 
 ## Bounded state for many identities
 
-An exact per-identity map grows with the number of identities it remembers.
-Ratebraid uses a bounded, striped debt ledger for generic keys and an exact hot
-cache for resident keys. Shared sketch cells conservatively represent debt;
-collisions can deny a request that an unbounded exact reference would allow.
-They must not create extra permits. Wider sketches trade memory for fewer
-conservative denials; more hot entries trade memory for residency.
+To enforce a per-account budget, a limiter must remember how much each account
+has recently spent, or its outstanding usage (often called *debt*). A busy
+account should not receive a fresh burst just because the limiter stops
+remembering it. A conventional exact map grows with the number of identities
+it retains.
 
-Canonical aggregate budgets can use an exact pinned scalar path. Do not confuse
-bounded generic state with perfectly exact per-key fairness. The
-[cardinality experiment](BENCHMARKS.md#bounded-high-cardinality-state) measures
-this trade-off over a million distinct keys.
+Ratebraid bounds the size of that memory instead. It keeps exact entries for
+frequently used identities (the **hot cache**) and a shared table of recent
+usage for other identities (the **sketch**). When an identity leaves the cache,
+its outstanding usage is still represented in the sketch. A cached entry can
+inherit conservative debt when first promoted from the sketch.
+
+Different identities can map to the same cells. Such a collision can make the
+limiter more restrictive and deny a request an exact, unbounded implementation
+would allow; this is a **conservative denial**. Collisions must not create
+additional permits. A wider sketch uses more memory to reduce collisions; a
+larger hot cache keeps more identities exact while resident.
+
+A shared service-wide budget can follow a separate exact path rather than
+being approximate. The [cardinality experiment](BENCHMARKS.md#bounded-high-cardinality-state)
+shows measured memory and conservative denials over a million distinct keys.
 
 ## Three levels of isolation
 
-1. **Budget composition:** a route-wide limit protects total work, while per-source
-   and per-account limits constrain individual demand.
-2. **Regional entitlement:** three JVMs in Google Cloud regions `asia-south1` and
-   `asia-south2` can hold 50%, 30% and 20% of a common budget. Each live member has
-   a unique identity, fixed allocation and independent local state. No request
-   or traffic spike can give a member another member's reserved quota. A trusted
-   external allocator is optional for leased downward adjustments within ceilings.
-3. **Traffic lanes:** reserve independent aggregate capacity for a trusted class,
-   such as verified sessions. Shared/excess capacity is explicit. Anonymous
-   legitimate and abusive requests with indistinguishable signals compete; the
-   limiter is not a classifier. The [goodput experiments](BENCHMARKS.md#protect-goodput-under-floods)
-   demonstrate the benefit and the effect of classification leakage.
+The next three patterns are useful when one activity should not take all
+another activity's capacity.
 
-These levels can be composed. If a global class is partitioned across members,
-its local share is still bounded by the regional plan. A deployment must fence
-old owners before activating replacements. Static mode does not perform live
-quota transfer or cross-region borrowing.
+**1. Different budgets for the same request.** The checkout example protects
+the entire service while also controlling each account and source. An account
+limit is a maximum, not a promise that the account will always receive that
+rate if the service-wide capacity is exhausted.
+
+**2. Fixed shares across servers.** Suppose three Java processes (called
+*members*) in Google Cloud regions `asia-south1` and `asia-south2` share one
+1,000/s quota. Give them 50%, 30% and 20%. Each runs its own gate and enforces
+500/s, 300/s or 200/s respectively. No remote call is needed to check a
+request, and a busy server cannot spend a quiet server's reserved permits.
+This is called static quota allocation. All live members must have unique
+identities and use the same plan. An old member must be stopped from admitting
+work before a replacement can take its share (called *fencing*). Idle capacity
+can be stranded; static mode does not borrow or transfer it automatically.
+An optional authenticated external allocator can issue time-limited grants
+(*leases*) below each member's fixed ceiling.
+
+**3. Separate capacity for traffic groups.** Imagine a password-reset
+service that recognizes requests from a securely validated existing device or
+session, and labels the others anonymous. The application, not the limiter,
+makes that classification. Reserve some of the route's rate/burst for each
+group. Ratebraid calls this a partition, or separate **traffic lanes**. A flood
+in the anonymous lane cannot directly spend the verified lane's permits;
+legitimate anonymous requests still compete with abusive requests that look
+the same. Incorrectly trusting abusive requests can also exhaust the protected
+lane. The [goodput experiments](BENCHMARKS.md#protect-goodput-under-floods)
+measure this trade-off.
+
+These approaches can be combined. For example, split a regional allocation into
+live and background-work lanes, then apply per-account limits to eligible
+requests. Each class remains bounded by its member's fixed share. Other
+budgets shared between classes can still affect isolation. The
+[use cases](USE_CASES.md) show complete configurations.
 
 ## Contention within a JVM
 
-An aggregate may become a hot shared budget under concurrency. The ordinary
-admission path is the default; optional adaptive local permit escrow divides
-existing aggregate credits into bounded worker-local balances. When needed,
-workers reclaim credits and can adapt future refill ownership using committed
-admissions. No worker receives new global permits. Keyed state remains shared;
-all applicable budgets are checked atomically, including mixed paths.
+A single service-wide budget can become busy when many application threads
+try to spend permits simultaneously. The ordinary admission path is the
+default.
 
-Escrow is experimental and useful only when profiling shows aggregate contention.
-Small bursts default to the scalar path. See [escrow design](LOCAL_PERMIT_ESCROW.md)
-and the [measured trade-offs](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity).
+An optional experimental mechanism, **local permit escrow**, divides that
+same budget among workers within one Java process so they can use reserved
+permits locally. A worker can reclaim idle permits or adapt ownership of
+future refill according to admitted work. It never increases the total
+number of available permits. Per-key state stays shared, and admission
+still checks all applicable budgets together.
+
+Escrow is useful only when profiling demonstrates contention at an aggregate
+budget. Small bursts default to the shared scalar path.
+See [escrow design](LOCAL_PERMIT_ESCROW.md) and its
+[measured trade-offs](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity).
 
 ## Read the evidence correctly
 
-- **Safety:** admitted requests must fit every applicable exact budget.
-- **Reference fidelity:** total admitted permits versus an exact oracle using the
-  same quotas. Legitimate goodput can be low even when reference fidelity is high.
-- **Legitimate goodput:** admitted legitimate requests divided by offered
-  legitimate requests. Admission is not downstream success.
-- **Allocation and operation latency:** measured with JMH; they do not include
-  network, application processing or queue latency.
+When evaluating a limiter, it helps to distinguish several measurements:
 
-Continue with [getting started](GETTING_STARTED.md), [tuning](TUNING_GUIDE.md),
-[production deployment](PRODUCTION_GUIDE.md) and [algorithmic guarantees](ALGORITHMIC_DESIGN.md).
+- **Safety:** whether each admission fits every applicable exact budget.
+- **Reference fidelity:** total admissions compared with a reference
+  implementation using exact state and the same policies. High fidelity
+  does not imply high legitimate goodput.
+- **Legitimate goodput:** admitted legitimate requests divided by all offered
+  legitimate requests. An admitted request may still fail downstream, so
+  measure actual successful service work separately.
+- **Allocation and operation latency:** memory allocated per operation and
+  time spent by the limiter, measured with JMH in the release experiments.
+  These do not include network time, application work or queueing.
+
+Continue with [getting started](GETTING_STARTED.md), [use cases](USE_CASES.md),
+[comparison](COMPARISON.md), [tuning](TUNING_GUIDE.md) and
+[production deployment](PRODUCTION_GUIDE.md). For implementation details see
+[algorithmic guarantees](ALGORITHMIC_DESIGN.md).

@@ -5,15 +5,21 @@ title: Comparison
 
 # Choosing Ratebraid vs other limiters and admission controllers
 
-Ratebraid 1.0.0 is an **embedded, bounded-state, multi-budget arrival admission
-library for Java services**. Its distinctive combination is:
+Ratebraid 1.0.0 is a Java library that decides whether a request may begin
+work. For example, a request may need capacity from a service-wide budget,
+a customer's budget and an account's budget. Ratebraid's distinctive
+combination is:
 
-- One transactional decision over independently keyed budgets (for example,
-  service-wide, per tenant, and per account), with no permit charges on denial.
-- Bounded generic identity state, trading exact long-tail decisions for
-  conservative denials rather than silently forgetting debt.
-- Local enforcement with optional fixed per-member entitlement and trusted-class
-  reservations; no remote call in the check path.
+- It checks all applicable budgets together. If one is exhausted, none is
+  charged (atomic admission).
+- It limits the memory used to track many changing identities. The trade-off
+  is that it may deny some requests that an exact, unbounded limiter would
+  admit (conservative denials).
+- Instances make decisions inside the JVM; optional fixed quota shares across
+  instances and reserved capacity for trusted traffic groups protect each
+  group's allocation, without a remote call on each check.
+
+See [concepts](CONCEPTS.md) for how these mechanisms work.
 
 None of these mechanisms individually makes every workload faster or fairer
 than another limiter. This guide compares contracts and deployment models, not

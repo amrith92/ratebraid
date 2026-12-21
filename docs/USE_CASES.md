@@ -5,40 +5,91 @@ title: Use cases
 
 # Use cases: admission before expensive work
 
-Ratebraid is useful when a service needs to control **who may start work, how
-often, and within whose share of capacity**. A request may have to satisfy
-several overlapping constraints, even while its identity population changes
-rapidly. The limiter lives inside the JVM, close to trusted business metadata.
+Every service has a limit to the amount of work it can safely start: a database
+has finite throughput, an SMS provider has a quota, and a search engine has
+limited processing capacity. Ratebraid answers a straightforward question
+**before that work begins: should this request be allowed now?**
 
-These are deployment exemplars using the released 1.0.0 policy and facade
-contracts, not customer case studies or measured production outcomes.
-Rates and bursts are illustrative; each YAML block is an independent policy
-file. Except where a member plan is specified, assume one long-lived,
-standalone gate. For syntax and integration see
-[getting started](GETTING_STARTED.md) and [policy reference](POLICY_REFERENCE.md).
+A few ideas appear throughout these examples:
+
+- A **budget** limits how often work can start. A rate of 10/s replenishes
+  ten permits per second; a burst of 20 allows up to 20 immediate starts
+  from a full budget. Each admitted request spends one permit.
+- A **policy** describes which requests use a budget and who shares it.
+  A service-wide budget is shared by everyone; a per-account budget is
+  separate for each account.
+- If more than one budget applies, the request must pass them all. If any
+  cannot afford the request, Ratebraid denies it without charging the
+  others. This is called **atomic admission**.
+- Sometimes a group of requests needs capacity that other groups cannot
+  consume. A **partition** splits one budget into separate shares.
+
+The library runs inside your Java application (a **gate** in the examples).
+Each YAML block is a separate configuration for one long-lived gate, unless
+a multi-member deployment is explicitly shown. Numbers are illustrative,
+using the released 1.0.0 policy and API contracts, not customer results.
+
+The examples introduce the policy fields as they are needed. See
+[concepts](CONCEPTS.md) for more detail or
+[getting started](GETTING_STARTED.md) for an executable integration.
 
 ## Choose a use case
 
 | Situation | What to enforce | Where to put Ratebraid |
 | --- | --- | --- |
-| Password reset or OTP abuse | Route ceiling, trusted-class reserve, per-source/target limits | After cheap classification, before lookup, mail or SMS |
-| Multi-tenant SaaS or marketplace | Service, tenant and account budgets in one decision | After identity resolution, before database or search work |
-| Public search with high identity churn | Route cap and bounded per-client debt | Before expensive search/fan-out |
-| Multi-region shared dependency | Non-overlapping member entitlements | In each participating JVM, before calls to the dependency |
-| Outbound provider quota | Provider-wide and tenant-specific attempt limits | Before every actual outbound attempt |
-| Live traffic vs background exports | Independent class reservations plus concurrency control | Before expensive work starts, in both execution paths |
+| Password reset or OTP abuse | Keep known, trusted users productive during a flood of other requests | Before account lookup, email or SMS |
+| Multi-tenant SaaS or marketplace | Limit total database use and each customer's use | After identifying the customer, before database work |
+| Public search with many changing client IDs | Limit overall search work without storing a bucket for every visitor forever | Before running a search |
+| Multi-region shared dependency | Split one service-wide quota safely across servers | In each participating JVM, before the dependency call |
+| Outbound provider quota | Include every call and retry in a shared partner quota | Before the outbound attempt |
+| Live traffic vs background exports | Keep background work from taking all live capacity | Before either type of work begins |
 
 ## Keep account recovery available during anonymous saturation
 
-**Problem.** An account-recovery endpoint has a finite downstream lookup and
-notification budget. A source-address limiter alone cannot cap the sum of
-requests from many sources; an undifferentiated route cap protects capacity
-but lets all callers compete for the same permits.
+**The problem.** An account-recovery endpoint sends password-reset emails or
+SMS messages. Suppose the system can safely begin 1,000 recovery requests per
+second. Limiting each IP address helps when one caller sends too much traffic,
+but it does not limit the total from many different addresses. A single shared
+limit of 1,000/s protects the system, but a flood can use all of it before a
+legitimate user gets a chance.
 
-**Policy.** Suppose recovery can sustain 1,000 starts/s and a burst of 200.
-Reserve 800/s (burst 160) for a trustworthy verified recovery class and
-200/s (burst 40) for everyone else. Add anonymous source and target limits
-without introducing a shared budget that could consume the verified reserve.
+**Step 1 — Give each group its own capacity.** Suppose your application can
+recognize some recovery attempts from a previously established, securely
+validated device or session. Call those requests `verified`; call all the
+remaining requests `anonymous`. These are labels chosen by your application,
+not a judgment that a person is good or bad. Someone who simply enters an
+account name has not proved that they own the account.
+
+The application passes its chosen label to Ratebraid as a request attribute
+named `trustedClass`. An attribute is just a named value attached to the
+request context. Ratebraid uses it to choose one of two separate budgets
+(also called **traffic lanes**):
+
+| Group | Rate | Burst |
+| --- | ---: | ---: |
+| Verified recovery | 800/s | 160 |
+| Anonymous recovery | 200/s | 40 |
+| Total | 1,000/s | 200 |
+
+A request spends capacity from its own lane, not the other one. The division
+is called a partition. It means that anonymous requests cannot use the
+verified lane, even when their own lane is full.
+
+**Step 2 — Add narrower limits for anonymous requests.** The route-wide
+partition protects the service; two smaller budgets reduce repeated work
+against the same source or recovery target. A *source* is the caller's IP
+address. A *target* is the account that the caller is trying to recover,
+not necessarily an account the caller owns.
+
+- Limit each anonymous source to 20 requests/s (burst 20).
+- Limit each anonymous recovery target to 0.1 requests/s (burst 2), which
+  replenishes one permit every ten seconds. This restricts repeated attempts
+  directed at the same account.
+
+All applicable budgets must agree before starting work. Here is the complete
+configuration. The `partition` selects the group; `match` selects which requests
+a rule applies to; `keyBy` says whether the budget is shared or belongs to each
+source or target.
 
 ```yaml
 policies:
@@ -68,15 +119,30 @@ policies:
     keyBy: ['attribute:recoveryTarget']
 ```
 
-The application must always emit `trustedClass` as either verified or anonymous
-(default anonymous), based on authenticated, server-validated evidence such as
-a trustworthy pre-existing device/session association. A claimed account name
-is not verification. Missing/unknown class still uses the partition fallback,
-but would not match the anonymous-only keyed rules; normalize it before the
-check. Use a canonical, privacy-preserving target identifier derived by the
-server, resolve source addresses only through trusted proxies, and preserve
-non-enumerating responses. If there is no trustworthy class signal, use a shared
-route limit and do not claim protected-user isolation.
+**What happens to an individual request?** A caller with no verified session
+asks to reset an account. The application marks the request anonymous, supplies
+the caller's IP and an account identifier, then calls Ratebraid. The recovery
+work begins only if the anonymous lane, source budget and target budget all
+have a permit. If the target budget is empty, none of the three is charged.
+
+A request with a verified class label uses the verified lane instead. In this
+example it does not match either anonymous-only rule.
+
+**A note on integration.** The application, not Ratebraid, determines which
+class a request belongs to. Before calling the limiter:
+
+| Request value | How the application supplies it |
+| --- | --- |
+| `trustedClass` | Set to `verified` only after validating a trustworthy pre-existing device/session association on the server; otherwise explicitly set `anonymous`. A missing or unexpected label falls into the anonymous partition but would not match the two rules requiring an exact anonymous label. Always normalize it first. |
+| `recoveryTarget` | Derive a stable, opaque identifier from the normalized recovery target on the server, using a privacy-preserving transformation (for example, a secret-keyed hash). Equivalent account identifiers should use the same budget; avoid exposing raw identifiers in logs or metrics. |
+| Client IP | Use the remote address or forwarded address supplied by an explicitly trusted proxy; do not trust a client-supplied forwarding header. |
+
+Keep the recovery response generic so that callers cannot learn whether an
+account exists. If your application cannot reliably distinguish a verified
+class, use a single shared route limit instead: Ratebraid cannot infer who
+deserves the protected lane.
+
+**Step 3 — See how the capacity split works.**
 
 | Offered steady demand (illustrative) | Verified maximum admits/s | Anonymous maximum admits/s |
 | --- | ---: | ---: |
@@ -84,33 +150,60 @@ route limit and do not claim protected-user isolation.
 | Verified 300/s, anonymous 40,000/s | 300 | 200 |
 | Verified 900/s, anonymous 0/s | 800 | 0 |
 
-These are upper bounds ignoring initial burst, keyed limits and collisions, not
-predictions or guarantees of successful work. Unused lane capacity is not
-automatically lent. Anonymous legitimate users can still be starved by
-indistinguishable abuse, and compromised verified signals can exhaust the
-verified lane. Add verified-specific target controls if necessary and enforce
-notification abuse controls independently.
+The table shows upper bounds on admitted starts at a steady rate, not
+predictions of successful recovery. It leaves out short bursts, additional
+source/target limits and possible conservative denials. Notice that the third
+row admits at most 800 verified requests/s even when the anonymous lane is
+idle: unused capacity is not automatically lent between lanes.
 
-**Evidence and acceptance.** In the separate
-[release lane replay](BENCHMARKS.md#protect-goodput-under-floods), with a synthetic
-eligibility signal covering 95% of legitimate work, shared-only admitted 0.84%
-of offered legitimate work; reserved lanes admitted 94.32%. With 0.5% abusive
-eligibility leakage, shared/excess goodput fell to 51.24%. This is a synthetic
-in-process comparison with different lane settings, not this YAML's result.
-Measure actual recovery completions by class, leakage, notification saturation
-and denied legitimate users; put WAF/network protection and resource bulkheads
-around the application. See [anonymous goodput](ANONYMOUS_GOODPUT.md).
+**What this does not solve.** Legitimate anonymous users still compete with
+abusive requests that look the same. If abusive callers qualify as verified,
+they can consume the verified lane. Apply separate verified-target controls
+if appropriate, and retain independent protections against notification abuse.
+
+**Measured evidence.** In the separate
+[release experiment](BENCHMARKS.md#protect-goodput-under-floods), an artificial
+trust signal marked 95% of legitimate requests as eligible for the protected
+lane. A single shared budget admitted just 0.84% of the offered legitimate
+requests, compared with 94.32% using reserved lanes. When 0.5% of abusive
+requests were also marked eligible, the separate shared/excess configuration
+admitted 51.24% of legitimate work. These are synthetic in-process results with
+different lane settings, not measured outcomes of the YAML above. They show
+why the quality of the trust signal matters.
+
+Measure successful recovery completions, legitimate denials, classification
+errors and notification saturation. Use network/edge protection to stop
+unwanted traffic before it reaches the application and a concurrency limiter
+to cap simultaneous expensive operations. See
+[anonymous goodput](ANONYMOUS_GOODPUT.md).
 
 ## Multi-tenant SaaS: enforce overlapping customer and resource limits
 
-**Problem.** An orders API shares a database. There are thousands of tenants,
-many accounts and many source addresses. Giving each tenant-account-source tuple
-its own bucket neither caps tenant demand nor preserves a shared database cap.
-Sequential independent checks may debit a tenant that is later denied.
+**The problem.** An orders API serves many customer organizations, called
+*tenants*. Each tenant has many user accounts, and they all share a database.
+We want to protect the database from excessive total traffic, each tenant
+from a runaway account, and the service from a particularly busy tenant.
 
-**Policy.** Each request must satisfy the database budget (2,000/s), its tenant
-budget (100/s) and its authenticated account budget (10/s). Use a unique
-account identity across tenants (or canonical tenant-qualified account ID).
+**Three budgets, one decision.** Imagine the following limits:
+
+| Who shares the budget? | Rate | Burst |
+| --- | ---: | ---: |
+| All requests to the orders service | 2,000/s | 400 |
+| Each tenant (customer organization) | 100/s | 20 |
+| Each authenticated account | 10/s | 5 |
+
+These are independent budgets. Every order request must find one permit in
+all three. Creating a single bucket for each tenant/account combination would
+let a tenant gain capacity by adding accounts, and would not enforce the
+database-wide ceiling. Checking three independent buckets sequentially could
+also spend a database permit before discovering that the account is denied;
+Ratebraid commits all required charges together, or none.
+
+The application supplies a verified tenant and account identifier; account
+identifiers must distinguish users in different tenants (for example, a
+tenant-qualified account ID). In the policy, `keyBy: [policy]` makes a single
+shared budget, while `keyBy: ['attribute:tenant']` makes a separate budget for
+each tenant.
 
 ```yaml
 policies:
@@ -131,8 +224,9 @@ policies:
     keyBy: ['attribute:account']
 ```
 
-An order read for tenant A/account 7 at an instant has these
-illustrative whole-permit balances (no refill between rows):
+**Walk through three requests.** Assume tenant A and account 7 have already
+used most of their capacity. The following numbers are permits left at one
+instant (with no refill between rows):
 
 | Attempt | Service before | Tenant A before | Account 7 before | Outcome | Balances after |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -140,33 +234,43 @@ illustrative whole-permit balances (no refill between rows):
 | Second | 2 | 1 | 0 | Deny | 2 / 1 / 0 |
 | Different account in A (one permit left) | 2 | 1 | 1 | Admit | 1 / 0 / 0 |
 
-The second request cannot consume residual tenant or service capacity. The
-third succeeds if its own account budget is available. An account cannot
-mint a new tenant budget by switching routes within the match, and a tenant
-cannot mint database capacity by adding accounts. Generic keyed debt may
-conservatively deny more than the idealized balances shown.
+The rejected second request leaves the two remaining service permits and one
+tenant permit untouched. Another eligible account in tenant A can use them.
+This is what atomic admission buys: a request that cannot proceed does not
+consume unrelated capacity. Real per-identity budgets may conservatively
+deny more requests than these idealized balances (see the search example).
 
-Use one gate before database work for all relevant paths; set tenant/account
-from authentication, never request headers alone. For Spring MVC the route
-might be `/orders/{id}`, not `/orders/123`. Test the actual route mapping.
-A tenant cap is a ceiling, not a guaranteed minimum or fair-queue weight:
-enough other tenants can saturate the service. If business tiers need reserved
-capacity, use bounded trusted-class partitions; if every tenant requires
-durable, exact cross-replica entitlement or weighted scheduling, use a shared
-quota or scheduling layer.
+**Integration and limits.** Run the check before every relevant database
+operation. Identify tenants and accounts from authentication, not arbitrary
+headers. Match the route value your application actually supplies; for example,
+Spring MVC may supply `/orders/{id}` instead of `/orders/123`.
 
-**Acceptance.** Replay cross-tenant hotspots and key churn, verify that denials
-debit no other budget and measure each tenant's successful orders, collision
-denials and database saturation. Compare against an exact same-policy oracle.
-See [reference fidelity](BENCHMARKS.md#enforce-budgets-across-traffic-shapes) and
-[Spring Boot integration](SPRING_BOOT.md).
+The tenant's 100/s is an upper limit, not a guaranteed minimum. Other tenants
+can exhaust the shared service budget. For reserved capacity by business tier,
+use a partition like the recovery example. If you need durable exact quota shared
+across replicas for every tenant or guaranteed fair queueing, use a separate
+shared quota or scheduling system.
+
+**Validate.** Test a busy tenant alongside quiet tenants, using many changing
+account IDs. Verify that denied requests do not spend unrelated permits.
+Track completed orders, database saturation and extra denials relative to an
+exact implementation of the same policies (the reference limiter).
+See [reference fidelity](BENCHMARKS.md#enforce-budgets-across-traffic-shapes)
+and [Spring Boot integration](SPRING_BOOT.md).
 
 ## Public search: keep limiter state bounded under churn
 
-**Problem.** A search service sees large populations of transient client
-identities. Retaining exact state for every key can dominate heap; blindly
-forgetting still-indebted keys can reissue burst. Capping individual clients
-does not cap aggregate search cost.
+**The problem.** A public search API sees many visitors, often from short-lived
+sessions. Ratebraid needs to remember recent usage for each client so that the
+next request can be allowed or denied correctly. With a conventional exact
+bucket per client, retaining state for millions of distinct IDs can consume
+substantial memory. Dropping an entry too early can let that client receive
+a fresh burst before its old budget has recovered.
+
+**Protect two things.** Limit total search starts to 5,000/s and each client
+to 1/s (one immediate start from a full client budget). The total limit
+protects the search engine even as new clients arrive; the per-client limit
+contains repeated requests.
 
 ```yaml
 policies:
@@ -182,10 +286,21 @@ policies:
     keyBy: ['attribute:client']
 ```
 
-Set `client` to a canonical server-recognized session or client identity;
-missing identities share one fallback key. For example, if a representative
-trace tolerates at most 250 conservative denials per million distinct keys,
-trial the following rather than estimating solely from an exact-cache hit rate:
+Set `client` to a stable identifier for a server-recognized session or
+client. Requests with no ID share one fallback budget.
+
+**How the memory limit works.** Instead of creating an unbounded number of
+exact buckets, Ratebraid keeps an exact cache for frequently used keys and
+a fixed-size shared structure (a **sketch**) for other keys. The sketch
+remembers outstanding usage, even when a key leaves the cache. Since
+different identities can map to the same cells, it may deny a request
+that a full exact limiter would admit. We call this a conservative denial.
+The benefit is bounded memory; the cost is possible extra denials.
+
+The sketch has a configurable number of rows (*depth*) and cells per row
+(*width*). A wider sketch uses more memory but reduces the chances of
+unrelated clients sharing state. If your experiment allows up to 250 extra
+denials per million distinct keys, a setting worth evaluating is:
 
 ```java
 var gate = Ratebraid.builder()
@@ -205,24 +320,40 @@ three independent JVMs per width) yielded:
 | 131,072 | 12 MiB | 190–221 |
 | 262,144 | 24 MiB | 7–15 |
 
-The separate search aggregate cap above changes the offered/admitted history;
-these figures are not a forecast for the combined policy. The memory is an
-array estimate, not total heap or RSS. The middle width met the illustrative
-error budget in those trials only. Collision bias, hot residency, salt,
-traffic distributions and rebase costs matter. Use exact state instead when
-false denials are unacceptable and key lifetimes/memory can be managed safely.
+In those trials, the middle width met the illustrative target of no more
+than 250 extra denials per million keys. The numbers measure the estimated
+size of primitive arrays only, not the total Java heap or actual resident
+memory. The separate total-search policy also changes the requests reaching
+the client budgets, so the figures are not a prediction for this combined
+configuration.
 
-**Acceptance.** Run representative churn plus returning and concentrated keys,
-compare actual admissions against an exact oracle, measure resident heap/GC
-and tails, and bound downstream concurrency independently. See
-[tuning](TUNING_GUIDE.md#example-1-size-a-high-cardinality-policy).
+Use a workload with your own session patterns, including returning IDs and
+very busy clients; memory, collision rates and processing cost depend on
+those patterns. Use exact buckets if extra denials are unacceptable and
+exact state can be retained safely.
+
+**Validate.** Compare admissions with a reference limiter that stores exact
+state for every client. Measure conservative denials, actual heap and garbage
+collection, and the latency of checks. Separately limit the number of
+simultaneous searches. See [tuning](TUNING_GUIDE.md#example-1-size-a-high-cardinality-policy).
 
 ## Multi-region: protect fixed entitlements without a quota RPC
 
-**Problem.** A dependency has 1,000 starts/s and burst 100 for all callers.
-There are two JVMs in Mumbai (`asia-south1`) and one in Delhi (`asia-south2`).
-Giving every replica a full quota multiplies it by three; a shared store may
-add a synchronous dependency and availability coupling.
+**The problem.** Three application instances call the same dependency, which
+can allow 1,000 starts/s with a burst of 100 across all callers. Two instances
+run in Mumbai (`asia-south1`), and one runs in Delhi (`asia-south2`).
+If each enforces 1,000/s locally, the three can collectively start 3,000/s.
+A central quota store would coordinate this, but introduces a remote operation
+and its own failure modes.
+
+**Give each instance a fixed share.** Ratebraid calls a participating instance
+a *member*. Rather than sharing one remote counter, give each member a
+non-overlapping portion of the total rate and burst. Each member decides
+locally whether its own portion can afford the next request.
+
+Declare the total budget first, then supply the same member plan to every
+instance. In the example, weights 3:3:4 mean 30%, 30%, and 40% of the total.
+Each instance uses its own unique `memberId` when building the gate.
 
 ```yaml
 policies:
@@ -251,36 +382,52 @@ var gate = Ratebraid.builder()
 | Delhi 0 | 400 | 40 |
 | **Total** | **1,000** | **100** |
 
-The table shows nominal allocations (implementation rounds conservatively).
-All members use the same immutable plan. They start empty by default and
-must have unique, non-overlapping live identities. If Mumbai 0 is saturated
-while Delhi offers 100/s, Mumbai 0 still gets at most its 300/s allocation;
-Delhi retains its 400/s ceiling and unused quota can be stranded. A caller
-present across members can consume each member's local portion of a keyed
-budget; there is no single shared per-identity ledger.
+The table shows nominal allocations; the implementation rounds down where
+necessary. If Mumbai 0 receives much more than 300/s while Delhi receives
+only 100/s, Mumbai 0 cannot borrow Delhi's unused share. Delhi retains
+its ceiling. This is the trade-off: fixed shares isolate regions and need no
+remote quota call, but unused capacity at one member may stay unused.
 
-**Failure drill.** Fence the old owner before starting a replacement with the
-same identity; it must not recreate a full burst. A network partition between
-members does not require a quota RPC for the static plan. A lost member loses
-its share until the operator safely reassigns it. Do not add full-share replicas
-or change policy/member plans independently during autoscaling. Ceiling changes
-need coordination; optional authenticated leases can reduce or renew a grant
-within its hard ceiling, not automatically borrow another member's entitlement.
-Expiry denies admission.
+Every live member must use the same fixed plan and a different identity.
+Members start with zero permits by default so that a restart does not grant
+a fresh burst. For a per-caller policy, each member enforces its own portion
+of that caller's budget; there is no shared record of that caller across
+members.
 
-**Acceptance.** Validate aggregate admission over intervals against the
-configured rate/burst, restart and overlapping-identity controls, region-specific
-goodput under a load shift, and unused capacity. If globally pooled utilization,
-arbitrary rapid failover or a durable exact shared counter matters more than
-isolated allocations, a shared quota service may be preferable.
-See [production deployment](PRODUCTION_GUIDE.md#deployment-decision).
+**What happens during failure?** If Mumbai 0 crashes, its 300/s share is
+unavailable until it is safely restored or reassigned. Before starting a
+replacement with the same member ID, ensure the old instance can no longer
+admit work. This is called *fencing*: two live instances must never spend
+the same share. The replacement starts empty rather than recreating a burst.
+
+Members can continue enforcing their fixed shares if communication between
+regions is interrupted. Do not start a replica with the full budget or change
+the plan independently when scaling. Changing the member ceilings safely
+requires coordination. As an optional advanced mode, an authenticated
+allocator can issue time-limited grants (*leases*) below each member's
+fixed ceiling. These grants cannot borrow another member's allocation;
+an expired grant denies admission.
+
+**Validate.** Test that admitted work across all members fits the configured
+total rate and burst, even when demand moves between regions. Test restarts and
+the prevention of duplicate member identities. Measure successful work and
+unused quota by region. If you need all regions to share idle capacity
+automatically, rapid arbitrary reassignment or a durable exact global counter,
+a shared quota service may be preferable. See
+[production deployment](PRODUCTION_GUIDE.md#deployment-decision).
 
 ## Outbound calls: protect a partner API and contain noisy tenants
 
-**Problem.** A shipping provider allows 100 request starts/s burst 20 for one
-credential. Tenants sharing this credential should each be limited to 5/s burst
-5, including retry attempts. A rate limit at inbound HTTP does not count fan-out,
-background jobs or retries accurately.
+**The problem.** A shipping provider allows your service to start 100 requests/s
+(burst 20) with its shared credential. Many customers use that credential.
+If one customer makes repeated requests, they may use all the provider quota.
+Imagine that one incoming order triggers three shipping requests and one
+of those has to retry. An inbound rate limiter sees one order; the provider
+sees four attempts.
+
+**Limit actual attempts.** Create one budget for all calls using this
+credential and another for each tenant (5/s, burst 5). Check both immediately
+before each attempted provider call, including attempts from background jobs.
 
 ```yaml
 policies:
@@ -296,9 +443,14 @@ policies:
     keyBy: ['attribute:tenant']
 ```
 
-Create a context with the server-selected logical operation
-`/partner/shipping` and authenticated tenant. Check immediately before each
-attempt to the partner, not only before the original user request.
+The `route` in this example is the application's name for an outbound
+operation, not necessarily an inbound HTTP URL. Create a context containing
+`/partner/shipping` and the authenticated tenant when making the call.
+
+**Combine with other protections.** A retry mechanism repeats certain failed
+calls. A circuit breaker temporarily stops calling an unhealthy provider; a
+bulkhead limits the number of calls already in flight. Ratebraid limits how
+often calls may start. If you use all three, their order matters:
 
 ```text
 bounded Retry
@@ -307,31 +459,36 @@ bounded Retry
             -> actual provider call
 ```
 
-Use the [Resilience4j adapter](RESILIENCE4J.md#correct-decorator-ordering) to
-decorate the actual attempt; configure admission rejection as non-retryable and
-not an upstream breaker failure. Retrying transient upstream failures passes
-through Ratebraid each time. In this ordering an open breaker or a full
-bulkhead can conservatively consume an admitted token without a network call;
-there is no atomic reservation across independent libraries. Apply the quota to
-all users of the credential (including other processes, via a fenced static
-plan if appropriate), leaving headroom for provider semantics.
+The [Resilience4j adapter](RESILIENCE4J.md#correct-decorator-ordering) shows how
+to wrap the attempt in this order. Do not immediately retry a Ratebraid denial
+or count it as a provider failure. Actual retries for temporary provider errors
+must pass through Ratebraid every time.
 
-**Acceptance.** Test retry and timeout scenarios, fan-out, quota denials and
-provider-side 429s; measure actual outbound starts and successful work.
-The provider may define a fixed calendar window, cost-weighted quota or
-billing limit: a per-start token envelope is not equivalent. Use a durable
-shared counter/accounting service for those requirements.
+A breaker or bulkhead may refuse work after Ratebraid has already admitted it.
+That attempt can spend a permit without making the provider call. The atomic
+decision covers Ratebraid policies, not reservations across other libraries.
+Include every process using the credential in its quota; the fixed member
+plan in the regional example is one way to split it safely.
+
+**Validate.** Test calls with retries, multiple provider calls per order,
+timeouts and HTTP 429 responses. Count actual outbound attempts and successful
+work as well as admission decisions. Check how your provider counts usage:
+a calendar-window quota, price-weighted request or billing cap is not the
+same as a start-rate budget. Use durable shared accounting for those
+requirements.
 
 ## Protect live work from batch exports
 
-**Problem.** Live inventory reads and background exports use a shared storage
-pool. If both consume the same rate budget, a bulk job can exhaust the
-available start rate. If callers may run for very different durations, a
-rate-only limit cannot cap occupied resources.
+**The problem.** An inventory service handles live user requests and runs
+large, scheduled exports. Both use the same storage system. If they share one
+rate budget, the exports can consume it and leave live readers waiting or
+rejected.
 
-Use one logical route at the point both types of work begin, even if their
-HTTP routes or worker entry points differ. The application sets `workClass`
-from trusted execution context, not a user-specified priority.
+**Reserve capacity for live starts.** Reuse the partition idea from recovery.
+Label the two kinds of work `live` and `batch`. The application's own execution
+path decides that label (a client must not be able to claim live priority).
+Provide the same logical operation `/work/inventory` to Ratebraid from both
+the live and background paths, so both share the whole storage budget.
 
 ```yaml
 policies:
@@ -345,34 +502,44 @@ policies:
       fallback: batch
 ```
 
-This reserves 450 starts/s burst 90 for live work and 50/s burst 10 for batch.
-At 50 starts/s if exports take 10 seconds, illustrative steady-state in-flight
-export work is about 500 (arrival rate × average duration), not 50. Protect
-storage connections/threads with separate class-aware concurrency limits
-and a bounded durable job queue, with backpressure or defer/retry on denial.
-Batch must not run after admission fails; direct worker paths must not bypass
-the gate. Idle live headroom is not borrowed by batch automatically.
+Live work gets 450 starts/s (burst 90); batch work gets 50/s (burst 10).
+Idle live capacity is not automatically given to batch.
 
-**Acceptance.** Run long exports with concurrent live traffic; measure
-successful live operations, queue age, in-flight work and p99, not just admitted
-starts. Use a fair scheduler if share lending, waiting guarantees or deadline
-ordering is required. Experimental [local escrow](LOCAL_PERMIT_ESCROW.md) is
-only for diagnosed contention *inside one JVM*, not scheduling or dynamic
-regional quota sharing.
+**Starting work is different from running work.** A rate budget limits the
+number of starts, not the number of operations still using storage connections.
+For example, at a steady 50 exports/s with an average duration of ten seconds,
+about 500 exports may be running at once. This is why a separate concurrency
+limit is useful: it caps simultaneous operations. Give live work its own
+concurrency allowance if you need to protect resources from long exports.
+
+Keep waiting export jobs in a bounded durable queue and defer them when
+admission is denied. Do not run the export after a rejected check, and do
+not let other worker entry points bypass the same budget.
+
+**Validate.** Run long exports while sending live traffic. Measure completed
+live requests, waiting time, simultaneous work and tail latency (for example,
+p99, the time within which 99% of requests finish). These are more useful than
+the number of starts alone. Use a fair scheduler if waiting jobs need
+guaranteed turns, borrowing of unused shares or deadline ordering.
+[Local permit escrow](LOCAL_PERMIT_ESCROW.md) is an advanced experimental
+option for diagnosed contention between threads inside one JVM, not a job
+scheduler or cross-region quota allocator.
 
 ## Deployment checklist
 
-- Define the resource whose work starts you are protecting and every ingress,
-  background or retry path capable of starting it.
-- Choose canonical aggregate keys, trusted identity dimensions, a feasible
-  burst, and whether local standalone or fenced multi-member allocations apply.
-- Check once per work start; lack of a matching policy allows. Keep one
-  long-lived gate per quota owner and validate coverage before rollout.
-- Protect the network, in-flight resources, waiting work and downstream
-  failures with the appropriate separate mechanisms.
-- Establish an exact same-policy replay, legitimate service-goodput and false
-  denial targets, and same-hardware p99/p99.9/CPU/heap measurements. Canary and
-  rehearse restarts and failures.
+- Start with the scarce resource you want to protect. Identify every path
+  that starts work against it, including background tasks and retries.
+- Decide which requests share a budget, how much work can start per second,
+  how many immediate starts are safe, and which groups need separate capacity.
+- Supply reliable IDs and class labels from the application. If several
+  instances share a quota, give each a unique, non-overlapping share.
+- Keep one long-lived gate for each quota owner and check once per start.
+  Unmatched requests are allowed; test policy coverage before rollout.
+- Protect the network, simultaneously running operations, waiting jobs and
+  unhealthy dependencies with the appropriate separate mechanisms.
+- Test against a reference implementation of the same policies. Measure
+  successful legitimate work, extra denials, CPU, memory and tail latency.
+  Roll out gradually and rehearse restarts and failures.
 
 Next: [choose Ratebraid or an alternative](COMPARISON.md), [integrate a
 gate](GETTING_STARTED.md), [tune](TUNING_GUIDE.md) and [operate in
