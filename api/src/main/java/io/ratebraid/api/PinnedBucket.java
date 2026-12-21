@@ -2,6 +2,7 @@ package io.ratebraid.api;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -44,23 +45,38 @@ public final class PinnedBucket {
      * Lock-free under contention, with no per-thread progress guarantee.
      */
     public long checkNanos() {
-        long seen = finish.get();
+        long observed = finish.get();
         for (;;) {
-            // Sample AFTER reading the schedule. A conflicting grant invalidates
-            // this sample. Modular subtraction handles signed nanoTime wrap.
             long now = clock.getAsLong();
-            long debt = seen - now;
+            long debt = observed - now;
             if (debt > tolerance) {
-                // No writer can advance this schedule before it becomes eligible.
-                // A denial linearizes at the clock sample and publishes nothing.
+                // Only the observation from BEFORE this sample can authorize a denial.
                 return debt - tolerance;
             }
-            long next = now + Math.max(0L, debt) + interval;
+            // A writer may have advanced the schedule while we sampled the clock.
+            // Append to the latest eligible schedule instead of losing a stale CAS.
+            // In logical time the grant belongs at max(now, lastGrantTime).
+            long seen = finish.get();
+            long current = seen - now;
+            if (current > tolerance || current < debt) {
+                // Refresh before rejecting or on signed distance overflow.
+                observed = seen;
+                continue;
+            }
+            long next = now + Math.max(0L, current) + interval;
             long witness = finish.compareAndExchange(seen, next);
             if (witness == seen) {
                 return 0;
             }
-            seen = witness;
+            // Back off only after a real conflict. No credit is reserved while
+            // waiting and the next attempt always samples time again.
+            if (witness - now <= tolerance) {
+                int spins = ThreadLocalRandom.current().nextInt(16, 32);
+                for (int i = 0; i < spins; i++) {
+                    Thread.onSpinWait();
+                }
+            }
+            observed = witness;
         }
     }
 }

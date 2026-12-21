@@ -28,6 +28,8 @@ import java.util.function.LongSupplier;
  * Policy-local locks protect the exact cache and conservative debt sketch.
  */
 public final class RatebraidLimiter {
+    private static final int REFILL_ONLY = 3;
+    private static final int SELECTED_LANE = 4;
     private final int maxPolicies;
     private final Map<String, LimitPolicy> policies = new ConcurrentHashMap<>();
     private final Map<String, PolicyLedger> ledgers = new ConcurrentHashMap<>();
@@ -239,6 +241,12 @@ public final class RatebraidLimiter {
             return RatebraidLimiter.this.checkNanos(keyHash, ledger, nowNanos);
         }
 
+        public boolean canReclaim(LimitPolicy expected, long keyHash) {
+            return supportsBudgetElimination() && ledger.policy == expected && isPinned(keyHash)
+                    && ledger.fixedStatic.cap() >= FixedPointQuota.ONE && ledger.fixedStatic.rate() > 0
+                    && ledger.fixedStatic.rate() % FixedPointQuota.ONE == 0;
+        }
+
         public boolean isPinned(long keyHash) {
             return ledger.stripe(keyHash) == -1;
         }
@@ -303,6 +311,19 @@ public final class RatebraidLimiter {
             workspace.addValidated(preferred.ledger, preferredKey, 1);
             workspace.addValidated(overflow.ledger, overflowKey, 2);
             workspace.alternative = true;
+        }
+
+        /** Add a compiler-certified selected lane and its refill-only sibling. */
+        public void addReclaiming(CompiledPolicySet.RefillPair pair) {
+            if (workspace.inUse || workspace.activeLane != null
+                    || pair.selected.ledger.owner != RatebraidLimiter.this
+                    || pair.sibling.ledger.owner != RatebraidLimiter.this) {
+                throw new IllegalArgumentException("invalid reclaiming pair");
+            }
+            workspace.add(pair.selected.ledger, pair.key, SELECTED_LANE);
+            workspace.activeLane = workspace.targets[workspace.count - 1];
+            workspace.add(pair.sibling.ledger, pair.siblingKey, REFILL_ONLY);
+            workspace.passiveLane = workspace.targets[workspace.count - 1];
         }
 
         /** Consumes and clears all targets, even on rejection or exception. */
@@ -380,6 +401,10 @@ public final class RatebraidLimiter {
             }
             return checkNanos(target.key, target.policyLedger, nowNanos);
         }
+        if (count == 2 && !workspace.alternative && workspace.activeLane == null
+                && supportsBudgetElimination() && targets[0].ledger != targets[1].ledger) {
+            return checkPair(targets, nowNanos);
+        }
         // Sort only active entries: insertion sort for common small compositions,
         // library sort for unusually broad requests. Repeated targets debit once.
         if (count <= 16) {
@@ -397,10 +422,10 @@ public final class RatebraidLimiter {
         }
         // Validate role conflicts before taking any locks. Duplicates in the mandatory
         // list remain idempotent; a shared logical key cannot be an alternative too.
-        if (workspace.alternative) {
+        if (workspace.alternative || workspace.activeLane != null) {
             for (int i = 1; i < count; i++) {
                 if (targets[i].sameKey(targets[i - 1]) && targets[i].role != targets[i - 1].role) {
-                    throw new IllegalArgumentException("target is both mandatory and alternative");
+                    throw new IllegalArgumentException("conflicting roles for the same budget");
                 }
             }
         }
@@ -427,12 +452,23 @@ public final class RatebraidLimiter {
                 effectiveNow = targets[i].ledger.effectiveNow(effectiveNow);
             }
             var grant = allocation.snapshot(effectiveNow);
+            if (workspace.activeLane != null) {
+                advanceLanes(workspace.activeLane, workspace.passiveLane, grant, effectiveNow);
+            }
             previous = null;
             double rate = 0d;
             double burst = 0d;
             for (int i = 0; i < count; i++) {
                 Target target = targets[i];
                 if (i > 0 && target.sameKey(targets[i - 1])) {
+                    continue;
+                }
+                if (target.role == REFILL_ONLY) {
+                    continue; // The sibling refills but can never be charged.
+                }
+                if (target.role == SELECTED_LANE) {
+                    long own = target.ledger.prepare(target.key, 0, 0, target.probe);
+                    retry = Math.max(retry, target.ledger.jointRetry(own, workspace.passiveLane.ledger));
                     continue;
                 }
                 if (target.ledger != previous) {
@@ -460,7 +496,7 @@ public final class RatebraidLimiter {
             if (retry == 0L) {
                 for (int i = 0; i < count; i++) {
                     Target target = targets[i];
-                    if ((target.role == 0 || target.role == selected)
+                    if ((target.role == 0 || target.role == SELECTED_LANE || target.role == selected)
                             && (i == 0 || !target.sameKey(targets[i - 1]))) {
                         target.ledger.commit(target.key, target.probe);
                     }
@@ -678,6 +714,53 @@ public final class RatebraidLimiter {
         return 0;
     }
 
+    private void advanceLanes(Target a, Target b, QuotaAllocation.Snapshot grant, long now) {
+        long fromA = a.ledger.clipped(now, b.ledger);
+        long fromB = b.ledger.clipped(now, a.ledger);
+        advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
+        advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
+        a.ledger.absorb(fromB);
+        b.ledger.absorb(fromA);
+    }
+
+    // Common static two-budget transaction. Preserve the global rank and
+    // precompute both key addresses before taking either lock.
+    private long checkPair(Target[] targets, long now) {
+        if (compareTargets(targets[0], targets[1]) > 0) {
+            Target swap = targets[0];
+            targets[0] = targets[1];
+            targets[1] = swap;
+        }
+        Target a = targets[0];
+        Target b = targets[1];
+        a.probe.resetCells();
+        b.probe.resetCells();
+        a.ledger.precompute(a.key, a.probe);
+        b.ledger.precompute(b.key, b.probe);
+        long retry;
+        a.ledger.acquireComposite();
+        if (!b.ledger.lock.tryLock()) {
+            a.ledger.lock.unlock();
+            acquireTargets(targets, 2);
+        }
+        try {
+            now = b.ledger.effectiveNow(a.ledger.effectiveNow(now));
+            var grant = allocation.snapshot(now);
+            advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
+            advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
+            retry = Math.max(a.ledger.prepare(a.key, 0, 0, a.probe), b.ledger.prepare(b.key, 0, 0, b.probe));
+            if (retry == 0) {
+                a.ledger.commit(a.key, a.probe);
+                b.ledger.commit(b.key, b.probe);
+            }
+        } finally {
+            b.ledger.lock.unlock();
+            a.ledger.lock.unlock();
+        }
+        record(retry, estimator.recordLocalPermits(1L, now));
+        return retry;
+    }
+
     private static void acquireTargets(Target[] targets, int count) {
         // The first lock may wait without holding anything. If a later stripe is
         // busy, release the acquired prefix instead of convoying a shared root.
@@ -750,6 +833,8 @@ public final class RatebraidLimiter {
         private boolean cachedDenial;
         private boolean inUse;
         private boolean alternative;
+        private Target activeLane;
+        private Target passiveLane;
         private AdmissionChoice choice = AdmissionChoice.NONE;
 
         Workspace() {
@@ -803,6 +888,8 @@ public final class RatebraidLimiter {
             effectiveNow = 0;
             cachedDenial = false;
             alternative = false;
+            activeLane = null;
+            passiveLane = null;
             choice = AdmissionChoice.NONE;
             if (targets.length > 64) {
                 targets = createTargets(8);

@@ -85,6 +85,23 @@ A client header cannot set the classification. The default remains the original 
 address. Spare capacity stays with its class. Without authenticated principals this setting
 strands half the rate. Change policies only after draining and fencing the previous generation.
 
+### Reusing unused refill
+
+With verified reservation enabled, `--gateway.reclaim-refill=true` selects
+[reclaimed.yaml](src/main/resources/reclaimed.yaml). When one class is full, its new refill
+can reduce the other class’s outstanding debt. The donor keeps its complete stored burst.
+For example, if verified requests use 40/s of their 50/s allocation and the bucket stays full
+between requests, anonymous traffic can use the spare 10/s as well as its own 50/s.
+The two class caps still sum to 24. There is no separate queue of unused credits.
+A source must still have credit before any request succeeds.
+
+This changes the meaning of each class rate to a reserved refill rate. Use fixed reservations
+when each class must also obey its own hard ceiling. Reclamation requires a common static
+fixed-point owner, two positive whole-number effective rates, at least one local permit per
+class and one aggregate-only partition in the compiled plan. It is incompatible with dynamic
+grants or worker escrow. A reclaiming deployment must keep using the fenced compiled path.
+Use a higher, drained generation when changing modes.
+
 ## Reproduce the local comparison
 
 Run on Linux with Java 21, Python 3 and loopback addressing. The test-only server creates a
@@ -107,7 +124,8 @@ minimum count cover all eight verified peers. Latencies start at scheduled arriv
 cover verified successes and all verified replies. Send lateness measures generator lag.
 Allocation covers just the policy call on the request thread over all five seconds.
 
-The two `reference` cases use the actual fenced source and route policies. The other cases
+The three `reference` cases use the actual fenced source and route policies.
+The `reference-reclaim` case additionally shares clipped refill. The other cases
 isolate a 100/s route with burst ten, or two independent 50/s buckets with burst five.
 Their shared implementation of class selection isolates the effect of reserving capacity.
 Resilience4j refreshes every 100 ms. Its phase and burst behavior differ from continuous refill.

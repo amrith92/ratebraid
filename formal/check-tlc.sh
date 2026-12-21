@@ -41,3 +41,7 @@ run PinnedDenial PinnedDenialBrokenIncludeEnd Refinement
 run PinnedBucket PinnedBucket success
 run PinnedBucket PinnedBucketBrokenCAS Refinement
 run PinnedBucket PinnedBucketBrokenEarly Refinement
+run PinnedBucket PinnedBucketBrokenStale Refinement
+run Reclaim Reclaim success
+run Reclaim ReclaimBrokenReplay Conservation
+run Reclaim ReclaimBrokenPartial Conservation

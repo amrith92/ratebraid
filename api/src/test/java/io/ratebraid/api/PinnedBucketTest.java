@@ -60,6 +60,43 @@ class PinnedBucketTest {
     }
 
     @Test
+    void refreshesAfterConcurrentGrantBeforeReturningRetry() {
+        var clock = new AtomicLong(0);
+        var bucket = new PinnedBucket[1];
+        bucket[0] = new PinnedBucket(1, Duration.ofNanos(10), 1, false, () -> {
+            long sampled = clock.get();
+            if (sampled == 1) {
+                clock.set(6);
+                assertEquals(0, bucket[0].checkNanos());
+                clock.set(9);
+            }
+            return sampled;
+        });
+        clock.set(1);
+        assertEquals(7, bucket[0].checkNanos());
+        clock.set(16);
+        assertEquals(0, bucket[0].checkNanos());
+    }
+
+    @Test
+    void appendsToConcurrentEligibleScheduleAcrossSignedWrap() {
+        var clock = new AtomicLong(Long.MAX_VALUE - 6);
+        var bucket = new PinnedBucket[1];
+        bucket[0] = new PinnedBucket(1, Duration.ofNanos(10), 3, false, () -> {
+            long sampled = clock.get();
+            if (sampled == Long.MAX_VALUE - 5) {
+                clock.set(Long.MAX_VALUE - 2);
+                assertEquals(0, bucket[0].checkNanos());
+            }
+            return sampled;
+        });
+        clock.set(Long.MAX_VALUE - 5);
+        assertEquals(0, bucket[0].checkNanos());
+        assertEquals(0, bucket[0].checkNanos());
+        assertEquals(10, bucket[0].checkNanos());
+    }
+
+    @Test
     void eightWritersRaceOnEveryRefill() throws Exception {
         var time = new AtomicLong(0);
         var bucket = new PinnedBucket(1, Duration.ofNanos(10), 3, false, time::get);

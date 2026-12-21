@@ -265,6 +265,42 @@ final class PermitLedger {
         previousGeneration = grant.generation();
     }
 
+    // Both pinned locks held. The compiler requires integral permits/sec,
+    // so elapsed nanoseconds times the rate gives exact nano-permits.
+    long clipped(long now, PermitLedger other) {
+        if (!initialized || !other.initialized || lastNanos != other.lastNanos) {
+            return 0; // First joint observation establishes a common baseline.
+        }
+        long elapsed = now - lastNanos;
+        long rate = fixedRate / FixedPointQuota.ONE;
+        if (elapsed <= 0) {
+            return 0;
+        }
+        // At most MAX can retire this debt and at most MAX can fit next door.
+        if (elapsed > 2 * FixedPointQuota.MAX / rate) {
+            return FixedPointQuota.MAX;
+        }
+        return Math.max(0, elapsed * rate - debt());
+    }
+
+    private long debt() {
+        return Math.max(0, fixedPinnedTat - fixedNow);
+    }
+
+    void absorb(long surplus) {
+        fixedPinnedTat -= Math.min(debt(), surplus);
+    }
+
+    long jointRetry(long ownRetry, PermitLedger sibling) {
+        if (ownRetry == 0) {
+            return 0;
+        }
+        // Earliest t with ownRate*t + max(0, siblingRate*t - siblingDebt) >= missing.
+        long missing = debt() - (fixedCap - FixedPointQuota.ONE);
+        long combined = fixedRate / FixedPointQuota.ONE + sibling.fixedRate / FixedPointQuota.ONE;
+        return Math.min(ownRetry, 1 + (missing + sibling.debt() - 1) / combined);
+    }
+
     private static boolean earlier(long time, int residue, long other, long otherResidue) {
         return time < other || (time == other && residue < otherResidue);
     }

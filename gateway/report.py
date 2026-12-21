@@ -20,7 +20,7 @@ def p99(rows, field):
 
 def report(folder):
     engines = ['atomic', 'bucket4j', 'locked', 'reference', 'resilience4j']
-    names = engines + [e + '-split' for e in engines]
+    names = engines + [e + '-split' for e in engines] + ['reference-reclaim']
     metrics = defaultdict(dict)
     scheduled = {}
     for entry in read(folder / 'server.csv'):

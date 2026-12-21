@@ -42,8 +42,13 @@ public class Gateway {
     @Bean(destroyMethod = "close")
     ConservedOwner owner(@Value("${gateway.state}") Path state,
                          @Value("${gateway.generation}") long generation,
-                         @Value("${gateway.reserve-verified:false}") boolean reserve) throws IOException {
-        try (var stream = Gateway.class.getResourceAsStream(reserve ? "/reserved.yaml" : "/limits.yaml")) {
+                         @Value("${gateway.reserve-verified:false}") boolean reserve,
+                         @Value("${gateway.reclaim-refill:false}") boolean reclaim) throws IOException {
+        if (reclaim && !reserve) {
+            throw new IllegalArgumentException("reclaim-refill requires reserve-verified");
+        }
+        String policy = reclaim ? "/reclaimed.yaml" : reserve ? "/reserved.yaml" : "/limits.yaml";
+        try (var stream = Gateway.class.getResourceAsStream(policy)) {
             return ConservedOwner.open(state, "checkout", generation,
                     StaticQuotaPlan.weighted(Map.of("checkout", 1L)), PolicyCompiler.fromYaml(stream));
         }

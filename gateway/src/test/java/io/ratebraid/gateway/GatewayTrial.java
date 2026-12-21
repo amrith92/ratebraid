@@ -41,7 +41,7 @@ public class GatewayTrial {
 
     @Bean(destroyMethod = "close")
     ConservedOwner owner(@Value("${gateway.state}") Path state) throws IOException {
-        return new Gateway().owner(state, 1, false);
+        return new Gateway().owner(state, 1, false, false);
     }
 
     // No production component scan or HTTP header can activate this test fixture.
@@ -132,21 +132,26 @@ public class GatewayTrial {
             exchange.close();
         });
         backend.start();
-        try (var reserved = new Gateway().owner(Files.createDirectory(state.resolve("reserved")), 1, true);
+        var fixedDir = Files.createDirectory(state.resolve("reserved"));
+        var reclaimDir = Files.createDirectory(state.resolve("reclaimed"));
+        try (var reserved = new Gateway().owner(fixedDir, 1, true, false);
+             var reclaimed = new Gateway().owner(reclaimDir, 1, true, true);
              var app = (ServletWebServerApplicationContext) SpringApplication.run(GatewayTrial.class,
                 "--gateway.upstream=http://127.0.0.1:" + backend.getAddress().getPort() + "/work",
                 "--server.port=0", "--server.address=127.0.0.1", "--gateway.state=" + state)) {
             var trial = app.getBean(GatewayTrial.class);
             var owner = app.getBean(ConservedOwner.class);
             var cases = List.of("atomic", "locked", "bucket4j", "resilience4j", "reference",
-                    "atomic-split", "locked-split", "bucket4j-split", "resilience4j-split", "reference-split");
+                    "atomic-split", "locked-split", "bucket4j-split", "resilience4j-split", "reference-split",
+                    "reference-reclaim");
             try (var report = Files.newBufferedWriter(out.resolve("server.csv"))) {
                 report.write("block,engine,attempts,upstream,admissionBytes\n");
                 for (int block = -1; block < 5; block++) {
                     for (int pos = 0; pos < (block < 0 ? 1 : cases.size()); pos++) {
                         String name = block < 0 ? "reference" : cases.get((pos + 2 * block) % cases.size());
                         trial.select(name.split("-")[0], name.endsWith("-split"),
-                                name.equals("reference-split") ? reserved : owner);
+                                name.equals("reference-reclaim") ? reclaimed
+                                        : name.equals("reference-split") ? reserved : owner);
                         completed.reset();
                         String id = block + "-" + name;
                         var load = new ProcessBuilder("python3", "trial.py", "" + app.getWebServer().getPort(),

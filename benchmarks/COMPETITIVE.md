@@ -97,3 +97,31 @@ independence or normality. Treat the intervals as exploratory. Lower latency and
 throughput are favorable. Compare the refill counters separately from attempts per second.
 The independent bucket uses an exact day for the depleted trial. The conservation ledger
 rounds its rate down to nano-permits per second. Neither can refill within a measured fork.
+
+## Mixed traffic and the two-budget transaction
+
+Build the baseline JMH jar separately at `a96d0236dd507b78aedd4b808b6412c5910cc49e`.
+Save it outside the working tree as `baseline.jar`. Build the candidate with
+`./gradlew :benchmarks:jmhJar`. Run on an idle Linux host with eight available cores.
+
+```bash
+python3 benchmarks/run_mixed.py ../baseline.jar benchmarks/build/libs/*-jmh.jar \
+  benchmarks/build/mixed 1,2,3,4,5,6,7,8
+python3 benchmarks/mixed_report.py benchmarks/build/mixed > benchmarks/build/mixed.csv
+```
+
+The grant cases compare the previous and current independent schedules with the locked
+fixed-point baseline. The pair cases replay the existing bound route plus changing account
+benchmark on both revisions. They require every request to be granted. The mixed cases
+use two shared routes, one fully funded and one depleted. Each worker shuffles a seeded
+10,000-operation trace with 10%, 50% or 90% funded requests. Every outcome is checked.
+This controls the decision mix independently of engine speed. For a single budget cycling
+between funded and depleted states, use the refill trial above. For live offered traffic,
+see the [gateway trial](../gateway/README.md#reproduce-the-local-comparison).
+
+The report shows medians across five independent JVM forks per metric, the fork p99 range,
+and paired geometric ratios with exploratory 95% intervals as above. In the grant and pair
+rows the control is the previous revision. Mixed rows use the locked Ratebraid path as control.
+JMH samples all outcomes together. A good denial result can mask higher grant latency.
+The application harness reports successful completions separately. Record CPU placement,
+JDK, both revisions and the raw data. A guest CPU set cannot establish physical exclusivity.

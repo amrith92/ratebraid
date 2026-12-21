@@ -21,12 +21,14 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GatewayTest {
     @Test
     void trustedClassRequiresBothPrincipalAndRole(@TempDir Path state) throws Exception {
-        try (var owner = new Gateway().owner(state, 1, true)) {
+        assertThrows(IllegalArgumentException.class, () -> new Gateway().owner(state, 1, false, true));
+        try (var owner = new Gateway().owner(state, 1, true, false)) {
             for (boolean principal : new boolean[]{true, false}) {
                 for (boolean role : new boolean[]{true, false}) {
                     var request = (HttpServletRequest) Proxy.newProxyInstance(getClass().getClassLoader(),

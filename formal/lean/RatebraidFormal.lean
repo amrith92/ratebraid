@@ -640,4 +640,79 @@ theorem scheduleReadOnly {h finish now period earlier : Nat}
 #print axioms scheduleRetry
 #print axioms scheduleReadOnly
 
+/-- Both arguments are pre-clamp balances after earning for one common interval.
+    Each lane has first claim on its own refill. -/
+def reclaimed (cap peerCap own peer : Nat) : Nat :=
+  min cap (own + (peer - peerCap))
+
+theorem reclaimReserve (a b x y : Nat) :
+    min a x ≤ reclaimed a b x y ∧ reclaimed a b x y ≤ a := by
+  unfold reclaimed
+  omega
+
+/-- The joint balance is precisely an ordinary capped refill, including
+    when both lanes overflow or neither overflows. -/
+theorem reclaimSum (a b x y : Nat) :
+    reclaimed a b x y + reclaimed b a y x = min (a+b) (x+y) := by
+  unfold reclaimed
+  omega
+
+/-- The implementation retires outstanding debt only, and clips the peer's
+    surplus at a bound at least as large as this lane's capacity. -/
+theorem reclaimDebt (a b x y bound : Nat) (fits : a ≤ bound) :
+    a - ((a - x) - min bound (y - b)) = reclaimed a b x y := by
+  unfold reclaimed
+  omega
+
+theorem reclaimKernel (a b x y dx dy unit spent allowance : Nat) :
+    Step (a+b) unit ⟨x+y, spent, allowance⟩
+      ⟨reclaimed a b (x+dx) (y+dy) + reclaimed b a (y+dy) (x+dx), spent, allowance+(dx+dy)⟩ := by
+  rw [reclaimSum, show x + dx + (y + dy) = x + y + (dx + dy) by omega]
+  exact Step.refill _ _
+
+/-- A successful source-and-lane commit lifts to a single joint debit.
+    Atomic rejection is already covered by compositionReject. -/
+theorem reclaimDebit (a b x y unit spent allowance : Nat) (enough : unit ≤ x) :
+    Step (a+b) unit ⟨x+y, spent, allowance⟩ ⟨x-unit+y, spent+unit, allowance⟩ := by
+  rw [show x - unit + y = x + y - unit by omega]
+  apply Step.admit
+  change unit ≤ x + y
+  omega
+
+theorem reclaimThreshold (missing rate d : Nat) (hm : 0 < missing) (hr : 0 < rate) :
+    missing ≤ d * rate ↔ 1 + (missing - 1) / rate ≤ d := by
+  have t : (missing - 1) / rate < d ↔ missing - 1 < d * rate := Nat.div_lt_iff_lt_mul hr
+  omega
+
+/-- First available opportunity with no intervening debit. The combined
+    branch must pay the peer's entire debt before using its excess. -/
+theorem reclaimRetry (missing peerDebt rate peerRate d : Nat)
+    (hm : 0 < missing) (hr : 0 < rate) :
+    missing ≤ d*rate + (d*peerRate - peerDebt) ↔
+      min (1 + (missing - 1) / rate)
+          (1 + (missing + peerDebt - 1) / (rate + peerRate)) ≤ d := by
+  have lone := reclaimThreshold missing rate d hm hr
+  have both := reclaimThreshold (missing + peerDebt) (rate + peerRate) d (by omega) (by omega)
+  rw [Nat.mul_add] at both
+  omega
+
+#print axioms reclaimReserve
+#print axioms reclaimSum
+#print axioms reclaimDebt
+#print axioms reclaimKernel
+#print axioms reclaimDebit
+#print axioms reclaimThreshold
+#print axioms reclaimRetry
+
+/-- On a grant, a sample from before the latest schedule read may be
+    linearized at the later of the sample and the last accepted grant.
+    Rejecting on such a sample would be wrong and requires a fresh clock. -/
+theorem scheduleOptimistic {h finish sample last period : Nat}
+    (ordered : last ≤ finish) (fits : finish - sample ≤ h - period) :
+    finish - max last sample ≤ h - period ∧
+      max finish sample + period = max finish (max last sample) + period := by
+  omega
+
+#print axioms scheduleOptimistic
+
 end RatebraidFormal

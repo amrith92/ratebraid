@@ -133,14 +133,32 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             this.limiter = limiter;
             this.hasher = hasher;
             this.entries = new Entry[policies.size()];
+            Entry first = null;
+            BudgetElimination.Coverage group = null;
             for (int i = 0; i < entries.length; i++) {
                 Entry entry = new Entry(policies.get(i), hasher);
                 entries[i] = entry;
+                if (entry.policy.matcher() instanceof ScopedPolicyMatcher matcher
+                        && matcher.coverage() != null && matcher.coverage().reclaim) {
+                    if (first == null) {
+                        first = entry;
+                        group = matcher.coverage();
+                    } else if (group != matcher.coverage() || first.refill != null
+                            || first.policy.matcher() == entry.policy.matcher()) {
+                        throw new IllegalArgumentException("expected one complete reclaiming partition");
+                    } else {
+                        first.refill = new RefillPair(first, entry, limiter);
+                        entry.refill = new RefillPair(entry, first, limiter);
+                    }
+                }
                 // Establish the canonical aggregate before generic callers can
                 // create an incompatible ledger. Unseen dynamic keys remain keyed.
                 if (limiter.localEscrowEnabled() && (entry.aggregateScope || entry.scopes == null)) {
                     entry.budget = limiter.bindPinned(entry.policy, entry.aggregate);
                 }
+            }
+            if (first != null && first.refill == null) {
+                throw new IllegalArgumentException("missing reclaiming sibling");
             }
         }
 
@@ -161,7 +179,26 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
         }
     }
 
+    /** Only the compiler can pair two mutually exclusive aggregate lanes. */
+    public static final class RefillPair {
+        public final RatebraidLimiter.Budget selected;
+        public final RatebraidLimiter.Budget sibling;
+        public final long key;
+        public final long siblingKey;
+
+        private RefillPair(Entry lane, Entry other, RatebraidLimiter limiter) {
+            selected = lane.budget(limiter);
+            sibling = other.budget(limiter);
+            key = lane.aggregate;
+            siblingKey = other.aggregate;
+            if (!selected.canReclaim(lane.policy, key) || !sibling.canReclaim(other.policy, siblingKey)) {
+                throw new IllegalArgumentException("reclaim requires pinned, static, whole-rate conservation budgets");
+            }
+        }
+    }
+
     private static final class Entry {
+        private RefillPair refill;
         private final LimitPolicy policy;
         private final ScopeHash[] scopes;
         private final long aggregate;
@@ -249,6 +286,10 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
                 for (Entry entry : plan.entries) {
                     if (entry.scopes != null) {
                         if (!entry.policy.matcher().matches(context)) {
+                            continue;
+                        }
+                        if (entry.refill != null) {
+                            batch.addReclaiming(entry.refill);
                             continue;
                         }
                         var budget = entry.budget(plan.limiter);

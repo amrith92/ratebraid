@@ -299,7 +299,12 @@ conservation ledger when a decision must also debit another budget or survive ow
 With interval P, burst B, horizon H = B × P, finish F and sample time t, the remaining credit
 in nanoseconds equals H − max(0, F − t). A grant requires at least P credit. It changes F to
 max(F, t) + P with an atomic comparison. On conflict the caller uses the observed winner's
-value and samples time again. A denial reads F before sampling t and writes nothing.
+value and samples time again. Before a comparison, a second read picks up intervening
+grants. A stale clock can authorize an eligible append because the previous grant time
+is no later than F. The linearization time is the later of that grant time and the sample.
+A second read that would reject or reverse the signed distance instead starts a new
+observation. Failed comparisons on a funded schedule use a bounded randomized pause.
+A denial reads F before sampling t and writes nothing.
 If the old F is still ineligible at t, a first intervening grant could not have been eligible
 at any earlier sample. A failed strong comparison implies another grant advanced F.
 Individual callers can starve under contention.
@@ -307,7 +312,33 @@ Individual callers can starve under contention.
 Lean proves capped refill, refinement of a successful grant to the kernel's `Step.admit`,
 the exact earliest retry and the read-only denial argument in logical time. TLC explores
 two contenders pausing between the read, sample and exchange, with full and empty starts.
-The negative controls skip comparison and allow a grant one tick early. The model assumes
+The negative controls skip comparison, allow a grant one tick early or reject on a stale sample. The model assumes
 a monotone clock and atomic operations. Signed Java time differences require idle gaps and
 in-flight calls shorter than 2^63 ns, and no pending comparison can span an entire counter
 cycle. Tests also exercise signed wrap. The proofs do not cover JVM execution or wall time.
+
+## Conservation when a partition reclaims clipped refill
+
+In a two-class partition with capacities A and B, let x and y be the two balances after
+adding each class’s own refill over the same elapsed interval, before capping the balances.
+Ratebraid assigns the first class `min(A, x + max(0, y - B))` and applies the symmetric rule
+to the second class. Their sum equals `min(A + B, x + y)`. Each class keeps at least the
+balance it would receive with independent capped refill. Only excess newly earned credit
+can move. A different last observation on the two ledgers causes a conservative independent
+refill to establish the next common baseline.
+
+The Java implementation holds the ordered locks, computes both surpluses before advancing
+either lane, and retires at most the recipient’s remaining debt. A successful transaction
+charges the selected lane and all required independent budgets. A failed transaction can
+advance time and refill, but spends no credit. The source limit is unchanged. The sibling
+is never debited. The common two-budget path retains rank ordering and deduplication
+through the general path for aliases and shared stripes.
+
+The Lean theorems `reclaimReserve`, `reclaimSum`, `reclaimDebt`, `reclaimKernel` and
+`reclaimDebit` connect the two balances to one conserved aggregate. `reclaimThreshold`
+and `reclaimRetry` characterize the first eligible tick without further spending.
+`scheduleOptimistic` verifies the time-ordering rule for the independent grant path.
+TLC checks the bounded refill and source-debit model with negative controls for duplicated
+refill and partial spending. The model treats each locked transition as atomic. The separate
+composition model checks ordered locking. The proofs assume trusted class selection and
+do not establish scheduler fairness or Java memory-model correctness.

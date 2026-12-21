@@ -20,7 +20,14 @@ final class BudgetElimination {
         private final Object selector;
         private final int count;
 
+        final boolean reclaim;
+
         Coverage(Object selector, int count) {
+            this(selector, count, false);
+        }
+
+        Coverage(Object selector, int count, boolean reclaim) {
+            this.reclaim = reclaim;
             this.selector = selector;
             this.count = count;
         }

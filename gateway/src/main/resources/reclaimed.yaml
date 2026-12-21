@@ -1,0 +1,16 @@
+policies:
+  - id: checkout
+    limitPerSecond: 100
+    burst: 25
+    keyBy: [policy]
+    partition:
+      reclaim: true
+      attribute: trustedClass
+      shares:
+        verified: 0.5
+        anonymous: 0.5
+      fallback: anonymous
+  - id: source
+    limitPerSecond: 5
+    burst: 2
+    keyBy: [ip]
