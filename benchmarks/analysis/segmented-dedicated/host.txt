@@ -1,0 +1,14 @@
+2026-12-21T15:31:48+00:00
+CPU(s):                                  24
+Model name:                              Intel(R) Xeon(R) CPU E5-2620 v3 @ 2.40GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      6
+Socket(s):                               2
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-24.04.1-Ubuntu)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-24.04.1-Ubuntu, mixed mode, sharing)
+Mem:           188Gi       2.1Gi       186Gi       5.6Mi       1.3Gi       186Gi
+e7c0f6beef02550452fc72145d5adf520ae3a6f8c5aecfb4390fe647915dc9b6  candidate.jar
+0034226920b55fa42d82ed0fc5c9ced9031980bbf903fb54bb0390891723aa28  footprint-agent.jar
+45ecf290d8ddd34c1eab46ad168400de926fa5f9bc6d61c7161c6525f2f3312e  shared-pool-matrix.py
+Dedicated affinity: 4

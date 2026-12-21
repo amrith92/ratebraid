@@ -60,6 +60,11 @@ ownership and quota safety, not guaranteed goodput.
 
 ## Incrementally resized segments
 
+[Dedicated results and raw measurements](analysis/segmented-dedicated/)
+compare the original layouts, packed variants and exact alternatives.
+[Shared-host checks](analysis/segmented-local/) also isolate the effect
+of maintenance cadence during overlapping peaks.
+
 Use `withSegmentedExactMemory(81_920, 2_048, 16)` in place of
 `withSharedExactMemory` above for the packed variant. The arena stays
 fixed. Each stripe grows or shrinks its borrowed portion by one page
