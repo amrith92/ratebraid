@@ -40,7 +40,8 @@ constraints at the same time, or when capacity must remain isolated across
 traffic classes and deployment members. A single simple limit may be better
 served by an ordinary exact bucket.
 
-- [Use cases](USE_CASES.md) — six detailed exemplars, from account recovery and multi-tenant APIs to regional quotas and background work.
+- [Workload archetypes](USE_CASES.md#workload-archetypes-in-production) — public evidence from Okta, Stripe, GitHub, Cloudflare and Apache Kafka, with potential fits and boundaries.
+- [Use cases](USE_CASES.md) — eight detailed exemplars, including identity, transactional APIs, public search, recovery, regional quotas, outbound calls, live vs batch and streaming ingestion.
 - [Compare alternatives](COMPARISON.md) — understand when to use Ratebraid, an exact token bucket, a shared store, a gateway, or adaptive overload control.
 
 ## Start here

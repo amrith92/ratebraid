@@ -42,16 +42,107 @@ The examples introduce the policy fields as they are needed. See
 [concepts](CONCEPTS.md) for more detail or
 [getting started](GETTING_STARTED.md) for an executable integration.
 
+## Workload archetypes in production
+
+Established production systems document several of the problems that motivate
+Ratebraid. The table connects those public examples to the admission contract
+that a Java application may need.
+
+The sources describe the external systems' own mechanisms; they are not
+Ratebraid deployments, endorsements, or evidence that those systems perform
+atomic debits across independent budgets. The Ratebraid patterns and numbers
+below are illustrative. A deployment should choose based on its actual
+constraints, not its identity count.
+
+| Workload archetype | Real-world evidence | Potential Ratebraid fit |
+| --- | --- | --- |
+| Authentication and identity platforms | [Okta rate limits](https://developer.okta.com/docs/reference/rate-limits/), [app and token limits](https://developer.okta.com/docs/reference/rl2-token-oauth/) and [user limits](https://developer.okta.com/docs/reference/rl2-limits/): organization-scoped protection plus narrower identity and integration ceilings. | Check issuer, organization, application and principal budgets together before costly identity work. See [token issuance](#authentication-and-identity-platforms). |
+| Multi-tenant transactional APIs | [Stripe's engineering account of its limiters](https://stripe.com/blog/rate-limiters) describes per-user request rates, concurrency control and load shedding. Its [API documentation](https://docs.stripe.com/rate-limits) distinguishes global, endpoint and resource-specific rate limits from concurrency limits. | Compose service, tenant and account rate budgets; reserve separate live and background rate capacity when needed. Keep concurrency and downstream overload controls. See [multi-tenant orders](#multi-tenant-saas-enforce-overlapping-customer-and-resource-limits) and [live vs batch](#protect-live-work-from-batch-exports). |
+| Public APIs and expensive search endpoints | [GitHub REST API limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) describe primary and secondary controls; search endpoints have tighter limits, and secondary controls consider concurrency, points and compute use. | Gate request starts with a shared API/route ceiling and independent caller budgets; keep variable-cost, concurrency and compute controls separate. See [public search](#public-search-keep-limiter-state-bounded-under-churn). |
+| Abuse-resistant public endpoints | [Cloudflare WAF rate-limit parameters](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) support classification and counting using characteristics beyond IP, such as cookies, headers and fingerprints, subject to plan and configuration. | Combine route, source and server-derived target budgets with trusted class reserves inside the application. Keep edge protection and authentication. See [account recovery](#keep-account-recovery-available-during-anonymous-saturation). |
+| Multi-tenant streaming infrastructure | [Apache Kafka 4.2 quota design](https://kafka.apache.org/42/design/design/) explains per-broker enforcement to avoid coordinating quota use between brokers. Kafka throttles using byte throughput and processing-time quotas. | A Java ingestion or processing service can enforce local, independent start-rate budgets and fixed member entitlements. This complements Kafka's native quotas rather than reproducing them. See [bounded-batch ingestion](#multi-tenant-streaming-ingestion). |
+
+The shared pattern is not just high cardinality: it is work that consumes
+several independent allowances at once, or capacity that needs to remain
+isolated at the point of admission. These mechanisms are useful even with
+100,000 identities or fewer.
+
 ## Choose a use case
 
 | Situation | What to enforce | Where to put Ratebraid |
 | --- | --- | --- |
+| Token issuance for identity platforms | Protect an issuer and its organizations, apps and principals together | After verifying caller identity, before issuance/signing or storage work |
 | Password reset or OTP abuse | Keep known, trusted users productive during a flood of other requests | Before account lookup, email or SMS |
 | Multi-tenant SaaS or marketplace | Limit total database use and each customer's use | After identifying the customer, before database work |
 | Public search with many changing client IDs | Limit overall search work without storing a bucket for every visitor forever | Before running a search |
 | Multi-region shared dependency | Split one service-wide quota safely across servers | In each participating JVM, before the dependency call |
 | Outbound provider quota | Include every call and retry in a shared partner quota | Before the outbound attempt |
 | Live traffic vs background exports | Keep background work from taking all live capacity | Before either type of work begins |
+| Multi-tenant event ingestion | Protect each gateway's rate, tenant and producer allocations | After authenticating and bounding batch size, before dispatch to the streaming backend |
+
+## Authentication and identity platforms
+
+**The problem.** An identity service issues short-lived access tokens for
+authenticated clients acting for an organization. One tenant's integration
+could flood the signer or session store, while a single principal could
+consume its application's allowance. Even a small number of organizations
+and clients requires independent constraints.
+
+**Example.** A single issuer instance protects the following illustrative
+rate and burst budgets for its token issuance route:
+
+| Budget | Rate | Burst |
+| --- | ---: | ---: |
+| All token issuance attempts | 800/s | 160 |
+| Each organization | 150/s | 30 |
+| Each authenticated application | 50/s | 10 |
+| Each authenticated principal | 5/s | 2 |
+
+```yaml
+policies:
+  - id: issuance-total
+    limitPerSecond: 800
+    burst: 160
+    match: {route: '/identity/token/issue'}
+    keyBy: [policy]
+  - id: issuance-org
+    limitPerSecond: 150
+    burst: 30
+    match: {route: '/identity/token/issue'}
+    keyBy: ['attribute:org']
+  - id: issuance-app
+    limitPerSecond: 50
+    burst: 10
+    match: {route: '/identity/token/issue'}
+    keyBy: ['attribute:app']
+  - id: issuance-principal
+    limitPerSecond: 5
+    burst: 2
+    match: {route: '/identity/token/issue'}
+    keyBy: ['attribute:principal']
+```
+
+All four budgets must allow. Suppose the issuer, organization, application and
+principal have 90, 12, 4 and 0 permits, respectively. The request is rejected
+without spending the other three permits. A different eligible principal in
+the same app can still use them. These are upper bounds on starts, not
+authentication decisions or minimum capacity guarantees.
+
+**Request context.** Derive `org`, `app` and `principal` from authenticated,
+server-validated identity. Qualify app and principal identifiers by their
+organization when necessary. A principal can be a user or a service identity.
+Do not treat an arbitrary client ID or a claimed username as an authenticated
+identity. Reject invalid identity context before this check. Use separate
+[account-recovery controls](#keep-account-recovery-available-during-anonymous-saturation)
+for unauthenticated requests; retain independent ingress protection and
+authentication throttling for work that occurs before identity is established.
+
+**Validate.** Saturate one app, exercise a different app within the same
+organization, and check that principal-level denials do not waste issuer
+capacity. Measure issuance success, conservative denials, signing and store
+latency, and capacity under concurrent load. For more than one issuer instance,
+choose [non-overlapping member shares](#multi-region-protect-fixed-entitlements-without-a-quota-rpc)
+or a coordinated shared owner according to the quota contract.
 
 ## Keep account recovery available during anonymous saturation
 
@@ -542,6 +633,78 @@ guaranteed turns, borrowing of unused shares or deadline ordering.
 [Local permit escrow](LOCAL_PERMIT_ESCROW.md) is an advanced experimental
 option for diagnosed contention between threads inside one JVM, not a job
 scheduler or cross-region quota allocator.
+
+## Multi-tenant streaming ingestion
+
+**The problem.** A Java event-ingestion gateway accepts producer batches and
+publishes accepted events to a streaming backend. Several tenants share the
+gateway and its connections. A noisy producer can consume both tenant and
+gateway resources; scaling gateways must not silently multiply an agreed
+capacity allocation.
+
+**Example.** The application first authenticates the producer and enforces a
+maximum batch size (for example, 100 records and 64 KiB, with appropriate
+request-size and parsing limits). For this endpoint, one permit represents
+one batch **start**, regardless of records or bytes. The gateway may start
+1,000 batches/s across its deployment, with an aggregate burst of 200.
+It also caps each tenant and producer independently:
+
+```yaml
+policies:
+  - id: ingest-total
+    limitPerSecond: 1000
+    burst: 200
+    match: {route: '/events/batch'}
+    keyBy: [policy]
+  - id: ingest-tenant
+    limitPerSecond: 200
+    burst: 40
+    match: {route: '/events/batch'}
+    keyBy: ['attribute:tenant']
+  - id: ingest-producer
+    limitPerSecond: 50
+    burst: 10
+    match: {route: '/events/batch'}
+    keyBy: ['attribute:producer']
+```
+
+The server supplies a stable authenticated tenant identity and a
+tenant-qualified producer identity to the gate. One gate per live gateway
+enforces a fixed portion of the deployment's budgets. For two JVMs with
+weights 3:2, the aggregate allocations are:
+
+| Gateway | Batch starts/s | Burst |
+| --- | ---: | ---: |
+| Member A | 600 | 120 |
+| Member B | 400 | 80 |
+| Total | 1,000 | 200 |
+
+Use the same policy set and a [static weighted plan](#multi-region-protect-fixed-entitlements-without-a-quota-rpc)
+on both members, including empty-start and non-overlapping member ownership.
+The common share also splits each tenant and producer budget conservatively.
+Neither gateway invents additional capacity when the other is idle; no
+per-batch quota RPC is needed. A restart must not overlap the previous owner.
+
+**Where to use it.** At the gateway, check all applicable budgets immediately
+before dispatching each bounded batch to the downstream producer. If the
+application queues batches before dispatch, bound that queue independently.
+If any budget denies, do not start the work; surface a retryable admission
+denial to the caller where appropriate. Treat retries as new attempts, with
+bounded backoff and idempotency where needed. Do not automatically retry
+already committed or ambiguous writes.
+
+This is request-start admission, not Kafka's byte-rate or processing-time
+quota, nor a replacement for its native client throttling and backpressure.
+Keep native broker quotas, bound queued bytes and in-flight work, and
+separately control record/byte rates if required. If batch costs vary widely,
+batch-start limits alone are not a reliable bound on CPU or byte usage.
+
+**Validate.** Feed a skewed producer mix through both gateways, verify the
+aggregate and per-scope envelopes, test restart fencing and count successfully
+published batches. Measure queue occupancy, bytes and broker throttling
+separately. If an idle gateway must lend capacity to another, use an
+appropriate coordinated quota arrangement rather than exceeding the local
+entitlement.
 
 ## Deployment checklist
 

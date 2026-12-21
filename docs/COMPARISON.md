@@ -34,6 +34,11 @@ p99 than every alternative. This guide compares contracts and deployment models.
 The selection matrices describe released 1.0.0 behavior. The current
 [source-build guide](SOURCE_BUILD.md) separately describes the merged opt-in
 conservation ledger, budget elimination and same-host fencing.
+For practical examples of overlapping constraints and local entitlement models,
+see [workload archetypes in production](USE_CASES.md#workload-archetypes-in-production).
+These are documented problem patterns rather than evidence of Ratebraid adoption
+or equivalent enforcement semantics.
+
 [Formal verification](FORMAL_VERIFICATION.md) grounds the capacity laws in
 mathematical and bounded-model evidence without claiming a complete proof of
 the runtime. See [concepts](CONCEPTS.md) and [use cases](USE_CASES.md).

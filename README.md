@@ -48,15 +48,21 @@ published 1.0.0 artifacts. Released defaults are unchanged.
 ## Where Ratebraid fits
 
 Choose Ratebraid for the admission semantics a workload needs, not a minimum identity count.
+Publicly documented patterns at Okta, Stripe, GitHub, Cloudflare and Apache Kafka
+illustrate the relevant production problems. See
+[workload archetypes and supporting evidence](docs/USE_CASES.md#workload-archetypes-in-production)
+for the mapping and differences in semantics (not Ratebraid deployments).
 
 | Exemplar | What Ratebraid protects |
 | --- | --- |
+| [Identity / token issuance](docs/USE_CASES.md#authentication-and-identity-platforms) | Issuer, organization, application and principal budgets in one admission decision |
 | [Password reset / OTP](docs/USE_CASES.md#keep-account-recovery-available-during-anonymous-saturation) | Finite route capacity and separately reserved trusted traffic |
 | [Multi-tenant API](docs/USE_CASES.md#multi-tenant-saas-enforce-overlapping-customer-and-resource-limits) | Service, tenant and account quotas without partial debit |
 | [Public search](docs/USE_CASES.md#public-search-keep-limiter-state-bounded-under-churn) | Search capacity and predictable limiter state under identity churn |
 | [Multi-region dependency](docs/USE_CASES.md#multi-region-protect-fixed-entitlements-without-a-quota-rpc) | Non-overlapping rate/burst entitlements without a runtime quota service |
 | [Partner API](docs/USE_CASES.md#outbound-calls-protect-a-partner-api-and-contain-noisy-tenants) | Outbound attempt budget, including retries |
 | [Live vs batch](docs/USE_CASES.md#protect-live-work-from-batch-exports) | Trusted class start-rate isolation, alongside concurrency limits |
+| [Streaming ingestion](docs/USE_CASES.md#multi-tenant-streaming-ingestion) | Bounded-batch start-rate budgets and local gateway entitlements alongside native broker quotas |
 
 ## Documentation
 
@@ -64,7 +70,7 @@ Choose Ratebraid for the admission semantics a workload needs, not a minimum ide
 
 | Guide | Start here for |
 | --- | --- |
-| [Use cases](docs/USE_CASES.md) | Six example deployments with policies, trade-offs and validation goals |
+| [Use cases](docs/USE_CASES.md) | Five production archetypes with primary sources, eight illustrative deployment examples with policies and trade-offs |
 | [Compare alternatives](docs/COMPARISON.md) | Bucket4j, Guava, Resilience4j, gateways, quota stores and overload control |
 | [Concepts](docs/CONCEPTS.md) | Safety, composition, predictability and isolation through a checkout example |
 | [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
