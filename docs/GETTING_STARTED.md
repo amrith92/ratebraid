@@ -5,6 +5,9 @@ application/independent quota owner. It does not start a server, create a remote
 store, or require a control plane. It protects work only if every relevant ingress path
 calls it before expensive operations.
 
+Not sure what to protect or where to put the gate? Start with the
+[deployment exemplars](USE_CASES.md) and [comparison guide](COMPARISON.md).
+
 ## 1. Install
 
 Ratebraid 1.0.0 is available from Maven Central. Use Java 17 or newer.
