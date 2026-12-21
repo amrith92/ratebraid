@@ -13,6 +13,7 @@ class SynchronousAdmissionTest {
         public boolean verified(long k, long t) {
             return k % 5 == 0;
         }
+
         @Override
         public boolean eligibleNewcomer(long k, long t) {
             return k % 3 != 0;
@@ -90,12 +91,15 @@ class SynchronousAdmissionTest {
             public boolean verified(long k, long t) {
                 return false;
             }
+
             @Override
             public boolean eligibleNewcomer(long k, long t) {
                 keys[0] = 3;
                 return true;
             }
-        }, (k, t) -> { throw new AssertionError(); });
+        }, (k, t) -> {
+            throw new AssertionError();
+        });
         assertThrows(IndexOutOfBoundsException.class, () -> g.admitFresh(keys, new boolean[0], out, 1, 0));
         assertEquals(0, g.admitFresh(keys, flags, out, 1, 0));
         assertEquals(SurvivalAdmission.INVALID_CREDENTIAL, out[0]);
@@ -112,6 +116,8 @@ class SynchronousAdmissionTest {
             public boolean verified(long k, long t) {
                 return false;
             }
+
+            @Override
             public boolean eligibleNewcomer(long k, long t) {
                 if (k == 2) {
                     throw new ArithmeticException();
@@ -166,6 +172,7 @@ class SynchronousAdmissionTest {
     void mailboxPreservesOrderAndClearsStaleGrantsOnFailure() throws Exception {
         var log = new StringBuilder();
         var guard = build(1, new SurvivalAdmission.Authority() {
+            @Override
             public boolean verified(long k, long t) {
                 return false;
             }
