@@ -1,0 +1,16 @@
+Source: core/api at 02c31f445dbccf3b9765737b1b696ca92f91b089; experimental baseline c58d509f9e1b6c6fd87334ee317ddfeea1b3e5cb plus benchmark-only changes in this PR
+Host: shared sandbox, Intel Xeon Platinum 8573C, 9 visible CPUs, not dedicated hardware; fresh sequential JVM forks
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+               total        used        free      shared  buff/cache   available
+Mem:           9.7Gi       1.0Gi       8.7Gi        97Mi       404Mi       8.7Gi
+Swap:             0B          0B          0B
+Compiler: ECJ 3.40.0 -17 -proc:none; pinned core/api compiled before experiment
+Runner: -Xms128m -Xmx2g -XX:+UseSerialGC; no warmup forks; phase timing includes all attempts.
+Footprint: fresh separate Java agent forks, same JVM flags
+6cd5536842973be991f27cc5adcbcaf3bf94a8d542a4a7d28aa82ef6e9d7924e  deps/bucket4j_jdk17-core-8.14.0.jar
+c74a6c72221dfb76eb92f2bb40108ea561a7da2f315dc3b1e64afa8f077f210c  deps/caffeine-3.2.2.jar
+05cc22a24e7982970f63a405fc6c820bc80b806f27f3c5a6236fc475f8f7152b  deps/ecj-3.40.0.jar
+1467931448a0817696ae2805b7b8b20bfb082652bf9c4efaed528930dc49389b  deps/snakeyaml-2.2.jar
+Independent post-check of all unbounded exact rows in both modes: matched ideal grant and cohort counts, zero legal denials.
