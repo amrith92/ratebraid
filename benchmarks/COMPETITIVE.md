@@ -128,13 +128,14 @@ JDK, both revisions and the raw data. A guest CPU set cannot establish physical 
 
 ## Paired tail and grant-heavy comparisons
 
-Build a JMH jar at `8a757381aebe80b2f96104269261f709588a33a6` and a second at
-the candidate revision with `./gradlew :benchmarks:jmhJar`. Copy both outside the
+Build a JMH jar at `8a757381aebe80b2f96104269261f709588a33a6` and at
+`c1c9e6fbc26e62d3022e463915f0dcc221fb82e7` (packed cells with the original lock wait),
+then at the candidate with `./gradlew :benchmarks:jmhJar`. Copy all three outside the
 working tree. Use a new output directory and eight distinct physical cores. Keep the
 first four on one socket. Record topology, CPU IDs, JDK, jar hashes and revisions.
 
 ```bash
-python3 benchmarks/contention.py forks prior.jar candidate.jar 1,2,3,4,5,6,7,8
+python3 benchmarks/contention.py forks prior.jar packed.jar candidate.jar 1,2,3,4,5,6,7,8
 python3 benchmarks/contention.py forks > summary.csv
 for engine in atomic bucket4j resilience4j; do
   taskset -c 1-8 java -Xms512m -Xmx512m -XX:+UseSerialGC -cp candidate.jar \

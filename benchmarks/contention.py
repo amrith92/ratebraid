@@ -10,15 +10,15 @@ import sys
 
 BLOCKS = 6
 CASES = {
-    'pair4': ['prior', 'candidate'],
-    'pair8': ['prior', 'candidate'],
+    'pair4': ['prior', 'packed', 'candidate'],
+    'pair8': ['prior', 'packed', 'candidate'],
     'mix4': ['prior', 'candidate', 'resilience4j', 'bucket4j'],
     'mix8': ['prior', 'candidate', 'resilience4j', 'bucket4j'],
     'grant8': ['prior', 'candidate', 'resilience4j'],
 }
 
 
-def run(folder, old, new, cpus):
+def run(folder, old, packed, new, cpus):
     folder.mkdir()
     if len(cpus) != 8 or len(set(cpus)) != 8 or not set(cpus) <= os.sched_getaffinity(0):
         raise ValueError('expected eight distinct available CPU ids')
@@ -30,7 +30,7 @@ def run(folder, old, new, cpus):
             for name in order if block % 2 == 0 else reversed(order):
                 key = f'{case}-{block}-{name}'
                 print(key, flush=True)
-                jar = old if name == 'prior' else new
+                jar = {'prior': old, 'packed': packed}.get(name, new)
                 engine = 'atomic' if name in ('prior', 'candidate') else name
                 if case.startswith('pair'):
                     method, params = 'AdmissionPathBenchmark.boundComposite', []
@@ -97,7 +97,7 @@ def report(folder):
 if __name__ == '__main__':
     target = Path(sys.argv[1])
     if len(sys.argv) != 2:
-        before, after, placement = sys.argv[2:]
-        run(target, before, after, list(map(int, placement.split(','))))
+        before, packed, after, placement = sys.argv[2:]
+        run(target, before, packed, after, list(map(int, placement.split(','))))
     else:
         report(target)

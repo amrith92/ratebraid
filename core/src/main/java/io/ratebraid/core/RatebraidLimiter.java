@@ -738,7 +738,11 @@ public final class RatebraidLimiter {
         a.ledger.precompute(a.key, a.probe);
         b.ledger.precompute(b.key, b.probe);
         long retry;
-        a.ledger.acquireComposite();
+        if (a.stripe < 0 && b.stripe >= 0) {
+            a.ledger.acquireRoutePair();
+        } else {
+            a.ledger.acquireComposite();
+        }
         if (!b.ledger.lock.tryLock()) {
             a.ledger.lock.unlock();
             acquireTargets(targets, 2);

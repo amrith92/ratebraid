@@ -104,6 +104,12 @@ final class PermitLedger {
         }
     }
 
+    // A fixed route followed by one keyed stripe has a short critical section.
+    // Limit cache-line contention before joining the normal blocking queue.
+    void acquireRoutePair() {
+        acquireWithSpins(MULTICORE ? 96 : 0);
+    }
+
     void acquireComposite() {
         acquireWithSpins(COMPOSITE_SPINS);
     }
