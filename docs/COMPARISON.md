@@ -1,0 +1,240 @@
+---
+layout: default
+title: Comparison
+---
+
+# Choosing Ratebraid vs other limiters and admission controllers
+
+Ratebraid 1.0.0 is an **embedded, bounded-state, multi-budget arrival admission
+library for Java services**. Its distinctive combination is:
+
+- One transactional decision over independently keyed budgets (for example,
+  service-wide, per tenant, and per account), with no permit charges on denial.
+- Bounded generic identity state, trading exact long-tail decisions for
+  conservative denials rather than silently forgetting debt.
+- Local enforcement with optional fixed per-member entitlement and trusted-class
+  reservations; no remote call in the check path.
+
+None of these mechanisms individually makes every workload faster or fairer
+than another limiter. This guide compares contracts and deployment models, not
+an implementation-speed leaderboard. It describes released behavior, not
+unmerged research or benchmark targets. See [use cases](USE_CASES.md) for
+concrete configurations.
+
+## First choose the control objective
+
+| Control | Question it answers | Typical unit |
+| --- | --- | --- |
+| Rate limiter | How often may this scope start work? | Requests/s, burst tokens |
+| Shared quota/accounting | How much has this consumer used across owners or a billing window? | Global counters, units of cost |
+| Concurrency limiter / bulkhead | How many requests may be in flight right now? | Outstanding requests, seats |
+| Queue / scheduler | Which waiting request should start next? | Queue entries, deadlines, weights |
+| Overload controller | Is the service or downstream graph able to absorb more work now? | Latency, completion feedback, congestion |
+| Edge/WAF protection | Which traffic should reach application infrastructure at all? | Requests, connections, bytes, risk signals |
+
+Ratebraid implements the first row and supports statically partitioned rate
+quotas. It is not durable usage accounting, in-flight tracking, a scheduler,
+a downstream congestion feedback controller, or an edge security service.
+Experimental adaptive worker escrow adjusts ownership of existing permits
+inside a JVM, not the configured global entitlement.
+
+## Decision matrix: rate limiters
+
+The following descriptions refer to the indicated documented mechanisms, not
+every optional plugin, custom extension or hosted offering.
+
+| Solution | Main enforcement and state model | Composition and scope | When to prefer it |
+| --- | --- | --- | --- |
+| **Ratebraid** | In-process Java; bounded sketch + exact resident hot cache, pinned aggregate scalars. | Atomic independent budgets; fixed member ceilings or optional authenticated leases; no synchronous quota dependency. | Many transient identities, overlapping service/tenant/key constraints, bounded memory and local decisions. Accept conservative false denials and potentially stranded regional quota. |
+| [Bucket4j][bucket4j] | Java token buckets with integer arithmetic; local buckets or backed by external stores. | Multiple bandwidths in one bucket support simultaneous limits on that bucket's identity; distinct independently keyed buckets require an appropriate composition strategy. | Exact per-bucket state, multiple time scales, configurable refill/reservation behavior, external-store integrations or configuration replacement. Manage cardinality and retention. |
+| [Guava RateLimiter][guava] | Local Java permits at a configured rate, with optional warm-up and waiting. | One limiter governs one logical resource; application manages identities and any cross-limiter transaction. | Simple outbound pacing or resource-level throttling with few scopes; no need for a policy compiler or sketch. |
+| [Resilience4j RateLimiter][r4j] | In-JVM permissions per refresh cycle; in-memory named limiter registry. | Function decorators and configured waits; a registry alone is not an atomic transaction across independent identity scopes. | A modest number of dependencies/operations with straightforward rate limiting and the established resilience ecosystem. Ratebraid has [an adapter](RESILIENCE4J.md), not a drop-in registry replacement. |
+| [Envoy local rate limiting][envoy-local] / [NGINX limit_req][nginx] | Proxy-local token buckets (Envoy) or shared-memory leaky-bucket processing (NGINX). | Configurable routes/descriptors or keys; NGINX can combine zones, Envoy can evaluate several descriptors. Do not assume general all-or-none debit semantics. | A language-neutral ingress policy, existing proxy infrastructure, or rejection before application CPU is spent. |
+| [Envoy global rate limiting][envoy-global] / [Redis-backed limiter][redis] | Remote rate-limit service or shared counter/token state; Redis scripts can make a read/decide/update atomic. | Multiple descriptors or custom key composition; exact cross-owner semantics depend on backend, key placement and update/failure protocol. | Shared, work-conserving quotas across dynamic replicas, or independently managed centralized policy. Budget for network, store capacity and fail-open/fail-closed behavior. |
+| [Kong rate limiting][kong] | Gateway plugins with local, clustered or Redis counter strategies (plugin-dependent). | Policy enforced at the gateway; accuracy and synchronization depend on the strategy and configuration. | Central gateway policy/consumer quotas across heterogeneous applications. |
+| [Google Cloud Armor rate limiting][armor] | Managed edge policy; throttling or temporary bans by matched client keys. | Provider's policy and enforcement scope; separate from business-identity and transactional debit inside application. | Network-facing abuse mitigation, protecting application ingress before the JVM. Use with an application-level limit where needed. |
+
+### Why independent budgets matter
+
+Three caps on requests to the same service are not equivalent to one cap on
+the combined key `(tenant, account, source)`:
+
+| Enforcement choice | Semantics |
+| --- | --- |
+| A bucket per tuple | Each distinct combination has its own refill/burst. Does not enforce an aggregate across tuples. |
+| Multiple bandwidths on one keyed bucket | All configured intervals constrain that key, e.g. 10/s and 100/min for one account. Useful and supported by Bucket4j. |
+| Sequential checks of independently keyed buckets | Enforces each upper bound if every check is required, but a later denial can leave previously consumed permits unless an atomic protocol is used. |
+| Ratebraid independent matched budgets | Check aggregate, tenant, account and source together; commit all unique selected permits or none. |
+
+For example, if the aggregate has two permits, the tenant has one and the
+account has zero, the request is denied and the balances stay 2 / 1 / 0.
+This preserves scarce permits for requests that satisfy the full policy. It
+does not guarantee every allowed request is admitted, because other budgets,
+collision bias and competition still matter.
+
+Envoy's local-descriptor documentation explicitly describes cases where a
+denied request may also spend tokens from another descriptor. A custom
+Redis transaction could implement the desired independent-scope semantics
+on compatible keys; no claim is made that such semantics are impossible in
+other products.
+
+### Shared quota vs local entitlement
+
+Consider three live JVMs sharing a 1,000/s budget. With Ratebraid static weights
+3:3:4, the first two nominally have 300/s each and the third 400/s. If demand is
+700/100/100 per second, use this comparison (steady state, ignoring bursts,
+additional constraints and conservative loss):
+
+| Model | Max aggregate starts/s at this demand | What happens |
+| --- | ---: | --- |
+| Three independently configured full quotas | 900 | Demand here fits, but aggregate can reach 3,000/s under higher demand. |
+| Fenced static Ratebraid entitlements | 500 | 300 + 100 + 100; unused shares remain reserved. |
+| Ideal single work-conserving shared quota | 900 | Uses available shared tokens, at the cost of an ownership/coordination mechanism. |
+
+This is a capacity arithmetic example, not benchmark data. A shared quota
+backend can be an excellent fit when utilization and elastic membership trump
+local isolation. Ratebraid's fixed plan deliberately avoids cross-member
+contention or a request-path quota dependency. It requires identical plans,
+fenced ownership and conservative restarts. It has no built-in lease transport,
+global state persistence or live transfer of hard ceilings; leases cannot raise
+the configured ceiling. See [regional operations](PRODUCTION_GUIDE.md).
+
+### Exact state vs bounded conservative state
+
+A conventional exact-key architecture creates and manages bucket state for
+each retained key. Expiry can safely reclaim a bucket when its debt has
+fully recovered (and other retention/ownership requirements hold); deleting a
+still-indebted key and recreating it full can violate the requested envelope.
+Exact implementations and careful expiration are valid alternatives.
+
+Ratebraid bounds generic state per policy rather than per observed key.
+Collisions can reject legitimate requests; tuning reduces but cannot
+eliminate that possibility for arbitrary workloads. A stable small key set
+with strict exactness requirements is a better fit for a conventional exact
+bucket. An aggregate pinned budget is not approximate merely because generic
+keyed ledgers are approximate. Check the actual [memory and precision
+trade-off](BENCHMARKS.md#bounded-high-cardinality-state).
+
+## Decision matrix: admission and overload control
+
+| Solution | What it optimizes | Relationship to Ratebraid |
+| --- | --- | --- |
+| [Netflix concurrency-limits][netflix] / [Envoy adaptive concurrency][envoy-adaptive] | Outstanding work; adaptive limits informed by latency/congestion observations. | Complement. Use when request duration, dependency slowdowns or capacity drift dominate. A fixed rate cannot bound in-flight work without a duration bound. |
+| [Resilience4j Bulkhead / CircuitBreaker][bulkhead] | Concurrent resource occupancy and avoiding unhealthy dependency calls. | Complement. Combine with attempt-level rate checks; denial from one mechanism is not a failure sample from another. |
+| [Kubernetes API Priority and Fairness][apf] | Classified concurrency shares, bounded queues and fair dispatch across flows in the Kubernetes API server. | An example of scheduler-level control, not a general Java rate limiter. Prefer analogous scheduling if queue isolation and fairness are the real requirements. |
+| [Rajomon (NSDI 2025)][rajomon] | Distributed overload control across a microservice call graph through propagated request tokens and API prices. | Different problem. Ratebraid enforces local policy entitlements; it does not propagate downstream congestion prices or coordinate end-to-end shedding across services. |
+
+For instance, 100 admitted starts/s at 50 ms average duration imply about five
+concurrent requests at steady state; if latency rises to two seconds, about 200
+can be outstanding at the same rate. Concurrency control protects a resource
+during this slowdown; rate admission still enforces per-tenant or total starts.
+Neither replaces the other. An adaptively reduced concurrency limit is not a
+customer usage quota.
+
+A common defense-in-depth deployment:
+
+```text
+Client traffic
+    |
+Edge / gateway: network, generic source or route protection
+    |
+Authentication and cheap trusted classification
+    |
+Ratebraid: one scoped arrival-admission decision
+    |
+Bulkhead / bounded queue: in-flight and waiting resources
+    |
+Circuit breaker / downstream controller: health and feedback
+    |
+Expensive work or dependency
+```
+
+Place the rate gate at the real work-start boundary. A scheduler may instead
+check when dispatching; retries and alternate execution paths must not skip
+the relevant admission check. Separate controls are not one atomic
+transaction: ordering affects conservative permit consumption, latency and
+which failure signals are observed.
+
+## When NOT to deploy Ratebraid
+
+- Just a few stable keys with straightforward token buckets; start with a simple
+  exact limiter rather than introducing sketch tuning.
+- Exact durable, globally shared counters, billing-grade integer usage,
+  multi-permit/variable-cost requests, calendar-window quotas or an externally
+  enforced business contract that cannot tolerate approximation or restart loss.
+- A fully pooled cap across autoscaling processes with automatic safe share
+  migration; use a quota owner/store or allocator with the required consistency
+  and failure model.
+- Waiting for a future permit, guaranteed fair scheduling, queue management or
+  deadline-aware prioritization. Ratebraid's positive retry delay is advisory.
+- Bot detection, network-level DDoS protection, TLS cost, in-flight capacity
+  or end-to-end downstream overload adaptation by itself.
+
+## What is demonstrated, and what still needs comparison
+
+| Ratebraid 1.0.0 evidence | Interpretation |
+| --- | --- |
+| [1M distinct keys](BENCHMARKS.md#bounded-high-cardinality-state), 190–221 conservative denials at depth 4, width 131,072; 12 MiB estimated primitive arrays per generic policy. | Demonstrates a memory/false-denial trade-off in three sampled synthetic runs; not a bound on all keys or full heap. |
+| [12 synthetic traffic shapes, 72 combinations](BENCHMARKS.md#enforce-budgets-across-traffic-shapes); no unsafe admits observed, minimum per-class oracle fidelity 99.68%. | Tests safety against the configured policies, not legitimate success or an arbitrary-workload proof. |
+| [Static member/class reservations](BENCHMARKS.md#protect-goodput-under-floods) maintained verified legitimate admissions under anonymous flood in the tested model. | Depends on trusted eligibility; anonymous goodput was low and classification leakage hurt results. |
+| [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. No third-party latency ranking. |
+| [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
+
+There is no controlled head-to-head performance claim here against Bucket4j,
+Resilience4j, Envoy, Redis or overload controllers. To make a buying/architecture
+decision, compare **semantically equivalent policies** under the same constraints:
+
+1. Local exact bucket baseline vs Ratebraid generic and pinned paths: same
+   rate, burst, initial state, keys, JDK, hardware, concurrency and time source.
+2. Independent-scope composition vs an equivalent atomic multi-key baseline:
+   verify successful admission and that rejected requests do not spend other
+   budgets; retain mismatched-semantics baselines only as labeled controls.
+3. Static allocations vs shared quota with the same total budget, topology,
+   restart semantics and failures; include balanced, reverse-skewed, and
+   partitioned demand, cold churn and hot-key contention. Count stranded capacity.
+4. Separate admission microbenchmarks from end-to-end offered-rate tests.
+   Report p50/p99/p99.9 over all attempts and conditional outcomes, allocation,
+   actual resident memory, CPU, downstream successful goodput, per-class/member
+   admissions, false denials against an exact oracle and safety violations.
+   Include denied paths, retries and errors; do not treat shed requests as a tail
+   improvement without also reporting useful work. Use repeated paired runs
+   with uncertainty rather than one favorable sample.
+
+Prefer the simplest system that meets the required semantics and operational
+SLO. If bounded high-cardinality state, atomic independent budgets and
+coordination-free fixed ownership are the joint requirements, Ratebraid is a
+candidate worth evaluating. See [use cases](USE_CASES.md),
+[getting started](GETTING_STARTED.md) and [benchmark reproduction](BENCHMARKS.md).
+
+## Sources for alternative contracts
+
+Primary project documentation (comparison reviewed 21 December 2026; Bucket4j
+reference pinned to 8.14.0, other links may evolve):
+
+- [Bucket4j reference: multiple limits, refill strategies, distributed facilities][bucket4j].
+- [Guava RateLimiter Javadoc][guava].
+- [Resilience4j RateLimiter][r4j] and [Bulkhead][bulkhead].
+- [Envoy local rate limit][envoy-local], [global rate limit][envoy-global] and
+  [adaptive concurrency][envoy-adaptive] filter documentation.
+- [Kong Gateway rate limiting strategies][kong].
+- [NGINX request rate limiting module][nginx], [Redis rate limiter][redis]
+  and [Google Cloud Armor rate limiting overview][armor].
+- [Netflix concurrency-limits implementation/design README][netflix].
+- [Kubernetes API Priority and Fairness documentation][apf].
+- Xing et al., [Rajomon: Decentralized and Coordinated Overload Control for
+  Latency-Sensitive Microservices][rajomon], NSDI 2025.
+
+[guava]: https://guava.dev/releases/32.0.1-jre/api/docs/com/google/common/util/concurrent/RateLimiter.html
+[kong]: https://developer.konghq.com/gateway/rate-limiting/strategies/
+[bucket4j]: https://bucket4j.com/8.14.0/toc.html
+[r4j]: https://resilience4j.readme.io/docs/ratelimiter
+[bulkhead]: https://resilience4j.readme.io/docs/bulkhead
+[envoy-local]: https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/local_rate_limit_filter
+[envoy-global]: https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/rate_limit_filter.html
+[nginx]: https://nginx.org/en/docs/http/ngx_http_limit_req_module.html
+[redis]: https://redis.io/docs/latest/develop/use-cases/rate-limiter/
+[armor]: https://docs.cloud.google.com/armor/docs/rate-limiting-overview
+[netflix]: https://github.com/Netflix/concurrency-limits/blob/main/README.md
+[envoy-adaptive]: https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/adaptive_concurrency_filter
+[apf]: https://kubernetes.io/docs/concepts/cluster-administration/flow-control/
+[rajomon]: https://www.usenix.org/conference/nsdi25/presentation/xing
