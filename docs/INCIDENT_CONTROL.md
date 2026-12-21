@@ -70,6 +70,29 @@ A batch copies a bounded prefix and releases queue slots before the ledger check
 
 Measure full and expired counts by traffic class, scheduled and local latency for successful grants, observed queue age, unresolved sample fractions, placement refusals and per-hour renewal losses. A lower decision p99 alone is insufficient to enable expiry.
 
+### Issue and admit in one call
+
+When the owner discards credentials after one presentation, it can use
+`MailboxAdmission.synchronous(mailbox, guard, width, serverCandidatePredicate)`.
+The predicate runs inside the guard, immediately before each attempted issue. It must be nonblocking and must not call back into the guard. The existing constructor remains available.
+
+For an owner that already has a ready set, reuse the same buffers across calls.
+
+```java
+// Allocate once per owner. Populate principals and candidate flags for each batch.
+boolean[] requested = new boolean[width];
+byte[] result = new byte[width];
+// Before each call set every flag below count from trusted server state.
+for (int i = 0; i < count; i++) {
+    requested[i] = serverCandidatePredicate.test(principals[i]);
+}
+int grants = guard.admitFresh(principals, requested, result, count, now);
+```
+
+On normal return each flag reports successful issuance. Only a `GRANTED` result permits service. A collision or failed eligibility check leaves the request on the ordinary path. Issuance precedes deduplication. Even a duplicate or refused request holds its issued slot through expiry. An issued credential cannot be saved or retried here. For delayed presentation or retries, retain the existing `issue` and `admit` flow.
+
+The first synchronous call adds a timestamp per ticket slot and a key and flag per batch position. Later calls reuse the buffers. Both paths share one slot table and the same debt, audit and key checks. Keep input buffers unchanged throughout each call. If a dependency throws, some slot reservations and grants can already be committed. Do not replay the batch or consume the flags as output on failure.
+
 ## Carry an absolute deadline
 
 Use the four-argument mailbox constructor for plain age checks. Use the five-argument constructor with `new OwnerMailbox.Limits(forecast, predictivePercent)` to opt in to feedback. Both settings default to off. Keep one bound guard for the entire life of a controlled mailbox. Use `submit(id, key, arrival, now)` with trusted monotonic timestamps on the same timebase as the owner. A scheduled load test supplies scheduled arrival. A gateway supplies the earliest trusted ingress timestamp, including upstream wait when available. Never trust a client-supplied clock. Use differences below half the signed clock range and reject future arrivals. Only `QUEUED` transfers responsibility. Return a refusal exactly once for each other disposition.

@@ -3,6 +3,7 @@ package io.ratebraid.core;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.LongPredicate;
 import java.util.random.RandomGenerator;
 
 /**
@@ -93,7 +94,24 @@ public final class SurvivalAdmission {
     private final Policy policy;
     private final Authority authority;
     private final ReadyAdmission.KeyGate ledger;
+    // A private marker holds an occupied slot after same-call issuance.
+    // It is never exposed as a credential. External tickets retain identity.
+    private static final Ticket LOCAL = new Ticket(0, 0);
     private final Ticket[] tickets;
+    private FreshBatch fresh;
+
+    // Allocated once, only for owners using synchronous admission.
+    private static final class FreshBatch {
+        final long[] created, keys;
+        final boolean[] issued;
+
+        FreshBatch(Policy policy) {
+            created = new long[policy.ticketSlots];
+            keys = new long[policy.width];
+            issued = new boolean[policy.width];
+        }
+    }
+
     private final long salt;
     private final int[] unique;
     private final boolean[] trusted, ranked, floorHeld;
@@ -132,7 +150,9 @@ public final class SurvivalAdmission {
                 }
                 budget.commit(!credential && !ranked[i]);
                 if (credential) {
-                    proofs[i].spent = true;
+                    if (proofs != null) {
+                        proofs[i].spent = true;
+                    }
                     redeemed++;
                 }
             }
@@ -350,6 +370,19 @@ public final class SurvivalAdmission {
         return ticket != null && time - ticket.created >= 0 && time - ticket.created < policy.ticketTtlNanos;
     }
 
+    private boolean occupied(int i) {
+        Ticket ticket = tickets[i];
+        if (ticket == LOCAL) {
+            long age = time - fresh.created[i];
+            return age >= 0 && age < policy.ticketTtlNanos;
+        }
+        return current(ticket);
+    }
+
+    private boolean canIssue(int index, long principal) {
+        return !occupied(index) && authority.eligibleNewcomer(principal, time);
+    }
+
     /**
      * Returns null on failed eligibility, duplicate issuance, or a collision.
      * Even spent tickets hold their slot until expiry. At most ticketSlots issues
@@ -361,7 +394,7 @@ public final class SurvivalAdmission {
         active = true;
         try {
             int i = slot(principal);
-            if (current(tickets[i]) || !authority.eligibleNewcomer(principal, time)) {
+            if (!canIssue(i, principal)) {
                 return null;
             }
             Ticket ticket = new Ticket(principal, time);
@@ -394,6 +427,48 @@ public final class SurvivalAdmission {
      * a committed prefix. The key gate must never throw after committing.
      */
     public int admit(long[] principals, Ticket[] credentials, byte[] result, int count, long now) {
+        return admitInternal(principals, credentials, null, null, result, count, now);
+    }
+
+    /**
+     * Issue and immediately present credentials for one synchronous ready set.
+     * True on entry requests an eligibility check. On normal return the flag
+     * records issuance, including tickets refused at admission. A failed issue
+     * takes the ordinary path, exactly as a null result from issue would.
+     * No credential can escape or be retried. Every issued slot remains occupied
+     * for its full TTL, even on a failed admission. Arguments must remain
+     * unchanged during the call. Exceptions can leave a committed prefix.
+     */
+    public int admitFresh(long[] principals, boolean[] requested, byte[] result, int count, long now) {
+        return admitInternal(principals, null, Objects.requireNonNull(requested), null, result, count, now);
+    }
+
+    // Preserve candidate/eligibility callback order in the mailbox adapter.
+    int admitCandidates(long[] principals, LongPredicate candidate, byte[] result, int count, long now) {
+        return admitInternal(principals, null, null, Objects.requireNonNull(candidate), result, count, now);
+    }
+
+    private void issueBatch(long[] principals, boolean[] requested, LongPredicate candidate, int count) {
+        // Capture keys before callbacks. Ledger debits and deduplication must
+        // use exactly the principal that was checked, even after a callback.
+        System.arraycopy(principals, 0, fresh.keys, 0, count);
+        for (int i = 0; i < count; i++) {
+            long key = fresh.keys[i];
+            fresh.issued[i] = false;
+            if (candidate != null ? candidate.test(key) : requested[i]) {
+                int index = slot(key);
+                if (canIssue(index, key)) {
+                    fresh.created[index] = time;
+                    tickets[index] = LOCAL;
+                    fresh.issued[i] = true;
+                    issued++;
+                }
+            }
+        }
+    }
+
+    private int admitInternal(long[] principals, Ticket[] credentials, boolean[] requested,
+                              LongPredicate candidate, byte[] result, int count, long now) {
         exclusive();
         Objects.checkFromIndexSize(0, count, policy.width);
         Objects.checkFromIndexSize(0, count, principals.length);
@@ -401,26 +476,39 @@ public final class SurvivalAdmission {
         if (credentials != null) {
             Objects.checkFromIndexSize(0, count, credentials.length);
         }
+        if (requested != null) {
+            Objects.checkFromIndexSize(0, count, requested.length);
+        }
+        boolean synchronous = requested != null || candidate != null;
+        if (synchronous && fresh == null) {
+            fresh = new FreshBatch(policy);
+        }
         advance(now);
         active = true;
-        input = principals;
+        input = synchronous ? fresh.keys : principals;
         proofs = credentials;
         try {
             Arrays.fill(result, 0, count, ReadyAdmission.SERVICE_LIMIT);
+            if (synchronous) {
+                // Reserve before deduplication to match issue-then-admit semantics.
+                issueBatch(principals, requested, candidate, count);
+            }
             if (count > 1) {
                 Arrays.fill(unique, 0);
             }
             ordinary.size = newcomers.size = 0;
             for (int i = 0; i < count; i++) {
                 floorHeld[i] = false;
-                long key = principals[i];
+                long key = input[i];
                 Ticket ticket = proofs == null ? null : proofs[i];
-                if (ticket != null && (!current(ticket) || ticket.spent || ticket.principal != key
+                if (synchronous && principals[i] != key) {
+                    result[i] = INVALID_CREDENTIAL;
+                } else if (ticket != null && (!current(ticket) || ticket.spent || ticket.principal != key
                         || tickets[slot(key)] != ticket)) {
                     result[i] = INVALID_CREDENTIAL;
                 } else if (count > 1 && !first(i, key)) {
                     result[i] = DUPLICATE;
-                } else if (ticket != null) {
+                } else if (ticket != null || (synchronous && fresh.issued[i])) {
                     newcomers.indexes[newcomers.size++] = i;
                     if (auditWindow != null) {
                         auditWindow.observe(OutcomeAudit.Lane.TICKET, key, time);
@@ -436,7 +524,11 @@ public final class SurvivalAdmission {
                     ordinary.indexes[ordinary.size++] = i;
                 }
             }
-            return newcomers.execute(result) + ordinary.execute(result);
+            int granted = newcomers.execute(result) + ordinary.execute(result);
+            if (requested != null) {
+                System.arraycopy(fresh.issued, 0, requested, 0, count);
+            }
+            return granted;
         } finally {
             active = false;
             input = null;

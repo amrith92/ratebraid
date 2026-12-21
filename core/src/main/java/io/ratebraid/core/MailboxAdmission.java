@@ -22,6 +22,21 @@ public final class MailboxAdmission {
     private boolean active;
 
     public MailboxAdmission(OwnerMailbox mailbox, SurvivalAdmission guard, int width, LongPredicate candidate) {
+        this(mailbox, guard, width, candidate, false);
+    }
+
+    /**
+     * Issue and consume credentials during one drain without allocating a Ticket per issue.
+     * The predicate runs inside the guard and must not reenter it. A refused credential
+     * cannot be retried. Its slot stays occupied until expiry, just as with the constructor.
+     */
+    public static MailboxAdmission synchronous(OwnerMailbox mailbox, SurvivalAdmission guard, int width,
+                                               LongPredicate candidate) {
+        return new MailboxAdmission(mailbox, guard, width, candidate, true);
+    }
+
+    private MailboxAdmission(OwnerMailbox mailbox, SurvivalAdmission guard, int width,
+                             LongPredicate candidate, boolean synchronous) {
         this.mailbox = Objects.requireNonNull(mailbox);
         this.guard = Objects.requireNonNull(guard);
         this.candidate = Objects.requireNonNull(candidate);
@@ -32,7 +47,7 @@ public final class MailboxAdmission {
         batch = new OwnerMailbox.Batch(width);
         keys = new long[width];
         positions = new int[width];
-        tickets = new SurvivalAdmission.Ticket[width];
+        tickets = synchronous ? null : new SurvivalAdmission.Ticket[width];
         status = new byte[width];
         scratch = new byte[width];
     }
@@ -63,12 +78,18 @@ public final class MailboxAdmission {
                     long key = batch.keys[i];
                     positions[fresh] = i;
                     keys[fresh] = key;
-                    tickets[fresh] = candidate.test(key) ? guard.issue(key, now) : null;
+                    if (tickets != null) {
+                        tickets[fresh] = candidate.test(key) ? guard.issue(key, now) : null;
+                    }
                     scratch[fresh++] = ReadyAdmission.SERVICE_LIMIT;
                 }
             }
             if (fresh > 0) {
-                guard.admit(keys, tickets, scratch, fresh, now);
+                if (tickets == null) {
+                    guard.admitCandidates(keys, candidate, scratch, fresh, now);
+                } else {
+                    guard.admit(keys, tickets, scratch, fresh, now);
+                }
             }
             if (mailbox.controlled()) {
                 mailbox.completed(now, System.nanoTime() - start, n);
@@ -77,7 +98,9 @@ public final class MailboxAdmission {
         } finally {
             for (int i = 0; i < fresh; i++) {
                 status[positions[i]] = scratch[i];
-                tickets[i] = null;
+                if (tickets != null) {
+                    tickets[i] = null;
+                }
             }
             active = false;
         }
