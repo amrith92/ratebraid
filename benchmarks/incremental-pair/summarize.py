@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import mean, median, stdev
 import sys
 
-from run import CASES, ENGINES
+from run import CASES, ENGINES, OVERLOAD
 
 
 def require(ok, path):
@@ -29,18 +29,25 @@ def read(path, mode, shape, engine):
         require(0 <= calls - 8 * good <= 56, path)
     else:
         require(calls == good, path)
+    rate = 1000 if mode == "scarce" else 80000
     if mode == "funded":
         require(good == useful, path)
     else:
-        require(grants <= 800 + 80000 * r["elapsed"] // 10**9, path)
+        require(grants <= 800 + rate * r["elapsed"] // 10**9, path)
     result = dict(attemptsPerSec=calls/seconds, grantsPerSec=grants/seconds, usefulPerSec=useful/seconds,
                   p50ns=r["p50"], p99us=r["p99"]/1000, p999us=r["p999"]/1000,
                   usefulCallsP99us=r["goodP99"]/1000, usefulCallsP999us=r["goodP999"]/1000,
                   at100usPct=r["over100"]*100/calls, at500usPct=r["over500"]*100/calls,
                   usefulAt100usPct=r["good100"]*100/good, usefulAt500usPct=r["good500"]*100/good,
                   goodSuccessPct=useful*100/good)
-    if mode == "limited":
-        budget = 800 + 80000 * r["elapsed"] // 10**9
+    if "grant99" in r:
+        require(0 <= r["grant99"] <= r["grant999"] and 0 <= r["cached"] <= calls-grants, path)
+        require(0 <= r["visits"] <= (calls-r["cached"])*22, path)
+        result.update(grantP99us=r["grant99"]/1000, grantP999us=r["grant999"]/1000,
+                      visitsPerSec=r["visits"]/seconds, visitsPerGrant=r["visits"]/grants,
+                      cachedPct=r["cached"]*100/calls)
+    if mode != "funded":
+        budget = 800 + rate * r["elapsed"] // 10**9
         result.update(capacityPct=grants*100/budget, usefulCapacityPct=useful*100/budget)
     if engine == "shared":
         require(r["slow"] == -1, path)
@@ -54,9 +61,11 @@ def report(directory):
     blocks = json.loads((directory/"metadata.json").read_text())["blocks"]
     require(blocks >= 1, directory)
     raw, rows, pairs = [], [], []
-    for mode, shape in CASES:
+    overload = (directory/"scarce-balanced-0-certified.csv").exists()
+    engines = ("pair", "certified") if overload else ENGINES
+    for mode, shape in (OVERLOAD if overload else CASES):
         samples = {}
-        for engine in ENGINES:
+        for engine in engines:
             trials = [read(directory/f"{mode}-{shape}-{b}-{engine}.csv", mode, shape, engine)
                       for b in range(blocks)]
             samples[engine] = {k: [t[k] for t in trials] for k in trials[0]}
@@ -64,9 +73,9 @@ def report(directory):
                        for b, trial in enumerate(trials))
             rows.append(dict(mode=mode, shape=shape, engine=engine,
                              **{k: median(v) for k, v in samples[engine].items()}))
-        for reference in ("shared", "generic"):
+        for reference in engines[:-1]:
             for k, control in samples[reference].items():
-                new = samples["pair"][k]
+                new = samples[engines[-1]][k]
                 row = dict(mode=mode, shape=shape, reference=reference, metric=k,
                            lower=sum(y < x for x, y in zip(control, new)),
                            higher=sum(y > x for x, y in zip(control, new)))

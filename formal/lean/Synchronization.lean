@@ -1108,5 +1108,131 @@ theorem betweenPhases (N r debt : Nat) (quarter : N ≤ 4*r) (cap : debt ≤ 4*N
 #print axioms offlineStep
 #print axioms betweenPhases
 
+/-!
+Certified incremental pairs. All credit quantities below are in subunits
+of one nano-permit (a permit is 10^18). Times are relative to scan start.
+-/
+
+/-- Add a sampled cell to a partial upper bound. Held loans are included
+    once at their source. Later settlement, spending and clipping are safe. -/
+theorem appendSample (prior observed rate t cell sample cellRate lag : Nat)
+    (prev : prior ≤ observed + t * rate)
+    (one : cell ≤ sample + (t - lag) * cellRate) :
+    prior + cell ≤ observed + sample + t * (rate + cellRate) := by
+  rw [Nat.mul_add]
+  have := Nat.mul_le_mul_right cellRate (Nat.sub_le t lag)
+  omega
+
+/-- Moving credit between two cells, including refund, preserves the bound.
+    Cutover starts a larger rate only after the last old-rate settlement. -/
+theorem scanCutover (a b x old new cap cut t : Nat)
+    (paid : x ≤ a) (before : old ≤ cap) (after : new ≤ cap) (valid : cut ≤ t) :
+    (a-x) + (b+x) + cut*old + (t-cut)*new ≤ a+b+t*cap := by
+  have h := Nat.mul_le_mul_left cut before
+  have k := Nat.mul_le_mul_left (t-cut) after
+  have eq : cut*cap + (t-cut)*cap = t*cap := by
+    rw [← Nat.add_mul, Nat.add_sub_of_le valid]
+  omega
+
+/-- One failed preparation uses debit zero. A completed, irrevocable
+    transaction uses debit unit. Fractional residues are part of observed. -/
+theorem strictCertificate (observed debit unit rate elapsed live : Nat)
+    (positive : 0 < rate) (gap : observed < unit + debit)
+    (upper : live + debit ≤ observed + elapsed * rate)
+    (fresh : elapsed < 1 + (unit + debit - observed - 1) / rate) :
+    live < unit := by
+  have h : elapsed ≤ (unit + debit - observed - 1) / rate := by omega
+  have := (Nat.le_div_iff_mul_le positive).mp h
+  omega
+
+/-- Swapping offset one with a saved offset is its own inverse, so the
+    reservation prefix and the refund prefix visit the same distinct peers. -/
+def swapDonor (hint i : Nat) : Nat :=
+  if hint ≤ 1 then i else if i = 1 then hint else if i = hint then 1 else i
+
+theorem swapDonorPermutation (hint i n : Nat) (within : hint < n) (peer : 0 < i ∧ i < n) :
+    swapDonor hint (swapDonor hint i) = i ∧
+    0 < swapDonor hint i ∧ swapDonor hint i < n := by
+  unfold swapDonor
+  repeat' first | omega | split
+
+/-- p is the number of peers. Count borrower entry, reservation prefix,
+    optional evidence suffix, and either restoration OR two transfer passes. -/
+theorem writerVisits (p pre suffix restore shrink grow : Nat)
+    (covered : pre + suffix ≤ p) (refund : restore ≤ pre)
+    (decrease : shrink ≤ p) (increase : grow ≤ p)
+    (disjoint : restore = 0 ∨ (shrink = 0 ∧ grow = 0)) :
+    1 + pre + suffix + restore + shrink + grow ≤
+      1 + 2*p + (if shrink + grow = 0 then 0 else p) := by
+  split <;> omega
+
+/-- A writer rereads the deadline before scanning. For any d > 0 select
+    only failed scans publishing at least d. The next selected start cannot
+    precede the previous deadline. Other events need not be separated. -/
+inductive SpacedStarts (d : Nat) : Nat → Nat → Prop where
+  | start (t : Nat) : SpacedStarts d 1 t
+  | next {k t u : Nat} : SpacedStarts d k t → t+d ≤ u → SpacedStarts d (k+1) u
+
+theorem sweepCount (d k t : Nat) (positive : 0 < d) (trace : SpacedStarts d k t) :
+    k ≤ t / d + 1 := by
+  suffices (k-1) * d ≤ t by
+    have := (Nat.le_div_iff_mul_le positive).mpr this
+    omega
+  induction trace with
+  | start => simp
+  | @next k t u _ gap ih =>
+    have hk : k ≤ k-1+1 := by omega
+    have h := Nat.mul_le_mul_right d hk
+    rw [Nat.add_mul, Nat.one_mul] at h
+    simp only [Nat.add_sub_cancel]
+    omega
+
+/-- Sum for a static route. q counts borrower-only entries, e covers
+    exceptional scans, g ordinary successful scans, b redistribution passes
+    counted as pairs. Any number of early denials adds zero visits. -/
+theorem overloadVisits (p d k t q e g b visits : Nat) (positive : 0 < d)
+    (trace : SpacedStarts d k t)
+    (work : visits ≤ q + (k+e+g)*(1+2*p) + b*p) :
+    visits ≤ q + (t/d+1+e+g)*(1+2*p) + b*p := by
+  have hk := sweepCount d k t positive trace
+  have h := Nat.mul_le_mul_right (1+2*p) (show k+e+g ≤ t/d+1+e+g by omega)
+  omega
+
+#print axioms appendSample
+#print axioms scanCutover
+#print axioms strictCertificate
+#print axioms swapDonorPermutation
+#print axioms writerVisits
+#print axioms sweepCount
+#print axioms overloadVisits
+
+/-- Grant-free saturation on one static route. The trace begins immediately
+    before the first failed sweep. Each such sweep arms a certificate lasting
+    at least d from its start. At publication, at most c other calls have
+    passed their local check. A queued reread consumes one of those calls.
+    Early denials stutter. Expiry enables another sweep. Indices are sweep
+    count, last start, outstanding calls and cumulative visits. -/
+inductive Saturated (p c d : Nat) : Nat → Nat → Nat → Nat → Prop where
+  | initial {t q v} : q ≤ c → v ≤ 1+2*p → Saturated p c d 1 t q v
+  | early {k t q v} : Saturated p c d k t q v → Saturated p c d k t q v
+  | queued {k t q v} : Saturated p c d k t (q+1) v → Saturated p c d k t q (v+1)
+  | expired {k t q v u r w} : Saturated p c d k t q v →
+      t+d ≤ u → r ≤ c → w ≤ 1+2*p → Saturated p c d (k+1) u r (v+w)
+
+theorem saturatedWork (p c d k t q v : Nat) (positive : 0 < d)
+    (trace : Saturated p c d k t q v) :
+    v ≤ (t/d+1) * (1+2*p+c) := by
+  have invariant : SpacedStarts d k t ∧ v+q ≤ k*(1+2*p+c) := by
+    induction trace with
+    | initial h j => exact ⟨.start _, by rw [Nat.one_mul]; omega⟩
+    | early _ ih => exact ih
+    | queued _ ih => exact ⟨ih.1, by omega⟩
+    | expired _ gap waiting work ih =>
+      exact ⟨.next ih.1 gap, by rw [Nat.add_mul, Nat.one_mul]; omega⟩
+  have h := Nat.mul_le_mul_right (1+2*p+c) (sweepCount d k t positive invariant.1)
+  omega
+
+#print axioms saturatedWork
+
 end Synchronization
 end RatebraidFormal

@@ -68,6 +68,7 @@ public final class LocalPermitEscrow {
     // Scratch protected by global exclusion, valid only between prepare and commit.
     private final Shard[] richest;
     private final AtomicLongArray emptyUntil;
+    private final AtomicLongArray certificateHits;
     private final LongSupplier clock;
     private final long observationNanos;
 
@@ -117,7 +118,8 @@ public final class LocalPermitEscrow {
 
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
                       boolean coalesced, boolean gated, boolean selective, List<Budget> budgets, LongSupplier clock) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, definitions(budgets),
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, false,
+                definitions(budgets),
                 clock, ONE, budgets.size());
         long now = clock.getAsLong();
         for (Budget budget : budgets) {
@@ -130,12 +132,20 @@ public final class LocalPermitEscrow {
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
                       boolean coalesced, boolean gated, boolean selective, int capacity,
                       LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, Map.of(),
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, false, capacity,
+                clock, observationNanos);
+    }
+
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      boolean coalesced, boolean gated, boolean selective, boolean certified, int capacity,
+                      LongSupplier clock, long observationNanos) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, certified, Map.of(),
                 clock, observationNanos, capacity);
     }
 
     private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                              boolean coalesced, boolean gated, boolean selective, Map<String, Integer> indexes,
+                              boolean coalesced, boolean gated, boolean selective, boolean certified,
+                              Map<String, Integer> indexes,
                               LongSupplier clock, long observationNanos, int capacity) {
         if (workerCount < 1 || workerCount > MAX_SHARDS || reclaimTokens < 0 || reclaimTokens > ONE
                 || capacity < 1 || capacity > MAX_BUDGETS || observationNanos <= 0) {
@@ -149,6 +159,7 @@ public final class LocalPermitEscrow {
             throw new IllegalArgumentException("incremental mode requires adaptive-16");
         }
         gate = gated || selective ? new EscrowGate(workerCount, selective) : null;
+        certificateHits = certified ? new AtomicLongArray(workerCount * 8) : null;
         incremental = selective ? new Reconciliation(capacity, workerCount) : null;
         richest = coalesced ? new Shard[capacity] : null;
         this.observationNanos = observationNanos;
@@ -232,6 +243,9 @@ public final class LocalPermitEscrow {
             shard.remainder[budget] = 0;
             shard.sampleStart[budget] = now;
             shard.samples[budget] = 0;
+        }
+        if (certificateHits != null && rate > 0) {
+            certify(budget, now, 0, 0);
         }
         if (fence) {
             gate.resumePeers();
@@ -359,7 +373,22 @@ public final class LocalPermitEscrow {
         return remaining > 0 ? remaining : NEED_GLOBAL;
     }
 
+    long deadline(int budget) {
+        return emptyUntil.get(budget);
+    }
+
+    void recordCertificate(int worker) {
+        certificateHits.getAndUpdate(worker * 8, hits -> saturatingAdd(hits, 1));
+    }
+
     long prepareGlobal(int budget, long now, boolean composite) {
+        if (certificateHits != null) {
+            // Another writer may have completed a sweep while we queued.
+            long remaining = deadline(budget) - now;
+            if (remaining > 0) {
+                return remaining;
+            }
+        }
         if (rates[budget] == 0) {
             return Long.MAX_VALUE;
         }
@@ -384,7 +413,26 @@ public final class LocalPermitEscrow {
         return insufficient(budget, now, total);
     }
 
+    // Full scan only. Include every fractional remainder, even on abort.
+    // The timestamps of sampled balances are at least now. Refunding a
+    // loan only restores credit already counted at its source.
+    private long certify(int budget, long now, long total, long residues) {
+        if (total >= ONE) {
+            return 0;
+        }
+        long deficit = (ONE - total) * ONE - residues;
+        if (deficit <= 0) {
+            return 1;
+        }
+        long delay = 1 + (deficit - 1) / rates[budget];
+        emptyUntil.set(budget, now + delay);
+        return delay;
+    }
+
     private long insufficient(int budget, long now, long total) {
+        if (certificateHits != null) {
+            return certify(budget, now, total, shards.length * (ONE - 1));
+        }
         // Remainders sum to less than N nano-permits. Optimistic deficit
         // bound is safe for a shared negative proof, even during rebalance.
         long missing = ONE - total - (shards.length - 1);
@@ -753,6 +801,10 @@ public final class LocalPermitEscrow {
         private final long[] reserved;
         private final long[] watermark;
         private final int[] pending;
+        private final long[] observed;
+        private final long[] residues;
+        private final int[][] preferred;
+        private final int[] first;
         private final long[] nextRates;
         private final long[] nextCaps;
         private int count;
@@ -765,8 +817,25 @@ public final class LocalPermitEscrow {
             reserved = new long[capacity];
             watermark = new long[capacity];
             pending = new int[capacity];
+            observed = certificateHits == null ? null : new long[capacity];
+            residues = certificateHits == null ? null : new long[capacity];
+            preferred = certificateHits == null ? null : new int[capacity][n];
+            first = certificateHits == null ? null : new int[capacity];
             nextRates = new long[n];
             nextCaps = new long[n];
+        }
+
+        // Swap the last productive donor to the front. Freeze the permutation
+        // through refund, evidence reuse and both redistribution passes.
+        private int peer(int b, int step) {
+            if (preferred != null && first[b] > 1) {
+                if (step == 1) {
+                    step = first[b];
+                } else if (step == first[b]) {
+                    step = 1;
+                }
+            }
+            return (worker + step) % shards.length;
         }
 
         long prepare(int b, long now) {
@@ -779,14 +848,30 @@ public final class LocalPermitEscrow {
             pending[count++] = b;
             watermark[b] = local.last[b];
             boolean sample = now - lastRebalance[b] >= REBALANCE_NANOS;
-            long target = due + Math.min(reclaimLimit, local.cap[b]);
+            long ahead = Math.min(reclaimLimit, local.cap[b]);
+            if (preferred != null) {
+                first[b] = preferred[b][worker];
+                preferred[b][worker] = 0;
+                // Cold borrowers do not strip a full batch from their peers.
+                ahead = Math.min(ahead, weight(local, b, now) * ONE);
+                observed[b] = local.credit[b];
+                residues[b] = local.remainder[b];
+            }
+            long target = due + ahead;
             long sum = 0;
             for (int step = 1; step < shards.length && sum < target; step++) {
-                int i = (worker + step) % shards.length;
+                int i = peer(b, step);
                 gate.visit(i);
                 Shard donor = shards[i];
                 refill(donor, b, now);
                 long move = Math.min(target - sum, donor.credit[b]);
+                if (preferred != null) {
+                    observed[b] += donor.credit[b];
+                    residues[b] += donor.remainder[b];
+                    if (donor.credit[b] - move >= ONE) {
+                        preferred[b][worker] = (i + shards.length - worker) % shards.length;
+                    }
+                }
                 loans[b][i] = move;
                 if (sample) {
                     evidence[b][i] = weight(donor, b, now);
@@ -801,7 +886,11 @@ public final class LocalPermitEscrow {
                 extent[b] = step;
             }
             reserved[b] = sum;
-            return sum >= due ? 0 : insufficient(b, now, local.credit[b] + sum);
+            if (sum >= due) {
+                return 0;
+            }
+            return preferred != null ? certify(b, now, observed[b], residues[b])
+                    : insufficient(b, now, local.credit[b] + sum);
         }
 
         void commit(int b, long now) {
@@ -812,6 +901,11 @@ public final class LocalPermitEscrow {
             }
             long moved = reserved[b] - (ONE - local.credit[b]);
             local.credit[b] = moved;
+            if (preferred != null && extent[b] == shards.length - 1) {
+                // The committed debit is irrevocable. Count any undrained
+                // suffix of the final donor, not just the credit borrowed.
+                certify(b, now, observed[b] - ONE, residues[b]);
+            }
             local.last[b] = watermark[b];
             local.transferred = saturatingAdd(local.transferred, moved);
             observe(local, b, now);
@@ -821,7 +915,7 @@ public final class LocalPermitEscrow {
                 // the reservation prefix and read only the untouched suffix.
                 weights[worker] = weight(local, b, now);
                 for (int step = 1; step < shards.length; step++) {
-                    int i = (worker + step) % shards.length;
+                    int i = peer(b, step);
                     if (step <= extent[b]) {
                         weights[i] = evidence[b][i];
                     } else {
@@ -850,7 +944,7 @@ public final class LocalPermitEscrow {
 
         private void finish(int b, boolean refund) {
             for (int step = 1; step <= extent[b]; step++) {
-                int i = (worker + step) % shards.length;
+                int i = peer(b, step);
                 long amount = loans[b][i];
                 if (amount != 0) {
                     gate.visit(i);
@@ -873,7 +967,7 @@ public final class LocalPermitEscrow {
             long cutoff = now;
             long grow = 0;
             for (int step = 0; step < shards.length; step++) {
-                int i = (worker + step) % shards.length;
+                int i = peer(b, step);
                 if (i != worker) {
                     gate.visit(i);
                 }
@@ -901,7 +995,7 @@ public final class LocalPermitEscrow {
             }
             extent[b] = 0;
             for (int step = 0; step < shards.length && (grow != 0 || surplus != 0); step++) {
-                int i = (worker + step) % shards.length;
+                int i = peer(b, step);
                 long bit = 1L << i;
                 if ((grow & bit) == 0 && surplus == 0) {
                     continue;
@@ -1068,6 +1162,13 @@ public final class LocalPermitEscrow {
                 cachedDenied = saturatingAdd(cachedDenied, shard.cachedDenied);
                 transferred = saturatingAdd(transferred, shard.transferred);
                 rebalances = saturatingAdd(rebalances, shard.rebalances);
+            }
+            if (certificateHits != null) {
+                for (int i = 0; i < shards.length; i++) {
+                    long hits = certificateHits.get(i * 8);
+                    denied = saturatingAdd(denied, hits);
+                    cachedDenied = saturatingAdd(cachedDenied, hits);
+                }
             }
             return new Stats(fast, slow, denied, cachedDenied, transferred, rebalances);
         } finally {

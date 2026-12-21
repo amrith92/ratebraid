@@ -8,11 +8,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 
-/** Standalone JVM, same clock source and trace parameters for all three engines. */
+/** Standalone JVM, same clock source and trace parameters for all engines. */
 public final class PairStudy {
     static final int N = 8;
     static final long SECOND = 1_000_000_000L;
-    static final int RATE = 80_000;
+    static final int RATE = Integer.getInteger("study.rate", 80_000);
     static final int BURST = 800;
     private final RatebraidLimiter limiter;
     private final RatebraidLimiter.Budget route;
@@ -36,6 +36,7 @@ public final class PairStudy {
         switch (engine) {
             case "shared" -> { }
             case "generic" -> b.withIncrementalEscrow(N);
+            case "certified" -> b.withCertifiedPairEscrow(N);
             case "pair" -> b.withIncrementalPairEscrow(N);
             default -> throw new AssertionError(engine);
         }
@@ -110,6 +111,8 @@ public final class PairStudy {
         var threads = new Thread[N];
         var all = new Counts[N];
         var good = new Counts[N];
+        var success = new Counts[N];
+        long startVisits = shared ? 0 : limiter.escrowWorkerVisits();
         var times = new long[N];
         var errors = new Throwable[N];
         var before = shared ? null : limiter.escrowStats();
@@ -118,6 +121,7 @@ public final class PairStudy {
             threads[i] = new Thread(() -> {
                 try {
                     var batch = batches();
+                    var accepted = success[w] = new Counts();
                     var total = all[w] = new Counts();
                     var legitimate = good[w] = new Counts();
                     long key = ((w + 1L) << 48) | ((long) phase << 44);
@@ -141,6 +145,7 @@ public final class PairStudy {
                         boolean grant = check(b, id, begin) == 0;
                         long end = System.nanoTime();
                         total.add(end - begin, grant);
+                        if (grant) accepted.add(end - begin, true);
                         if (!abusive) legitimate.add(end - begin, grant);
                         times[w] = end - start;
                     }
@@ -152,28 +157,34 @@ public final class PairStudy {
         }
         var total = new Counts();
         var legitimate = new Counts();
+        var accepted = new Counts();
         long elapsed = duration;
         for (int i = 0; i < N; i++) {
             threads[i].join();
             if (errors[i] != null) throw new AssertionError(errors[i]);
             if (good[i].calls == 0) throw new AssertionError("no progress");
             total.merge(all[i]);
+            accepted.merge(success[i]);
             legitimate.merge(good[i]);
             elapsed = Math.max(elapsed, times[i]);
         }
         if (!constrained && legitimate.grants != legitimate.calls) throw new AssertionError("unexpected denial");
         if (constrained && total.grants > BURST + RATE * elapsed / SECOND) throw new AssertionError("overspend");
+        long visits = shared ? 0 : limiter.escrowWorkerVisits() - startVisits;
+        long cached = 0;
         long slow = -1;
         if (!shared) {
             var after = limiter.escrowStats();
+            cached = after.cachedDenied() - before.cachedDenied();
             slow = after.slowAllowed() - before.slowAllowed();
             if (slow + after.fastAllowed() - before.fastAllowed() != total.grants
                     || after.denied() - before.denied() != total.calls - total.grants) throw new AssertionError();
         }
         if (phase == 1) {
             System.out.println("elapsed,calls,grants,p50,p99,p999,over100,over500,goodCalls,goodGrants,"
-                    + "goodP50,goodP99,goodP999,good100,good500,slow");
-            System.out.println(elapsed + "," + total.fields() + "," + legitimate.fields() + "," + slow);
+                    + "goodP50,goodP99,goodP999,good100,good500,slow,visits,cached,grant99,grant999");
+            System.out.println(elapsed + "," + total.fields() + "," + legitimate.fields() + "," + slow
+                    + "," + visits + "," + cached + "," + accepted.quantile(990) + "," + accepted.quantile(999));
         }
     }
 

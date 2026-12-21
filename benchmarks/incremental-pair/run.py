@@ -14,13 +14,19 @@ CASES = [(mode, shape) for mode in ("funded", "limited")
 CASES.append(("limited", "rotating"))
 
 
+OVERLOAD = [("funded", "balanced")] + CASES[4:] + [("scarce", "balanced")]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("cpus", help="eight distinct allowed CPUs, comma separated")
     parser.add_argument("--blocks", type=int, default=6)
+    parser.add_argument("--overload", action="store_true", help="compare the pair with certified escrow")
     args = parser.parse_args()
+    engines = ("pair", "certified") if args.overload else ENGINES
+    cases = OVERLOAD if args.overload else CASES
     cpus = list(map(int, args.cpus.split(',')))
     if len(cpus) != 8 or len(set(cpus)) != 8 or not set(cpus) <= os.sched_getaffinity(0):
         parser.error("select eight distinct CPUs")
@@ -33,16 +39,17 @@ def main():
     metadata = dict(cpus=cpus, blocks=args.blocks, sha256=hashlib.sha256(args.jar.read_bytes()).hexdigest(),
                     java=sp.check_output(["java", "-version"], stderr=sp.STDOUT, text=True))
     (args.out / "metadata.json").write_text(json.dumps(metadata, indent=2))
-    orders = list(itertools.permutations(ENGINES))
+    orders = list(itertools.permutations(engines))
     with (args.out / "order.txt").open("w") as log:
         for block in range(args.blocks):
-            for i, (mode, shape) in enumerate(CASES):
+            for i, (mode, shape) in enumerate(cases):
                 for engine in orders[(block + i) % len(orders)]:
                     key = f"{mode}-{shape}-{block}-{engine}"
                     print(key, file=log, flush=True)
-                    cmd = ["taskset", "-c", args.cpus, "java", "-Xms512m", "-Xmx512m",
-                           "-XX:+UseSerialGC", "-cp", str(classes) + os.pathsep + str(args.jar),
-                           "io.ratebraid.core.PairStudy", engine, shape, mode]
+                    cmd = ["taskset", "-c", args.cpus, "java", "-Dstudy.rate=" + ("1000" if mode == "scarce" else "80000"),
+                           "-Xms512m", "-Xmx512m",
+                           "-XX:-UsePerfData", "-XX:+UseSerialGC", "-cp", str(classes) + os.pathsep + str(args.jar),
+                           "io.ratebraid.core.PairStudy", engine, shape, "limited" if mode == "scarce" else mode]
                     data = sp.check_output(cmd, timeout=60, text=True)
                     (args.out / (key + ".csv")).write_text(data)
 

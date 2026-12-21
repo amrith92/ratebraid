@@ -54,6 +54,7 @@ public final class RatebraidLimiter {
     private final LocalPermitEscrow escrow;
     private final long minimumEscrowBurst;
     private final boolean incrementalPairs;
+    private final boolean certifiedPairs;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
 
     public RatebraidLimiter(Builder builder) {
@@ -77,10 +78,11 @@ public final class RatebraidLimiter {
         leasedQuota = builder.leasedQuota;
         pinnedRejection = builder.pinnedRejection && conservationLedger && !leasedQuota && builder.escrowWorkers == 0;
         incrementalPairs = builder.incrementalPairs && !leasedQuota;
+        certifiedPairs = incrementalPairs && builder.certifiedPairs;
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
-                builder.coalescedEscrow, builder.gatedEscrow, builder.incrementalEscrow, maxPolicies,
+                builder.coalescedEscrow, builder.gatedEscrow, builder.incrementalEscrow, certifiedPairs, maxPolicies,
                 builder.escrowClock,
                 observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
@@ -406,6 +408,24 @@ public final class RatebraidLimiter {
         if (count == 2 && !workspace.alternative && workspace.activeLane == null
                 && supportsBudgetElimination() && targets[0].ledger != targets[1].ledger) {
             return checkPair(targets, nowNanos);
+        }
+        // A single mandatory conjunct suffices. Preserve role validation and
+        // lazy initialization of the common empty-start epoch on the slow path.
+        if (certifiedPairs && workspace.hasEscrow && !workspace.alternative && workspace.activeLane == null
+                && (!emptyOnStart || emptyStartEpoch.get() != null)) {
+            for (int i = 0; i < count; i++) {
+                int index = targets[i].escrowIndex;
+                if (index >= 0) {
+                    long deadline = escrow.deadline(index);
+                    long now = escrow.now();
+                    long retry = deadline - now;
+                    if (retry > 0) {
+                        escrow.recordCertificate(workerFor(workspace));
+                        record(retry, estimator.recordWithoutWaiting(now));
+                        return retry;
+                    }
+                }
+            }
         }
         if (incrementalPairs && count == 2 && workspace.hasEscrow && workspace.hasConventional
                 && !workspace.alternative && workspace.activeLane == null) {
@@ -1396,6 +1416,7 @@ public final class RatebraidLimiter {
         private boolean gatedEscrow;
         private boolean incrementalEscrow;
         private boolean incrementalPairs;
+        private boolean certifiedPairs;
         private boolean conservationLedger;
         private boolean pinnedRejection;
         private long minimumBurstPerWorker = 8;
@@ -1461,6 +1482,17 @@ public final class RatebraidLimiter {
             return withConservationLedger();
         }
 
+        /**
+         * Experimental static incremental pairs. Mandatory compositions can reject
+         * on one exhausted escrow budget before locking. Retry is then a lower
+         * bound for that budget alone. Leased pools retain generic reconciliation.
+         */
+        public Builder withCertifiedPairEscrow(int workers) {
+            withIncrementalPairEscrow(workers);
+            certifiedPairs = true;
+            return this;
+        }
+
         /** Experimental adaptive-16 with one writer gate instead of locking every worker. */
         public Builder withGatedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
@@ -1508,6 +1540,7 @@ public final class RatebraidLimiter {
             gatedEscrow = false;
             incrementalEscrow = false;
             incrementalPairs = false;
+            certifiedPairs = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

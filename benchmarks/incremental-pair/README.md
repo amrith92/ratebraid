@@ -86,3 +86,93 @@ The existing Incremental and EscrowGate models check donor accounting and
 exclusion separately. These abstractions assume working guards and
 nonthrowing commits. They do not prove JVM memory-model refinement,
 starvation freedom, real-time deadlines or protection from rotating keys.
+
+## Certified route exhaustion
+
+Use `withCertifiedPairEscrow(8)` to opt in. A mandatory composition may
+return the first live escrow retry before taking any ledger, worker or
+coordinator lock. The returned duration is a lower bound for that one
+budget. Other budgets can require longer waits. The early path skips
+keyed probes, so keyed observations and estimates can differ. It counts
+one offered request and one cached denial. A sampling flush uses tryLock.
+The guarantee concerns the admission decision, not callbacks or every
+JVM operation. Successful admission retains both guards.
+
+Only static escrow publishes these certificates. The shortcut skips
+alternative and lane batches, and waits for the common epoch when keyed
+budgets start empty. The coordinator also rechecks a deadline after
+queueing. The existing builder and all defaults retain their behavior.
+
+### Why an early rejection is safe
+
+A new route starts empty. Otherwise publish only after visiting every
+worker, on a shortage or after an irrevocable debit. Let U = 10^9, C
+be the sum of **pre-loan** balances in nano-permits, F the sum of all
+fractional remainders and D the committed debit (zero or U). A loan later
+refunded is already counted. A partially drained final donor contributes
+its whole balance. At scan start s the conservative scaled gap is
+
+    gap = (U - (C - D)) * U - F
+
+Skip publication when C - D >= U, the gap is nonpositive, or rate R is
+zero. Otherwise publish s + 1 + floor((gap - 1) / R). The multiplication
+is at most 10^18. Each sampled cell is settled through at least s. Until
+a later read at t, aggregate new credit is at most (t-s)R in these units.
+Transfers conserve credit. Ownership decreases precede increases and
+the cutoff fences the old rates. Clipping and other spends only reduce
+the bound. A positive signed deadline difference proves less than one
+permit is available. Read the deadline before sampling the same monotonic
+clock. Equality requires normal admission. As elsewhere, elapsed time
+must be representable as a signed nanosecond difference.
+
+Prefetch is bounded by recent successful demand in the borrower's existing
+100 ms sample, its cap and 16 permits. A donor with at least a permit
+left after lending moves to the front of the next scan by that borrower.
+The writer freezes this swap through refund and redistribution. A bad
+hint can increase work but cannot exclude a donor or change the debit.
+
+### Synchronization work
+
+For a route and keyed account, let p = workers minus one. Count borrower
+and peer drains, including repeat visits. A writer visits the borrower
+once. The prefix plus evidence suffix costs at most p. Restoring loans
+costs at most p. A redistribution replaces restoration with at most two
+passes. Thus a writer costs at most 1+2p visits, or 1+3p with redistribution.
+A queued certificate hit costs one. Local and early decisions cost zero.
+
+For a single route in an interval of T ns, select failed sweeps that
+publish a delay of at least d > 0 ns. Serialized rechecking separates
+their starts by at least d, so at most 1+floor(T/d) occur. During a
+grant-free interval starting at the first such sweep, if **all** sweeps
+qualify and at most c other callers are past their local check at each
+publication, visits are bounded by
+
+    (1 + floor(T/d)) * (1 + 2p + c)
+
+For a mixed interval add the ordinary sweep charge for every successful
+or exceptional scan, p extra per redistribution, and one per queued
+reread instead of assuming a fixed queue size. Short or unprovable gaps
+remain possible. No unconditional sublinear bound, fairness or wall-time
+limit follows. These bounds exclude local locks, monitoring, configuration
+and multiple escrow budgets per transaction.
+
+The new lemmas in formal/lean/Synchronization.lean prove arithmetic and
+trace bounds under the stated assumptions. Exhaustion.tla checks a bounded
+two-cell abstraction with delayed reads, refill, refunds and peer spending.
+Three mutations lose a peer, drop fractions or include the deadline.
+These checks complement the pair and incremental models. The mapping to
+Java is reviewed and tested, without a machine-checked JVM refinement.
+
+### Reproduce the overload comparison
+
+```sh
+python3 benchmarks/incremental-pair/run.py benchmarks/build/libs/*-jmh.jar overload 1,2,3,4,5,6,7,8 --overload
+python3 benchmarks/incremental-pair/summarize.py overload
+```
+
+The two engines alternate order each block. This adds a scarce 1,000/s
+route with burst 800 and retains a funded balanced control. Comparisons
+divide certified by pair. Grant percentiles cover successful calls only.
+Cached counts also include denials served under a local lock. Visits per
+second and per grant help distinguish lower synchronization work from a
+larger denominator of cheap denials.

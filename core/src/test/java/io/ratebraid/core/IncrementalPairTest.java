@@ -7,10 +7,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.SplittableRandom;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -107,9 +109,127 @@ class IncrementalPairTest {
     }
 
     @Test
+    void exhaustedRouteCanRejectWhileKeyedStripeIsHeld() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var armed = new AtomicBoolean();
+        var limiter = builder(new AtomicLong()).withCertifiedPairEscrow(4).withEscrowClock(() -> {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) {
+                        throw new AssertionError("timed out holding stripe");
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ex);
+                }
+            }
+            return 0;
+        }).build();
+        var route = limiter.bindPinned(new LimitPolicy("route", 1, 32, 60), 42);
+        var user = limiter.bind(new LimitPolicy("user", 1, 1, 60));
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            armed.set(true);
+            var owner = pool.submit(() -> user.checkNanos(7, 0));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var denial = pool.submit(() -> pair(limiter.newBatch(0), route, user, 7, false));
+            assertEquals(SECOND, denial.get(5, TimeUnit.SECONDS).longValue());
+            assertFalse(owner.isDone());
+            release.countDown();
+            assertEquals(0, owner.get(5, TimeUnit.SECONDS).longValue());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void fullGrantPublishesUntilExclusiveBoundaryAcrossWrap() {
+        var clock = new AtomicLong(Long.MAX_VALUE - SECOND / 3);
+        var limiter = builder(clock).withCertifiedPairEscrow(4).build();
+        var route = limiter.bindPinned(new LimitPolicy("route", 4, 32, 60), 42);
+        var user = limiter.bind(new LimitPolicy("user", 1, 1, 60));
+        var batch = limiter.newBatch(0);
+        assertEquals(SECOND / 4, pair(batch, route, user, 1, false));
+        assertEquals(0, limiter.escrowWorkerVisits());
+        clock.addAndGet(SECOND / 4);
+        assertEquals(0, pair(batch, route, user, 1, true));
+        long visits = limiter.escrowWorkerVisits();
+        assertTrue(visits > 0);
+        var balances = limiter.escrowBalances();
+        clock.addAndGet(SECOND / 4 - 1);
+        for (int i = 0; i < 1000; i++) {
+            assertEquals(1, pair(batch, route, user, 2, i % 2 == 0));
+        }
+        assertEquals(visits, limiter.escrowWorkerVisits());
+        assertArrayEquals(balances, limiter.escrowBalances());
+        assertEquals(1001, limiter.escrowStats().cachedDenied());
+        clock.incrementAndGet();
+        assertEquals(0, pair(batch, route, user, 2, false));
+        assertTrue(user.checkNanos(2, 0) > 0);
+    }
+
+    @Test
+    void projectionIncludesFractionalRefillAndEveryUnborrowedDonor() {
+        var clock = new AtomicLong();
+        var limiter = builder(clock).withCertifiedPairEscrow(5).withMaxPolicies(2).build();
+        var route = limiter.bindPinned(new LimitPolicy("route", 53.375, 80, 60), 42);
+        var user = limiter.bind(new LimitPolicy("user", 100000, 100000, 60));
+        var random = new SplittableRandom(440);
+        int grants = 0;
+        int rejects = 0;
+        for (int i = 0; i < 6000; i++) {
+            long now = clock.addAndGet(i % 300 == 0 ? SECOND : random.nextLong(20_000_000));
+            long available = 0;
+            for (var cell : limiter.escrowBalances()) {
+                long earned = FixedPointQuota.earned(now - cell.last(), cell.rate(), cell.remainder(),
+                        cell.cap() - cell.credit());
+                available += cell.credit() + earned;
+            }
+            var batch = limiter.newBatch(i % 7 == 0 ? random.nextInt(5) : 0);
+            boolean accepted = pair(batch, route, user, 1, i % 2 == 0) == 0;
+            assertEquals(available >= SECOND, accepted);
+            if (accepted) {
+                grants++;
+            } else {
+                rejects++;
+            }
+        }
+        assertTrue(grants > 1000 && rejects > 1000);
+    }
+
+    @Test
+    void mandatoryShortCircuitDoesNotConsumeSiblingsOrMaskAnAlternative() {
+        var clock = new AtomicLong();
+        var limiter = builder(clock).withCertifiedPairEscrow(4).build();
+        var empty = limiter.bindPinned(new LimitPolicy("empty", 1, 32, 60), 42);
+        var full = limiter.bindPinned(new LimitPolicy("full", 8, 32, 60), 42);
+        var keyed = limiter.bind(new LimitPolicy("keyed", 1, 1, 60));
+        clock.set(SECOND / 8);
+        var batch = limiter.newBatch(1);
+        batch.add(full, 42);
+        batch.add(keyed, 7);
+        batch.add(empty, 42);
+        assertTrue(batch.checkNanos(Long.MAX_VALUE) > 0);
+        assertEquals(0, limiter.escrowWorkerVisits());
+        batch.add(keyed, 7);
+        batch.addAlternative(empty, 42, full, 42);
+        assertEquals(0, batch.checkNanos(0));
+        assertTrue(keyed.checkNanos(7, 0) > 0);
+        assertTrue(full.checkNanos(42, 0) > 0);
+    }
+
+    @Test
     void contendedAliasedWorkersDebitExactlyOnce() throws Exception {
         var clock = new AtomicLong();
-        var limiter = builder(clock).withIncrementalPairEscrow(4).build();
+        verifyContended(clock, builder(clock).withIncrementalPairEscrow(4).build());
+        clock.set(0);
+        verifyContended(clock, builder(clock).withCertifiedPairEscrow(4).build());
+    }
+
+    private void verifyContended(AtomicLong clock, RatebraidLimiter limiter) throws Exception {
         var route = limiter.bindPinned(new LimitPolicy("route", 2000, 2000, 60), 42);
         var user = limiter.bind(new LimitPolicy("user", 1, 1024, 60));
         var barrier = new CyclicBarrier(8);
@@ -157,7 +277,12 @@ class IncrementalPairTest {
     @Test
     void leasedGenerationAndTinyBurstRetainFallbacks() {
         var clock = new AtomicLong();
-        var limiter = builder(clock).withIncrementalPairEscrow(4).withLeasedQuotaShare(1).build();
+        verifyLease(clock, builder(clock).withIncrementalPairEscrow(4).withLeasedQuotaShare(1).build());
+        clock.set(0);
+        verifyLease(clock, builder(clock).withCertifiedPairEscrow(4).withLeasedQuotaShare(1).build());
+    }
+
+    private void verifyLease(AtomicLong clock, RatebraidLimiter limiter) {
         var route = limiter.bindPinned(new LimitPolicy("route", 64, 64, 60), 42);
         var user = limiter.bind(new LimitPolicy("user", 100, 100, 60));
         var tiny = limiter.bindPinned(new LimitPolicy("tiny", 10, 2, 60), 42);

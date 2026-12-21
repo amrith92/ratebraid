@@ -49,3 +49,7 @@ run IncrementalPair IncrementalPair success
 run IncrementalPair IncrementalPairBrokenEarlyRelease Atomic
 run IncrementalPair IncrementalPairBrokenStaleProbe Atomic
 run IncrementalPair IncrementalPairBrokenDoubleRefund Conservation
+run Exhaustion Exhaustion success
+run Exhaustion ExhaustionBrokenIncludeEnd Safe
+run Exhaustion ExhaustionBrokenSkipPeer Safe
+run Exhaustion ExhaustionBrokenDropResidue Safe
