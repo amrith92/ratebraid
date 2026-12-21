@@ -53,6 +53,7 @@ public final class RatebraidLimiter {
     private final Map<String, Long> closedChildren = new HashMap<>();
     private final LocalPermitEscrow escrow;
     private final long minimumEscrowBurst;
+    private final boolean incrementalPairs;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
 
     public RatebraidLimiter(Builder builder) {
@@ -75,6 +76,7 @@ public final class RatebraidLimiter {
         conservationLedger = builder.conservationLedger;
         leasedQuota = builder.leasedQuota;
         pinnedRejection = builder.pinnedRejection && conservationLedger && !leasedQuota && builder.escrowWorkers == 0;
+        incrementalPairs = builder.incrementalPairs && !leasedQuota;
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
@@ -405,6 +407,13 @@ public final class RatebraidLimiter {
                 && supportsBudgetElimination() && targets[0].ledger != targets[1].ledger) {
             return checkPair(targets, nowNanos);
         }
+        if (incrementalPairs && count == 2 && workspace.hasEscrow && workspace.hasConventional
+                && !workspace.alternative && workspace.activeLane == null) {
+            int route = targets[0].escrowIndex >= 0 ? 0 : 1;
+            if (targets[1 - route].stripe >= 0) {
+                return checkIncrementalPair(workspace, targets[route], targets[1 - route]);
+            }
+        }
         // Sort only active entries: insertion sort for common small compositions,
         // library sort for unusually broad requests. Repeated targets debit once.
         if (count <= 16) {
@@ -516,6 +525,53 @@ public final class RatebraidLimiter {
         return workspace.worker < 0 ? escrow.currentWorker() : workspace.worker;
     }
 
+    // A single keyed stripe precedes the worker slot, just as in acquireMixed.
+    // No route reservation is needed on a local hit. A miss releases both
+    // guards before a fresh global decision, including a fresh account probe.
+    private long checkIncrementalPair(Workspace workspace, Target route, Target account) {
+        int worker = workerFor(workspace);
+        int index = route.escrowIndex;
+        PermitLedger ledger = account.ledger;
+        account.probe.resetCells();
+        ledger.precompute(account.key, account.probe);
+        long retry;
+        long now;
+        ledger.acquireComposite();
+        try {
+            escrow.lockWorker(worker);
+            try {
+                now = ledger.effectiveNow(escrow.now());
+                var grant = allocation.snapshot(now);
+                long local = escrow.current(index, grant.generation())
+                        ? escrow.prepareLocal(worker, index, now) : LocalPermitEscrow.NEED_GLOBAL;
+                advanceLedger(ledger, account.policyLedger, grant, now, 0);
+                long keyed = ledger.prepare(account.key, 0, 0, account.probe);
+                // A positive retry rejects even if the route still needs a donor.
+                retry = keyed > 0 ? Math.max(keyed, local) : local;
+                if (retry == 0) {
+                    escrow.commitLocal(worker, index, now);
+                    ledger.commit(account.key, account.probe);
+                }
+                if (retry != LocalPermitEscrow.NEED_GLOBAL) {
+                    escrow.record(worker, false, retry, local > 0);
+                }
+            } finally {
+                escrow.unlockWorker(worker);
+            }
+        } finally {
+            ledger.lock.unlock();
+        }
+        if (retry == LocalPermitEscrow.NEED_GLOBAL) {
+            // Generic preparation visits the pinned route first in either caller order.
+            workspace.targets[0] = route;
+            workspace.targets[1] = account;
+            retry = reclaimWorkspace(workspace, worker);
+            now = workspace.effectiveNow;
+        }
+        record(retry, estimator.recordLocalPermits(1L, now));
+        return retry;
+    }
+
     private long checkEscrowWorkspace(Workspace workspace) {
         int worker = workerFor(workspace);
         Target[] targets = workspace.targets;
@@ -540,22 +596,30 @@ public final class RatebraidLimiter {
             escrow.unlockWorker(worker);
         }
         if (retry == LocalPermitEscrow.NEED_GLOBAL) {
-            if (workspace.hasConventional) {
-                acquireMixed(targets, count, worker, true);
-            } else {
-                escrow.enterReclaim(worker);
-            }
-            try {
-                retry = attemptEscrowWorkspace(workspace, worker, true);
-                escrow.record(worker, true, retry, false);
-            } finally {
-                if (workspace.hasConventional) {
-                    releaseTargets(targets, count);
-                }
-                escrow.leaveReclaim();
-            }
+            retry = reclaimWorkspace(workspace, worker);
         }
         record(retry, estimator.recordLocalPermits(1L, workspace.effectiveNow));
+        return retry;
+    }
+
+    private long reclaimWorkspace(Workspace workspace, int worker) {
+        Target[] targets = workspace.targets;
+        int count = workspace.count;
+        long retry;
+        if (workspace.hasConventional) {
+            acquireMixed(targets, count, worker, true);
+        } else {
+            escrow.enterReclaim(worker);
+        }
+        try {
+            retry = attemptEscrowWorkspace(workspace, worker, true);
+            escrow.record(worker, true, retry, false);
+        } finally {
+            if (workspace.hasConventional) {
+                releaseTargets(targets, count);
+            }
+            escrow.leaveReclaim();
+        }
         return retry;
     }
 
@@ -1331,6 +1395,7 @@ public final class RatebraidLimiter {
         private boolean coalescedEscrow;
         private boolean gatedEscrow;
         private boolean incrementalEscrow;
+        private boolean incrementalPairs;
         private boolean conservationLedger;
         private boolean pinnedRejection;
         private long minimumBurstPerWorker = 8;
@@ -1385,6 +1450,17 @@ public final class RatebraidLimiter {
             return this;
         }
 
+        /**
+         * Experimental incremental escrow with fixed-point accounting and a specialized local
+         * decision for one escrowed route and one keyed budget. Leases, alternatives and larger
+         * compositions use the generic path. The clock and burst threshold match incremental escrow.
+         */
+        public Builder withIncrementalPairEscrow(int workers) {
+            withIncrementalEscrow(workers);
+            incrementalPairs = true;
+            return withConservationLedger();
+        }
+
         /** Experimental adaptive-16 with one writer gate instead of locking every worker. */
         public Builder withGatedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
@@ -1431,6 +1507,7 @@ public final class RatebraidLimiter {
             coalescedEscrow = false;
             gatedEscrow = false;
             incrementalEscrow = false;
+            incrementalPairs = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

@@ -45,3 +45,7 @@ run PinnedBucket PinnedBucketBrokenStale Refinement
 run Reclaim Reclaim success
 run Reclaim ReclaimBrokenReplay Conservation
 run Reclaim ReclaimBrokenPartial Conservation
+run IncrementalPair IncrementalPair success
+run IncrementalPair IncrementalPairBrokenEarlyRelease Atomic
+run IncrementalPair IncrementalPairBrokenStaleProbe Atomic
+run IncrementalPair IncrementalPairBrokenDoubleRefund Conservation

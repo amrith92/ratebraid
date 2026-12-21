@@ -165,3 +165,10 @@ time with both locks held, account conflicts, and unlock cost in a diagnostic JV
 It also runs the original jars under JMH and at fixed arrival rates. Compare
 deadlines measured from scheduled arrival with deadlines measured from call
 entry, especially on a shared host.
+
+### Incremental escrow pairs
+
+[Reproduce the three-engine experiment](incremental-pair/README.md) for
+shared, generic incremental and specialized incremental admission. The
+funded and limited runs separate call speed from route utilization and
+legitimate goodput under contention.

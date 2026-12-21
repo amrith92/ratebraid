@@ -736,4 +736,97 @@ theorem fixedCellIndex (a b i j : Nat) (hi : i < 3) (hj : j < 3) :
 #print axioms integralAdvance
 #print axioms fixedCellIndex
 
+/-! Incremental two-budget specialization. A local answer is either a retry
+    duration, zero for admission, or -1 for a fresh slow-path decision. -/
+
+def localAnswer (localRetry : Int) (keyed : Nat) : Int :=
+  if keyed > 0 then max (keyed : Int) localRetry else localRetry
+
+/-- The general mandatory fold starts at zero, records positive retries
+    and defers an unresolved route only in the absence of a rejection. -/
+theorem pairFold (r : Int) (k : Nat) (valid : -1 ≤ r) :
+    localAnswer r k =
+      (if max (max 0 r) (k : Int) > 0 then max (max 0 r) (k : Int)
+       else if r = -1 then -1 else 0) := by
+  unfold localAnswer
+  split <;> split <;> first | omega | split <;> omega
+
+theorem pairDecision (r : Int) (k : Nat) (valid : -1 ≤ r) :
+    (localAnswer r k = 0 ↔ r = 0 ∧ k = 0) ∧
+    (localAnswer r k = -1 ↔ r = -1 ∧ k = 0) ∧
+    (localAnswer r k > 0 ↔ r > 0 ∨ k > 0) := by
+  unfold localAnswer
+  split <;> constructor <;> try constructor <;> omega
+
+/-- Amounts after clock settlement. Peer credit excludes the reservation.
+    A local decision has held = 0. Denial refunds only the reservation. -/
+def settlePair (unit own peer held account : Nat) : Nat × Nat × Nat :=
+  if unit ≤ own + held ∧ unit ≤ account then
+    (own + held - unit, peer, account - unit)
+  else (own, peer + held, account)
+
+/-- Debit exactly one unit from each eligible budget or leave both intact.
+    This accounts for concurrent donor spending in the current peer balance. -/
+theorem pairAtomic (unit own peer held account : Nat) :
+    let out := settlePair unit own peer held account
+    let charged := if unit ≤ own + held ∧ unit ≤ account then unit else 0
+    out.1 + out.2.1 + charged = own + peer + held ∧
+    out.2.2 + charged = account ∧
+    (charged = 0 → out.1 + out.2.1 = own + peer + held ∧ out.2.2 = account) := by
+  by_cases h : unit ≤ own + held ∧ unit ≤ account
+  · simp [settlePair, h] <;> omega
+  · simp [settlePair, h] <;> omega
+
+/-- Reclaim may reserve at most the deficit plus local headroom after
+    consumption. A rejected decision must have room to restore the loan. -/
+theorem pairCaps (unit own peer held account ownCap peerCap : Nat)
+    (ho : own ≤ ownCap) (hp : peer + held ≤ peerCap)
+    (bound : own + held ≤ ownCap + unit) :
+    let out := settlePair unit own peer held account
+    out.1 ≤ ownCap ∧ out.2.1 ≤ peerCap ∧ out.2.2 ≤ account := by
+  by_cases h : unit ≤ own + held ∧ unit ≤ account
+  · simp [settlePair, h] <;> omega
+  · simp [settlePair, h] <;> omega
+
+/-- Local miss changes no balance. A fallback may observe intervening
+    spending and refill. Only the second snapshot can authorize its debit. -/
+theorem pairAcrossRetry (unit initialR initialA earnedR earnedA spentR spentA
+    own peer held account : Nat)
+    (routeBound : own + peer + held + spentR ≤ initialR + earnedR)
+    (accountBound : account + spentA ≤ initialA + earnedA) :
+    let out := settlePair unit own peer held account
+    let charged := if unit ≤ own + held ∧ unit ≤ account then unit else 0
+    out.1 + out.2.1 + spentR + charged ≤ initialR + earnedR ∧
+    out.2.2 + spentA + charged ≤ initialA + earnedA := by
+  have safe := pairAtomic unit own peer held account
+  dsimp only at safe ⊢
+  omega
+
+/-- Connect the fast Java guard to the ledger model. Inputs are the
+    settled, spendable credits, which may underestimate a cold key.
+    Unresolved requests must release both locks and take fresh snapshots. -/
+theorem pairLocalRefinement (unit own peer account k : Nat) (r : Int)
+    (resolved : 0 ≤ r) (hr : r = 0 ↔ unit ≤ own) (hk : k = 0 ↔ unit ≤ account) :
+    settlePair unit own peer 0 account =
+      if localAnswer r k = 0 then (own - unit, peer, account - unit)
+      else (own, peer, account) := by
+  have result := (pairDecision r k (by omega)).1
+  simp [settlePair, result, hr, hk]
+
+/-- Each visit takes at most the remaining target. This supplies the
+    headroom hypothesis for pairCaps when a borrower needs a loan. -/
+theorem pairLoanBound (unit own cap limit previous donor : Nat)
+    (short : own < unit)
+    (priorBound : previous ≤ unit - own + min limit cap) :
+    own + (previous + min (unit - own + min limit cap - previous) donor) ≤ cap + unit := by
+  omega
+
+#print axioms pairLocalRefinement
+#print axioms pairLoanBound
+#print axioms pairFold
+#print axioms pairDecision
+#print axioms pairAtomic
+#print axioms pairCaps
+#print axioms pairAcrossRetry
+
 end RatebraidFormal
