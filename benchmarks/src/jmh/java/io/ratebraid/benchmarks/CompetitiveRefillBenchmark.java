@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.Throughput)
 public class CompetitiveRefillBenchmark {
-    @Param({"ratebraid", "fast", "bucket4j", "resilience4j"})
+    @Param({"ratebraid", "fast", "atomic", "bucket4j", "resilience4j"})
     public String engine;
     private BooleanSupplier check;
 

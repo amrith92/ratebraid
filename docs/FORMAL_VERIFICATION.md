@@ -282,3 +282,32 @@ that recycle the object, skip draining or include the expiry instant must violat
 Run the normal Lean and TLC commands for this directory. Java tests compare every retry with the
 locked implementation, exercise wrap and fractional rates, and hold the ledger lock while a
 separate reader completes a denial.
+
+## Independent pinned bucket
+
+For one JVM-local aggregate, `Ratebraid.pinned(100, Duration.ofSeconds(1), 25, false)`
+creates a full bucket with 25 permits and a 10 ms refill interval. Share the same instance
+across all callers. Passing `true` starts empty at construction. Call `checkNanos()` once
+per request. Zero grants one permit and a positive result gives the current retry delay.
+The period divided by permits must be a positive whole number of nanoseconds.
+An invalid interval or overflowing burst horizon fails construction.
+
+This independent bucket has no owner, key, lease, batch, telemetry callback or externally
+supplied time. Creating a new instance creates a separate entitlement. Use the existing
+conservation ledger when a decision must also debit another budget or survive owner changes.
+
+With interval P, burst B, horizon H = B × P, finish F and sample time t, the remaining credit
+in nanoseconds equals H − max(0, F − t). A grant requires at least P credit. It changes F to
+max(F, t) + P with an atomic comparison. On conflict the caller uses the observed winner's
+value and samples time again. A denial reads F before sampling t and writes nothing.
+If the old F is still ineligible at t, a first intervening grant could not have been eligible
+at any earlier sample. A failed strong comparison implies another grant advanced F.
+Individual callers can starve under contention.
+
+Lean proves capped refill, refinement of a successful grant to the kernel's `Step.admit`,
+the exact earliest retry and the read-only denial argument in logical time. TLC explores
+two contenders pausing between the read, sample and exchange, with full and empty starts.
+The negative controls skip comparison and allow a grant one tick early. The model assumes
+a monotone clock and atomic operations. Signed Java time differences require idle gaps and
+in-flight calls shorter than 2^63 ns, and no pending comparison can span an entire counter
+cycle. Tests also exercise signed wrap. The proofs do not cover JVM execution or wall time.

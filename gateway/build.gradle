@@ -5,9 +5,18 @@ plugins {
 dependencies {
     implementation project(':api')
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testImplementation 'com.bucket4j:bucket4j_jdk17-core:8.14.0'
+    testImplementation 'io.github.resilience4j:resilience4j-ratelimiter:2.3.0'
     implementation 'org.springframework.boot:spring-boot-starter-web:3.5.16'
 }
 
 application {
     mainClass = 'io.ratebraid.gateway.Gateway'
+}
+
+tasks.register('gatewayTrial', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.ratebraid.gateway.GatewayTrial'
+    args layout.buildDirectory.dir('trial').get().asFile.absolutePath
 }

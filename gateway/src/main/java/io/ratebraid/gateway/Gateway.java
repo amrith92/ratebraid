@@ -5,6 +5,7 @@ import io.ratebraid.api.Ratebraid;
 import io.ratebraid.core.adaptive.StaticQuotaPlan;
 import io.ratebraid.core.policy.PolicyCompiler;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -29,6 +30,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.ToLongFunction;
 
 @SpringBootApplication
 @EnableScheduling
@@ -39,8 +41,9 @@ public class Gateway {
 
     @Bean(destroyMethod = "close")
     ConservedOwner owner(@Value("${gateway.state}") Path state,
-                         @Value("${gateway.generation}") long generation) throws IOException {
-        try (var stream = Gateway.class.getResourceAsStream("/limits.yaml")) {
+                         @Value("${gateway.generation}") long generation,
+                         @Value("${gateway.reserve-verified:false}") boolean reserve) throws IOException {
+        try (var stream = Gateway.class.getResourceAsStream(reserve ? "/reserved.yaml" : "/limits.yaml")) {
             return ConservedOwner.open(state, "checkout", generation,
                     StaticQuotaPlan.weighted(Map.of("checkout", 1L)), PolicyCompiler.fromYaml(stream));
         }
@@ -76,7 +79,17 @@ public class Gateway {
         };
     }
 
-    private record Context(String ip, String route) implements Ratebraid.RequestContext {
+    private static final Map<String, String> VERIFIED = Map.of("trustedClass", "verified");
+    private static final Map<String, String> ANONYMOUS = Map.of("trustedClass", "anonymous");
+
+    private record Context(String ip, String route, Map<String, String> attributes)
+            implements Ratebraid.RequestContext {
+    }
+
+    static Ratebraid.RequestContext context(HttpServletRequest request, boolean reserve) {
+        boolean verified = reserve && request.getUserPrincipal() != null && request.isUserInRole("CHECKOUT_VERIFIED");
+        return new Context(request.getRemoteAddr(), "/checkout",
+                reserve ? (verified ? VERIFIED : ANONYMOUS) : Map.of());
     }
 
     @RestController
@@ -86,6 +99,8 @@ public class Gateway {
         }
 
         private final ConservedOwner owner;
+        private final ToLongFunction<Ratebraid.RequestContext> check;
+        private final boolean reserve;
         private final Path control;
         private final Runnable checkout;
         private final LongAdder offered = new LongAdder();
@@ -98,7 +113,16 @@ public class Gateway {
         private final LongAdder nanos = new LongAdder();
         private volatile Mode mode = Mode.UNAVAILABLE;
 
-        Admission(ConservedOwner owner, @Value("${gateway.state}") Path state, Runnable checkout) {
+        @Autowired
+        Admission(ConservedOwner owner, @Value("${gateway.state}") Path state, Runnable checkout,
+                  @Value("${gateway.reserve-verified:false}") boolean reserve) {
+            this(owner, state, checkout, reserve, owner::checkNanos);
+        }
+
+        Admission(ConservedOwner owner, Path state, Runnable checkout, boolean reserve,
+                  ToLongFunction<Ratebraid.RequestContext> check) {
+            this.reserve = reserve;
+            this.check = check;
             this.owner = owner;
             this.control = state.resolve("mode");
             this.checkout = checkout;
@@ -127,7 +151,7 @@ public class Gateway {
                 long start = System.nanoTime();
                 long retry;
                 try {
-                    retry = owner.checkNanos(new Context(request.getRemoteAddr(), "/checkout"));
+                    retry = check.applyAsLong(context(request, reserve));
                 } catch (RuntimeException ex) {
                     return unavailable();
                 } finally {

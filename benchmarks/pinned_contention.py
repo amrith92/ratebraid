@@ -1,13 +1,14 @@
 """Block hot-key JMH cases by fork. Run under taskset on Linux for a fixed CPU set."""
 import csv
 import json
+import math
 from pathlib import Path
 import random
 import statistics
 import subprocess
 import sys
 
-ENGINES = ['ratebraid', 'fast', 'bucket4j', 'resilience4j']
+ENGINES = ['ratebraid', 'fast', 'atomic', 'bucket4j', 'resilience4j']
 
 
 def run(jar, output, threads):
@@ -22,8 +23,6 @@ def run(jar, output, threads):
         for mode in ['sample', 'thrpt']:
             for block in range(5):
                 order = engines[block:] + engines[:block]
-                if block == 4:
-                    order = list(reversed(engines))
                 for position, engine in enumerate(order):
                     prefix = output / f'{mode}-{block}-{engine}'
                     print(prefix, flush=True)
@@ -62,6 +61,19 @@ def summarize(output):
             print(engine, allowed, *(round(statistics.median(float(r[k]) for r in group if r[k]
                   and (k != 'bytesPerOp' or r['mode'] == 'thrpt')), 3)
                   for k in ('p50Ns', 'p99Ns', 'p999Ns', 'opsPerSec', 'bytesPerOp')))
+
+        # Five log ratios matched on run block. t(4) intervals are exploratory.
+        for field, mode in [('p99Ns', 'sample'), ('opsPerSec', 'thrpt')]:
+            values = {(r['engine'], r['block']): float(r[field]) for r in rows
+                      if r['allowed'] == allowed and r['mode'] == mode}
+            for engine in ENGINES:
+                if engine == 'atomic':
+                    continue
+                logs = [math.log(values['atomic', b] / values[engine, b]) for b in '01234']
+                center = statistics.mean(logs)
+                band = 2.776445 * statistics.stdev(logs) / math.sqrt(5)
+                print('atomic /', engine, allowed, field,
+                      *(round(math.exp(x), 4) for x in (center, center - band, center + band)))
 
 
 if __name__ == '__main__':

@@ -2,11 +2,13 @@ package io.ratebraid.gateway;
 
 import com.sun.net.httpserver.HttpServer;
 import io.ratebraid.api.ConservedOwner;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -14,6 +16,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.Principal;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -21,6 +24,29 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GatewayTest {
+    @Test
+    void trustedClassRequiresBothPrincipalAndRole(@TempDir Path state) throws Exception {
+        try (var owner = new Gateway().owner(state, 1, true)) {
+            for (boolean principal : new boolean[]{true, false}) {
+                for (boolean role : new boolean[]{true, false}) {
+                    var request = (HttpServletRequest) Proxy.newProxyInstance(getClass().getClassLoader(),
+                            new Class<?>[]{HttpServletRequest.class},
+                            (proxy, method, args) -> switch (method.getName()) {
+                                case "getRemoteAddr" -> "192.0.2.1";
+                                case "getUserPrincipal" -> principal ? (Principal) () -> "test" : null;
+                                case "isUserInRole" -> role && "CHECKOUT_VERIFIED".equals(args[0]);
+                                case "getHeader" -> "verified";
+                                default -> throw new AssertionError(method);
+                            });
+                    assertTrue(Gateway.context(request, false).attributes().isEmpty());
+                    var ctx = Gateway.context(request, true);
+                    assertEquals(principal && role ? "verified" : "anonymous", ctx.attributes().get("trustedClass"));
+                    assertTrue(owner.checkNanos(ctx) < Long.MAX_VALUE);
+                }
+            }
+        }
+    }
+
     @Test
     void liveTrafficAndRecovery(@TempDir Path state) throws Exception {
         Path file = state.resolve("mode");

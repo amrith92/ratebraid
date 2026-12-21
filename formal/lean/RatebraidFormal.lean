@@ -590,4 +590,54 @@ theorem pinnedProbeProgress {delay seen failures : Nat}
 #print axioms cursorMonotone
 #print axioms pinnedProbeProgress
 
+/-- An integral-period schedule encodes debt in elapsed nanoseconds.
+    H is burst times period. Read the clock after the schedule. -/
+def scheduleCredit (h finish now : Nat) : Nat := h - (finish - now)
+
+theorem scheduleRefill {h finish now later : Nat}
+    (bounded : finish ≤ now + h) (forward : now ≤ later) :
+    scheduleCredit h finish later =
+      min h (scheduleCredit h finish now + (later - now)) := by
+  unfold scheduleCredit
+  omega
+
+/-- A successful comparison consumes exactly one permit in the original
+    conservation relation. Strict growth also rules out ABA in logical time. -/
+theorem scheduleGrant {h finish now period spent allowance : Nat}
+    (positive : 0 < period) (fits : period ≤ h) (eligible : finish - now ≤ h - period) :
+    finish < max finish now + period ∧ max finish now + period ≤ now + h ∧
+    Step h period ⟨scheduleCredit h finish now, spent, allowance⟩
+      ⟨scheduleCredit h (max finish now + period) now, spent + period, allowance⟩ := by
+  have cost : scheduleCredit h (max finish now + period) now =
+      scheduleCredit h finish now - period := by
+    unfold scheduleCredit
+    omega
+  refine ⟨by omega, by omega, ?_⟩
+  rw [cost]
+  apply Step.admit
+  change period ≤ scheduleCredit h finish now
+  unfold scheduleCredit
+  omega
+
+/-- The read-only retry is the first eligible tick if there are no other grants. -/
+theorem scheduleRetry {h finish now period : Nat}
+    (positive : 0 < period) (fits : period ≤ h) (denied : h - period < finish - now) :
+    ∀ delay, period ≤ scheduleCredit h finish (now + delay) ↔
+      finish - now - (h - period) ≤ delay := by
+  intro delay
+  unfold scheduleCredit
+  omega
+
+/-- If the observed schedule still denies at sample time, no first competing
+    grant was eligible in the intervening monotone-clock interval. -/
+theorem scheduleReadOnly {h finish now period earlier : Nat}
+    (denied : h - period < finish - now) (before : earlier ≤ now) :
+    ¬ (finish - earlier ≤ h - period) := by
+  omega
+
+#print axioms scheduleRefill
+#print axioms scheduleGrant
+#print axioms scheduleRetry
+#print axioms scheduleReadOnly
+
 end RatebraidFormal

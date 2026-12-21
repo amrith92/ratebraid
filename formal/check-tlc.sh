@@ -38,3 +38,6 @@ run PinnedDenial PinnedDenial success
 run PinnedDenial PinnedDenialBrokenReuse Refinement
 run PinnedDenial PinnedDenialBrokenSkipDrain Refinement
 run PinnedDenial PinnedDenialBrokenIncludeEnd Refinement
+run PinnedBucket PinnedBucket success
+run PinnedBucket PinnedBucketBrokenCAS Refinement
+run PinnedBucket PinnedBucketBrokenEarly Refinement

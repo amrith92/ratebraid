@@ -3,6 +3,7 @@ package io.ratebraid.benchmarks;
 import io.github.bucket4j.Bucket;
 import io.github.resilience4j.ratelimiter.RateLimiter;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
+import io.ratebraid.api.Ratebraid;
 import io.ratebraid.core.RatebraidLimiter;
 import io.ratebraid.core.policy.LimitPolicy;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -18,7 +19,7 @@ import java.util.function.BooleanSupplier;
 /** Contended, non-waiting single key. Compare only the two stable outcomes. */
 @State(Scope.Benchmark)
 public class CompetitiveBenchmark {
-    @Param({"ratebraid", "fast", "bucket4j", "resilience4j", "exact"})
+    @Param({"ratebraid", "fast", "atomic", "bucket4j", "resilience4j", "exact"})
     public String engine;
     @Param({"true", "false"})
     public boolean allow;
@@ -44,6 +45,10 @@ public class CompetitiveBenchmark {
                 var limiter = builder.build();
                 var budget = limiter.bindPinned(new LimitPolicy("route", rate, capacity, 1), 1);
                 yield () -> budget.checkNanos(1, System.nanoTime()) == 0;
+            }
+            case "atomic" -> {
+                var bucket = Ratebraid.pinned(capacity, period, capacity, false);
+                yield () -> bucket.checkNanos() == 0;
             }
             case "bucket4j" -> {
                 var bucket = Bucket.builder().withNanosecondPrecision()

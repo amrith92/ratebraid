@@ -71,3 +71,44 @@ Keep the default loopback bind. Production rollout needs authenticated ingress, 
 private metrics, stable identity mapping, downstream idempotency, durable fencing across hosts and
 load tests against an application-specific completion SLO. Never run this whole-budget example once
 per replica against the same global entitlement.
+
+## Optional verified capacity
+
+Only enable `--gateway.reserve-verified=true` where the servlet container already authenticates
+a principal and maps the `CHECKOUT_VERIFIED` role. The example ships without a login mechanism.
+The gate selects verified capacity only when both checks pass. All other requests are anonymous.
+A client header cannot set the classification. The default remains the original shared route.
+
+[The opt-in policy](src/main/resources/reserved.yaml) reserves 50/s for each class. Each gets
+12 burst permits after rounding down. Both classes still consume the same source budget of
+5/s with burst two. A busy anonymous source can still affect verified users behind the same
+address. Spare capacity stays with its class. Without authenticated principals this setting
+strands half the rate. Change policies only after draining and fencing the previous generation.
+
+## Reproduce the local comparison
+
+Run on Linux with Java 21, Python 3 and loopback addressing. The test-only server creates a
+temporary owner directory, runs the checkout controller against a real local HTTP 204 backend,
+and uses synthetic principals for one cohort. No request header or runtime switch selects the
+algorithm. Competitor libraries and the fixture filter are confined to the test classpath.
+
+```bash
+./gradlew :gateway:gatewayTrial
+python3 gateway/report.py gateway/build/trial
+```
+
+Eight synthetic verified peers each offer 5/s. Sixteen anonymous peers each offer 25/s.
+All engines receive the same seeded arrival times within a block. Each peer uses one connection
+and retains its original deadlines if it falls behind. The report reconciles every response and
+upstream completion. Five blocks share a JVM. Each case runs for five seconds, discarding the first
+second for traffic metrics. Reported values are medians across blocks. Goodput counts completed
+verified requests per scheduled second, total includes anonymous completions, Jain fairness and
+minimum count cover all eight verified peers. Latencies start at scheduled arrival. The two p99s
+cover verified successes and all verified replies. Send lateness measures generator lag.
+Allocation covers just the policy call on the request thread over all five seconds.
+
+The two `reference` cases use the actual fenced source and route policies. The other cases
+isolate a 100/s route with burst ten, or two independent 50/s buckets with burst five.
+Their shared implementation of class selection isolates the effect of reserving capacity.
+Resilience4j refreshes every 100 ms. Its phase and burst behavior differ from continuous refill.
+All classes are synthetic. The test makes no inference about legitimate anonymous traffic.

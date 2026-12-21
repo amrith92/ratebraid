@@ -137,6 +137,15 @@ public final class Ratebraid {
         return limiter;
     }
 
+    /**
+     * Creates an independent local bucket with evenly spaced refill and an integral
+     * nanosecond interval. Keep one instance per aggregate for its entire lifetime.
+     * This factory does not inherit policies or quota from a configured limiter.
+     */
+    public static PinnedBucket pinned(int permits, Duration period, int burst, boolean emptyStart) {
+        return new PinnedBucket(permits, period, burst, emptyStart, System::nanoTime);
+    }
+
     public static Builder builder() {
         return new Builder();
     }

@@ -72,10 +72,11 @@ taskset -c 1-4 java -jar "$jar" '.*CompetitiveRefillBenchmark.admission$' \
   -rf json -rff benchmarks/build/pinned/refill.json
 ```
 
-The script rotates four engines through five blocks of fresh JVMs. Each block includes funded and
+The script rotates five engines through five blocks of fresh JVMs. Each block includes funded and
 depleted outcomes for each engine, in separate processes. Sample latency and throughput run separately.
 The `ratebraid` arm uses the ordinary pinned fixed-point path. The `fast` arm enables
-`withPinnedRejection()`. The synchronized `exact` implementation is still available via JMH directly.
+`withPinnedRejection()`. The `atomic` arm uses the independent `Ratebraid.pinned` factory
+with an internal clock and no metrics callbacks. The synchronized `exact` implementation is still available via JMH directly.
 The summary prints the engine, expected outcome and medians of fork p50, p99, p99.9 in ns, attempts
 per second and bytes per attempt from the throughput runs. Preserve the per-fork CSV, JSON and GC data.
 
@@ -83,3 +84,16 @@ A second benchmark repeatedly spends the single permit and waits for the 100 µs
 `allowed` and `denied` separately. This exercises certificate construction, invalidation and the
 ordinary grant path. Resilience4j resets at a period boundary. Its goodput can differ from continuous
 refill with a one-permit cap. No benchmark here measures downstream completion or open-loop tail latency.
+
+For a reserved Linux machine run `bash benchmarks/pinned_matrix.sh OUTPUT CPU_LIST` at
+the repository root. Supply a new output directory and eight comma-separated CPU IDs on
+distinct physical cores of one socket. The first four also run the four-thread cases.
+The script records topology, checks the selected cores, builds the jar, runs both matrices
+and runs the HTTP trial separately. CPU affinity alone cannot establish hardware exclusivity.
+
+The summary also prints the geometric mean atomic/control ratio and approximate 95% Student
+interval over five paired log ratios. Blocks share a host and are too few to establish
+independence or normality. Treat the intervals as exploratory. Lower latency and higher
+throughput are favorable. Compare the refill counters separately from attempts per second.
+The independent bucket uses an exact day for the depleted trial. The conservation ledger
+rounds its rate down to nano-permits per second. Neither can refill within a measured fork.
