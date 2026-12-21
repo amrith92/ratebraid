@@ -12,9 +12,9 @@ relative_links:
   enabled: true
   collections: true
 header_pages:
-  - CONCEPTS.md
   - GETTING_STARTED.md
-  - POLICY_REFERENCE.md
+  - USE_CASES.md
+  - COMPARISON.md
   - PRODUCTION_GUIDE.md
   - BENCHMARKS.md
   - TUNING_GUIDE.md
