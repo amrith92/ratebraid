@@ -1,5 +1,8 @@
 # Escrow work under changing demand
 
+These experimental controllers are opt-in features in the source tree after
+1.0.0. See [source-build modes](SOURCE_BUILD.md#experimental-worker-escrow).
+
 ## What can be guaranteed
 
 One worker can need a global pass on **every request without any migration**.
@@ -14,7 +17,7 @@ zero surplus for future local use. The integrated Java test reproduces
 Two useful bounds survive. One accounts for synchronization along any
 eligible demand trace. The second limits ownership updates from the number
 of committed charges alone. Both are proved in
-[`Synchronization.lean`](https://github.com/amrith92/ratebraid/blob/research/conservation-java/formal/lean/Synchronization.lean).
+[`Synchronization.lean`](https://github.com/amrith92/ratebraid/blob/6109f5df62cce5ccc3133e713e0e095b6145f75f/formal/lean/Synchronization.lean).
 They make no stationarity or independence assumption.
 
 ## Synchronization per trace
@@ -259,7 +262,7 @@ Run `./gradlew :core:localEscrowExperiment` followed by
 The script checks both migration CSVs and replay.csv, paired class counters, derived work totals,
 nonvacuous bounds and coverage. Run `cd formal/lean && lake build --wfail`
 to check the proofs. CI also audits kernel dependencies. The
-[raw CSVs](https://github.com/amrith92/ratebraid/tree/research/conservation-java/benchmarks/analysis/conservation-evidence)
+[raw CSVs](https://github.com/amrith92/ratebraid/tree/6109f5df62cce5ccc3133e713e0e095b6145f75f/benchmarks/analysis/conservation-evidence)
 retain the inputs to every per-trace calculation.
 
 The driver holds time fixed within an offer. A clock read identifies each

@@ -2,6 +2,12 @@
 
 See [release benchmark visualizations and measured results](BENCHMARKS.md).
 
+The original experimental adaptive-16 controller below is available in 1.0.0.
+The current source tree also contains opt-in conservation, coalesced, gated
+and incremental variants; see [source-build modes](SOURCE_BUILD.md#experimental-worker-escrow)
+and [synchronization measurements](SYNCHRONIZATION.md). None changes the default
+limiter, and the grants remain bounded by the local entitlement.
+
 ## Scope and opt-in integration
 
 Fixed-worker partitioning removes shared-budget serialization but strands idle

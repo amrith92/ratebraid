@@ -6,6 +6,10 @@ Correctness is a hard constraint:
 one atomic permit transaction, static regional ownership by default, bounded state,
 and no contention-based rejection.
 
+For the current source tree's optional collapsed aggregate plans and facade
+spin control, see [conservation measurements](CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination).
+The ordinary 1.0.0 pinning path below remains the default.
+
 ## Shared-budget fast path
 
 - `bindPinned(policy, canonicalKeyHash)` is a construction-time hint for one

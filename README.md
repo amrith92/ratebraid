@@ -17,7 +17,7 @@ For simple exact buckets, fully pooled global counters, queueing or adaptive
 concurrency, other tools may be a better fit. See the
 [comparison and selection guide](docs/COMPARISON.md).
 
-![Ratebraid checkout admission: independent route, account and source budgets; rejection spends no permits. Bounded local state and optional traffic-lane and member capacity splits.](docs/assets/ratebraid-architecture.svg)
+![Ratebraid checkout admission: independent budgets, atomic decisions, bounded local state and capacity isolation; source-build options for fixed-point accounting, redundant-budget elimination and fenced ownership.](docs/assets/ratebraid-architecture.svg)
 
 Install version 1.0.0 from Maven Central:
 
@@ -28,6 +28,11 @@ dependencies {
 ```
 
 See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release](https://github.com/amrith92/ratebraid/releases/tag/v1.0.0).
+
+**Using the current source tree?** The [source-build guide](docs/SOURCE_BUILD.md)
+explains the merged opt-in conservation ledger, safe budget elimination, durable
+single-host ownership fence and reference gateway. These features are not in the
+published 1.0.0 artifacts. Released defaults are unchanged.
 
 ## Where Ratebraid fits
 
@@ -59,7 +64,11 @@ See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release
 | [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
 | [Benchmark visualizations](docs/BENCHMARKS.md) | Measured safety, cardinality, goodput, overhead and escrow trade-offs |
 | [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |
+| [Source-build features](docs/SOURCE_BUILD.md) | Fixed-point accounting, redundant budget elimination, fenced ownership |
+| [Reference gateway](docs/REFERENCE_GATEWAY.md) | Runnable checkout gateway with shadow, enforcement and rollback modes |
 | [Formal verification](docs/FORMAL_VERIFICATION.md) | Conservation laws, Lean proofs and bounded TLA+ models |
+| [Conservation design](docs/CONSERVATION_REFINEMENT.md) | Fixed-point refinement and measured trade-offs |
+| [Synchronization](docs/SYNCHRONIZATION.md) | Experimental worker reclamation and migration evidence |
 
 ## Guarantees and limits
 
@@ -224,6 +233,22 @@ unverified client header. An additional shared budget with a smaller capacity
 can still starve verified requests, and an attacker who qualifies as verified can
 consume that class's reserve. Idle capacity is not automatically lent across classes.
 
+## Conservation and ownership (source build)
+
+A gate can optionally count permits with integer arithmetic instead of
+floating-point arithmetic (`withConservationLedger()`). If a complete set of
+traffic lanes already enforces an aggregate's rate and burst, the compiler can
+prove the aggregate is redundant and omit its physical debit
+(`withBudgetElimination()`). Logical policies still apply. Neither option is
+enabled by the ordinary builder by default.
+
+When replacing a member on the same host, `ConservedOwner` rejects overlapping
+owners and stale generations using a private durable epoch file and OS lock.
+It starts empty; cross-host fencing and authenticated allocation remain the
+operator's responsibility. The [reference Spring Boot gateway](docs/REFERENCE_GATEWAY.md)
+exercises the fenced admission API, rollout modes and downstream work separately.
+See the [source-build guide](docs/SOURCE_BUILD.md) for an example and limits.
+
 ## Low-allocation integrations
 
 The regular facade uses a compiled admission plan and reuses request scratch.
@@ -262,9 +287,11 @@ for constraints, trade-offs, proof outline, and benchmark evidence.
 
 Modules: `core` (engine and policy compilation), `api` (facade), `adapters:resilience4j`
 (optional real Resilience4j 2.x functional decorators and compositional integration),
-`adapters:spring-boot-starter` (optional Spring Boot MVC and non-web auto-configuration), `examples`, `benchmarks`, and `test`.
+`adapters:spring-boot-starter` (optional Spring Boot MVC and non-web auto-configuration), `gateway` (source-build reference app), `examples`, `benchmarks`, and `test`.
 
 See [algorithmic design](docs/ALGORITHMIC_DESIGN.md), [tuning](docs/TUNING_GUIDE.md),
 [examples](docs/EXAMPLES.md), and [benchmark reproduction](benchmarks/README.md).
 
-This branch includes a [reference Spring Boot gateway](gateway/README.md) and [competitive benchmark protocol](benchmarks/COMPETITIVE.md).
+For the current source tree, see the [reference gateway](docs/REFERENCE_GATEWAY.md),
+[formal verification](docs/FORMAL_VERIFICATION.md), and
+[competitive benchmark protocol](benchmarks/COMPETITIVE.md).

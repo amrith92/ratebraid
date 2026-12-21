@@ -149,6 +149,27 @@ budget. Small bursts default to the shared scalar path.
 See [escrow design](LOCAL_PERMIT_ESCROW.md) and its
 [measured trade-offs](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity).
 
+## Optional improvements in the current source tree
+
+These changes preserve the admission contract above. They are opt-in source-build
+features, not part of the published 1.0.0 artifacts.
+
+- **Conserve permit credit with integers.** A budget earns permits as time
+  passes, spends them on admitted work, and may discard unused credit; it must
+  never create extra credit. The fixed-point ledger represents fractions as
+  integer nano-permits (one billionth of a permit), with conservative rounding.
+- **Avoid unnecessary checks.** Suppose a route allows 100/s and burst 20,
+  and its only two traffic lanes allow 80/s with burst 16 and 20/s with burst 4.
+  Every request uses one lane, so those lanes already bound the total route.
+  The compiler can omit the extra route debit if it proves that relationship.
+  Independent account and source limits still apply.
+- **Protect a member across restarts.** Give a member a persistent private
+  directory. A lock prevents two owners on that host from admitting at once;
+  a recorded generation rejects stale restarts. A replacement starts empty.
+  Deployments across hosts still need an external exclusion mechanism.
+
+See the [source-build guide](SOURCE_BUILD.md) for how to enable these features.
+
 ## Read the evidence correctly
 
 When evaluating a limiter, it helps to distinguish several measurements:

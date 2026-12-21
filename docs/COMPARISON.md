@@ -23,8 +23,9 @@ See [concepts](CONCEPTS.md) for how these mechanisms work.
 
 None of these mechanisms individually makes every workload faster or fairer
 than another limiter. This guide compares contracts and deployment models, not
-an implementation-speed leaderboard. It describes released behavior, not
-unmerged research or benchmark targets. See [use cases](USE_CASES.md) for
+an implementation-speed leaderboard. The selection matrices describe released 1.0.0 behavior. The current
+[source-build guide](SOURCE_BUILD.md) separately describes merged opt-in
+conservation, budget elimination and same-host fencing. See [use cases](USE_CASES.md) for
 concrete configurations.
 
 ## First choose the control objective
@@ -188,8 +189,13 @@ the scope and limitations of each measurement are part of its interpretation.
 | [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. |
 | [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
 
-See [benchmark data and reproduction](BENCHMARKS.md) for the experimental
-configurations, methodology and observed results.
+For the later merged source tree, [verified evidence](BENCHMARKS.md#source-build-evidence)
+includes hosted mathematical/model verification and Java builds, closed-partition
+compiler measurements and paired incremental escrow work counts. These establish
+specific properties and workload results, not an across-library speed ranking.
+
+See [benchmark data and reproduction](BENCHMARKS.md) for configurations,
+methodology and observed results, including adverse ones.
 
 ## Sources for alternative contracts
 

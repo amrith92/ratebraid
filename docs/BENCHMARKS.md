@@ -3,8 +3,9 @@
 Ratebraid aims to bound high-cardinality state, enforce composed quotas without
 unsafe admissions, preserve legitimate goodput where trusted isolation is
 possible, and reduce admission overhead. This page presents measured evidence
-for the **1.0.0** release, including adverse results and limits. It is not a
-network or production load-test report.
+for the **1.0.0** release, including adverse results and limits. A separate
+[source-build section](#source-build-evidence) covers the later merged conservation
+and gateway features. It is not a network or production load-test report.
 
 | Goal | Evidence | Result in these workloads |
 | --- | --- | --- |
@@ -123,6 +124,28 @@ either). The distinct forced-reclaim, small-burst case measured 42.69 µs p99 an
 3.38 million attempts/s. That case is not a matched speedup comparison; it shows
 why reclaim and burst shape must be tested. Escrow is an **experimental opt-in**,
 not a universal tail-latency guarantee. See [escrow design](LOCAL_PERMIT_ESCROW.md).
+
+## Source-build evidence
+
+The [conservation and gateway integration](https://github.com/amrith92/ratebraid/commit/6109f5df62cce5ccc3133e713e0e095b6145f75f) is newer than
+the published 1.0.0 artifacts. Its opt-in checks and measurements are separate
+from the release figures above.
+
+| Evidence | Demonstrated result and scope |
+| --- | --- |
+| [Hosted formal verification](https://github.com/amrith92/ratebraid/actions/runs/50745909930) | 111 audited Lean theorems across the conservation and synchronization modules. Four bounded TLA+ configurations completed; seven deliberately broken configurations triggered their specified invariants. These are mathematical/abstract model checks, not a complete proof of Java. |
+| [Java 17/21 builds](https://github.com/amrith92/ratebraid/actions/runs/50745909882) | Both passed, including the source-tree unit and reference-gateway integration tests; Java 21 also passed the configured traffic, lane, escrow and JMH smoke steps. Smoke timing is not a latency SLA. |
+| [Conservation replays](CONSERVATION_REFINEMENT.md#historical-results-for-the-first-count-only-implementation-094491b) | Historical count-only candidate: 35,337,600 offered traffic-shape events and 144,820,800 offered lane events, with no unsafe admissions observed by their exact/shadow oracles. Separate synthetic trials; not unique people or downstream completions. |
+| [Closed-partition compilation](CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination) | In the targeted all-admitted four-thread JMH case, the elided/default-wait plan measured p99 2.63 / 1.33 µs vs physical 17.06 / 9.71 µs (forward / reverse order, three forks each). The separate mixed/keyed and short-run cases did not establish a universal improvement. |
+| [Incremental escrow](SYNCHRONIZATION.md#measuring-the-work) | In the integrated paired replay, both controllers admitted 301,584 requests. Incremental used 308,146 mutex acquisitions vs adaptive-16's 341,390, but also 87,410 worker visits. These are work counters, not comparable units of elapsed latency. |
+
+The [raw conservation evidence](https://github.com/amrith92/ratebraid/tree/6109f5df62cce5ccc3133e713e0e095b6145f75f/benchmarks/analysis/conservation-evidence)
+retains adverse results, original configurations and later migration matrices.
+For reproduction, the [same-checkout regression script](https://github.com/amrith92/ratebraid/blob/6109f5df62cce5ccc3133e713e0e095b6145f75f/benchmarks/run-conservation-regressions.sh)
+compares legacy and conservation modes. The [competitive protocol](https://github.com/amrith92/ratebraid/blob/6109f5df62cce5ccc3133e713e0e095b6145f75f/benchmarks/COMPETITIVE.md)
+defines matched single-key admitted/denied costs and two-budget trace replays
+with exact controls, Bucket4j and Resilience4j where applicable. Read its
+ownership, time, allocation and latency assumptions when running it.
 
 ## Data, provenance and reproduction
 

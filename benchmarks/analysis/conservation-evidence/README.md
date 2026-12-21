@@ -11,7 +11,8 @@ The JMH summary is extracted from short local JMH 1.37 runs. Unit tests
 and experiments were compiled with JDK 21's compiler using source/target 17
 (the local JDK image lacks the release-17 symbol table). Runs used a Java 21
 runtime, not a Java 17 runtime. The hosted CI workflow runs Gradle on Java 17
-and 21; this is pending. Each timed benchmark used one fork, one 1-second
+and 21. This was pending at the time of the recorded local run; the later
+[integrated main build](https://github.com/amrith92/ratebraid/actions/runs/50745909882) passed both versions. Each timed benchmark used one fork, one 1-second
 warmup, two 1-second measurement iterations and the GC profiler, with 512 MiB
 initial/max heap. Four-thread sample-mode results include sampler/profiler
 overhead; reported allocation is normalized measured allocation, not a proof

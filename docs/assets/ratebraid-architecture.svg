@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 1040" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 1290" role="img" aria-labelledby="title desc">
   <title id="title">Ratebraid — one request, independent budgets, one decision</title>
-  <desc id="desc">The application supplies a checkout route, an authenticated account and a resolved source IP. In one Ratebraid JVM, every matching policy selects its own budget. The route budget has three available permits, the account zero, and the source two. The account is exhausted, so the request is denied and the balances remain three, zero and two. If every budget allows, admission spends one permit from each. A shared route budget uses an exact shared balance or experimental opt-in local worker escrow. Per-identity budgets keep exact resident hot keys and a bounded sketch that preserves committed debt; collisions can conservatively deny. Optional traffic-class partitions reserve separate budgets selected by server-validated application labels (verified or anonymous in this example), and static member allocations split a global rate and burst among uniquely owned JVMs. Idle shares are not automatically borrowed. The split examples use different illustrative policies from the checkout flow.</desc>
+  <desc id="desc">The application supplies a checkout route, an authenticated account and a resolved source IP. In one Ratebraid JVM, every matching policy selects its own budget. The route budget has three available permits, the account zero, and the source two. The account is exhausted, so the request is denied and the balances remain three, zero and two. If every budget allows, admission spends one permit from each. A shared route budget uses an exact shared balance or experimental opt-in local worker escrow. Per-identity budgets keep exact resident hot keys and a bounded sketch that preserves committed debt; collisions can conservatively deny. Optional traffic-class partitions reserve separate budgets selected by server-validated application labels (verified or anonymous in this example), and static member allocations split a global rate and burst among uniquely owned JVMs. Idle shares are not automatically borrowed. The split examples use different illustrative policies from the checkout flow. A separate source-build panel shows integer nano-permit accounting, a redundant aggregate omitted only if complete children fit its rate and burst, and same-host generation fencing with an OS lock and durable epoch. These options are merged after 1.0.0 and do not change the default path.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 7 4 0 7Z" fill="#111"/></marker>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#111" stroke-width=".7"/></pattern>
@@ -20,7 +20,7 @@
       .dashed{stroke-dasharray:6 4}
     </style>
   </defs>
-  <rect width="1060" height="1040" fill="#fff"/>
+  <rect width="1060" height="1290" fill="#fff"/>
   <text x="34" y="41" class="title">How Ratebraid admits a request</text>
   <text x="34" y="67" class="body" font-style="italic">A checkout request must find capacity in the route, account and source budgets.</text>
   <path d="M34 79H1026" class="rule"/>
@@ -140,6 +140,37 @@
   <text x="547" y="957" class="small">Optional leases cannot exceed the member ceiling.</text>
   <text x="547" y="977" class="micro" font-style="italic">Separate illustrative splits, not extra checkout checks.</text>
 
-  <path d="M34 1005H1026" class="rule"/>
-  <text x="34" y="1026" class="small"><tspan font-weight="bold">Fig. 1.</tspan><tspan dx="5">Illustrative policy values and balances; Ratebraid 1.0.0.</tspan></text>
+  <!-- Optional source-tree improvements; separate from the released request path. -->
+  <text x="34" y="1031" class="heading">Optional refinements in the current source tree</text>
+  <text x="1026" y="1031" text-anchor="end" class="small" font-style="italic">Not in 1.0.0 artifacts</text>
+  <path d="M34 1043H1026" class="rule"/>
+  <rect x="34" y="1058" width="480" height="182" class="box"/>
+  <text x="51" y="1084" class="label">Conserve credit; omit redundant work</text>
+  <text x="51" y="1106" class="small">Fixed-point ledger: 1 permit = 1 billion nano-permits.</text>
+  <rect x="51" y="1119" width="446" height="28" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <text x="274" y="1138" text-anchor="middle" class="small">Route parent · 100/s · burst 20 (may omit)</text>
+  <path d="M274 1147V1156 M153 1156H395 M153 1156V1164 M395 1156V1164" class="rule"/>
+  <rect x="51" y="1164" width="204" height="34" class="box"/>
+  <rect x="278" y="1164" width="219" height="34" class="box"/>
+  <text x="153" y="1186" text-anchor="middle" class="small">Verified · 80/s · burst 16</text>
+  <text x="387.5" y="1186" text-anchor="middle" class="small">Anonymous · 20/s · burst 4</text>
+  <text x="51" y="1216" class="micro">Omit only with proved coverage and both sums within the parent.</text>
+  <text x="51" y="1231" class="micro" font-style="italic">Other independent budgets remain mandatory.</text>
+  <rect x="530" y="1058" width="496" height="182" class="box"/>
+  <text x="547" y="1084" class="label">Fence a member across restarts</text>
+  <text x="547" y="1106" class="small">One live owner per member on the same host.</text>
+  <rect x="547" y="1119" width="203" height="70" class="box"/>
+  <text x="648.5" y="1143" text-anchor="middle" class="body" font-weight="bold">Generation 7</text>
+  <text x="648.5" y="1163" text-anchor="middle" class="small">Close; release OS lock</text>
+  <text x="648.5" y="1180" text-anchor="middle" class="micro">Stop admitting</text>
+  <path d="M750 1154H801" class="arrow"/>
+  <rect x="805" y="1119" width="204" height="70" class="box"/>
+  <text x="907" y="1143" text-anchor="middle" class="body" font-weight="bold">Generation 8</text>
+  <text x="907" y="1163" text-anchor="middle" class="small">Acquire; start empty</text>
+  <text x="907" y="1180" text-anchor="middle" class="micro">New owner</text>
+  <text x="547" y="1210" class="micro">Private durable epoch rejects stale generations.</text>
+  <text x="547" y="1231" class="micro" font-style="italic">Cross-host exclusion remains external.</text>
+  <path d="M34 1255H1026" class="rule"/>
+  <text x="34" y="1276" class="small"><tspan font-weight="bold">Fig. 1.</tspan><tspan dx="5">Illustrative policies; released 1.0.0 admission above, opt-in source refinements below.</tspan></text>
 </svg>
+

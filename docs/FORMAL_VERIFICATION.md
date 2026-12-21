@@ -1,13 +1,15 @@
 # Conservation laws and formal verification
 
 Ratebraid's admission engine is intended to enforce capacity by conserving
-permit credit, rather than predicting traffic. This research track introduces
-a formal specification independent of Java performance heuristics.
+permit credit, rather than predicting traffic. The formal specification is independent of Java performance heuristics and
+is now accompanied by an opt-in [Java refinement](CONSERVATION_REFINEMENT.md)
+merged after 1.0.0.
 
 **Scope:** exact integer-credit models, pure snapshot transactions, static
 quota ownership, and a bounded abstract interleaving model. This is not yet a
 proof of JVM arithmetic, Java memory-model behavior, delivery of leases,
-production goodput or latency. Stable runtime behavior is unchanged.
+production goodput or latency. Default runtime behavior is unchanged; the
+[source-build guide](SOURCE_BUILD.md) describes the optional modes.
 
 ## The kernel
 
@@ -41,8 +43,7 @@ arrival distribution appears in the conservation theorem.
 ## Lean model obligations
 
 Lean sources: [RatebraidFormal.lean](https://github.com/amrith92/ratebraid/blob/main/formal/lean/RatebraidFormal.lean)
-(the branch containing this page has the proposed sources; the main link
-will resolve after merge).
+and [Synchronization.lean](https://github.com/amrith92/ratebraid/blob/main/formal/lean/Synchronization.lean).
 
 | Law | Lean statement | Scope |
 | --- | --- | --- |
@@ -67,12 +68,13 @@ and parent refill dominates their summed refills over each common interval.
 The capped refill theorem preserves p≥a+b. If either child can pay, then
 the parent can pay; subtracting the same cost from both systems preserves
 the relation. By induction, the root cannot deny an otherwise-admissible
-child request. This supports a future compiler optimization.
+child request. This supports the opt-in [compiler optimization](POLICY_REFERENCE.md#compiling-redundant-aggregate-budgets).
 
 Do not apply this optimization to overlapping selectors, unrelated parent
 consumers, independently initialized empty/full ledgers, varying clocks,
 approximate parent state, or inadequately specified lease transitions.
-No runtime optimization is included in this change.
+The merged Java compiler establishes only eligible closed static plans;
+matcher and binding correctness are tested implementation obligations.
 
 ### Regional isolation and local escrow
 
@@ -116,6 +118,7 @@ change.
 | `Composition.tla` | Two workers, up to three independent budgets; interleaved rank-ordered lock acquisition, refill, commit and reject | Type safety, capacity conservation, ordered ownership, atomic decisions, absence of cyclic lock dependency |
 | `Escrow.tla` | Two regions with two workers each; arbitrary conserved rebalances, same-region reclaim, expiry, restart and newer/stale lease installation | Regional hard ceiling, local credit conservation, empty-start global envelope, fail-closed inactive grants |
 | `EscrowGate.tla` | Two slots with split publication, validation, scan, prepare and commit | Writer exclusion and preservation of settled credit plus committed spending |
+| `Incremental.tla` | Borrower and two peers, bounded refill and selected transfers with commit/abort | Conservation during local spends, reservation and refund |
 
 A commit is a single *observable* transition under all selected locks.
 This models the intended linearization point but does not verify Java's
@@ -127,9 +130,10 @@ The escrow model starts empty and tracks cumulative earned credit; the
 arbitrary-subinterval guarantee comes from the Lean trace theorem, conditional
 on the runtime refinement.
 
-Three negative configurations intentionally violate the design:
-partial commit, credit duplication during transfer, and regional
-entitlement expansion. The test runner requires each mutation to fail with
+Seven negative configurations intentionally violate the design:
+partial commit, credit duplication during transfer, regional entitlement
+expansion, skipping a gate drain, publishing a worker slot too late,
+skipping a selected-peer drain, and refunding a committed loan. The test runner requires each mutation to fail with
 its designated invariant, not just exit unsuccessfully. The positive models
 must complete without errors. Finite escrow horizons admit terminal states;
 deadlock detection is disabled only in escrow configurations (no liveness
@@ -157,7 +161,7 @@ bash formal/check-tlc.sh /absolute/path/tla2tools.jar
 
 The separate Formal verification workflow runs both; it uploads logs rather
 than publishing artifacts or modifying quotas. Inspect the jobs for the
-exact PR head. A checked-in specification is not evidence of a successful
+exact source revision. A checked-in specification is not evidence of a successful
 proof/check run by itself.
 
 ## Local verification evidence
@@ -181,26 +185,25 @@ configurations and identified each intended negative-control violation:
 These are bounded, fingerprint-based TLC explorations, not unbounded
 temporal proofs. The source hashes and tool provenance are in
 [`formal/LOCAL_EVIDENCE.md`](https://github.com/amrith92/ratebraid/blob/main/formal/LOCAL_EVIDENCE.md).
-CI must independently reproduce the results at the reviewed head.
+The [merged revision](https://github.com/amrith92/ratebraid/commit/6109f5df62cce5ccc3133e713e0e095b6145f75f) passed
+[hosted formal verification](https://github.com/amrith92/ratebraid/actions/runs/50745909930) on 21 December
+2026: Lean audited **44 conservation + 67 synchronization theorems (111 total)**
+with allowlisted axioms; TLC completed four positive configurations and detected
+all seven intended invariant violations. The table above is the original local
+run, not a claim that the later hosted state counts are identical. The current
+workflow uploads formal logs.
 
-## Next proof obligations
+## What the evidence establishes
 
-1. Refine the Java virtual-time debt ledger, hot promotion/eviction,
-   floating-point bounds and monotonic-clock behavior to the exact model.
-   Prove the per-key shadow invariant through every state transition.
-2. Refine transactional preflight/commit, mixed locks and generation
-   snapshots; prove that one observable admission charges every selected
-   budget exactly once, including preferred/overflow alternatives.
-3. Formalize lease expiry, fencing, deployment membership, and safe
-   cross-generation interval accounting. Do not add a mandatory coordinator.
-4. Derive conditional sketch false-denial probabilities for independent
-   hashes and fixed burst/rate, and separately validate repeated-key and
-   malicious-churn behavior. No unconditional false-denial bound is claimed.
-5. Refine proportional escrow ownership and its stationary fluid mismatch
-   bound to precise fixed-point rounding; use benchmark and replay evidence for
-   convergence, latency and legitimate goodput under migrating skew,
-   heavy-tailed traffic and abuse. Do not claim a goodput guarantee when
-   legitimate and malicious traffic are indistinguishable.
+The theorems establish conservation along mathematical traces, under the
+stated representation and ownership assumptions. The bounded models explore
+specified interleavings, not JVM memory ordering or scheduling. Java tests
+exercise rational-oracle arithmetic, promotion/eviction, atomic transactions,
+closed partitions, generation changes and controller behavior. The local owner
+uses durable file locking and generation persistence, but authentic allocation,
+cross-host exclusion and crash-safe reconfiguration remain operator assumptions.
+The proofs do not establish unconditional collision rates, goodput, latency or
+complete operational-semantics refinement of Java.
 
 ## Java refinement and migration
 
@@ -216,7 +219,7 @@ conservative implementation. `grantResetFloor` bounds the new origin for
 a shrinking grant and `fullOwnerExchange` proves credit conservation.
 
 The [synchronization proof and measurements](SYNCHRONIZATION.md) add
-34 audited theorems. For a pool of arbitrary size `writerExclusion`
+67 audited theorems at the merged revision. For a pool of arbitrary size `writerExclusion`
 rules out any admitted local inside a completed scan. `withdrawTotal`
 proves the cyclic peer loop removes at most the requested amount and
 `gatedDebit` proves the net debit equals one permit after reclaim.

@@ -147,9 +147,42 @@ shows recovery under skew, but a distinct forced-reclaim case also showed costly
 tail latency. Compare with escrow disabled, test migrating hotspots, skewed demand,
 small bursts and exhausted budgets, and monitor CPU, p99/p99.9, goodput and reclaim
 activity. Use worker-affined reusable sessions only with exclusive ownership.
-Core-only pinned wait spinning (`withPinnedWaitSpins`) is another opt-in contention
+Pinned wait spinning (`withPinnedWaitSpins`, core in 1.0.0; also facade in source builds) is another opt-in contention
 experiment: evaluate CPU as well as tail latency. Do not combine tuning changes
 without establishing separate baselines.
+
+## Example 5: enable conservation without changing the policy (source build)
+
+Start with fixed-point accounting alone:
+
+```java
+var gate = Ratebraid.builder().withConfig(Path.of("limits.yaml"))
+        .withConservationLedger().build();
+```
+
+One nano-permit is one billionth of a permit. Rates round down; the retry
+calculation rounds up. For fractional static rates and leased keyed budgets,
+extra residue arrays use four bytes per sketch cell and hot slot plus array
+overhead. With depth 4 and width 65,536, that is about 1 MiB of extra sketch
+residue storage per active fractional policy, plus cache residue storage.
+Integral static rates and pinned budgets do not require those arrays. Benchmark
+high-rate rebase latency and conservative denials.
+
+If a complete traffic partition enforces a parent budget (e.g. 80/s + 20/s
+with bursts 16 + 4 under a 100/s, burst 20 parent), separately try
+`withBudgetElimination()`. It also enables fixed-point accounting. Inspect
+`eliminatedPolicyIds()`; the compiler retains non-proven budgets. Compare
+physical and optimized plans under identical traffic and initialization. For
+collapsed single-budget targets the default bounded spin can affect CPU and
+latency; `withPinnedWaitSpins(0)` selects blocking on both builders. The
+[measured evidence](CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination)
+includes both lower sampled tails and adverse timing results.
+
+The optional incremental/gated/coalesced/conservation escrow controllers are
+experimental; use the [synchronization evidence](SYNCHRONIZATION.md) to
+interpret work counts, rather than treating fewer mutex acquisitions as a
+latency guarantee. [Source-build instructions](SOURCE_BUILD.md) distinguish
+these APIs from the released ones.
 
 ## Rollout checklist
 

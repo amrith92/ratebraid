@@ -17,6 +17,7 @@ only rejected requests.
 | Single JVM | Default or explicit `withQuotaShare(1)` | Local budget; fresh startup burst unless empty start selected. |
 | Multiple JVMs with independent limits | Default per JVM | Total capacity grows with JVM count. |
 | Fixed global entitlement | `withStaticQuotaPlan(plan, memberId)` | Sum of non-overlapping allocations at most global quota; no control plane. |
+| Fenced fixed share (source build) | `ConservedOwner.open(...)` | Same-host durable generation fence and empty-start; cross-host exclusion is external. |
 | Manual fixed fractions | `withQuotaShare(share).withEmptyStart(true)` | Operator must ensure fractions sum to at most one, including overlapping deployments. |
 | Trusted allocator already exists | `withLeasedQuotaShare(ceiling)` | Missing or expired lease denies; allocator can only reduce/renew within ceiling. |
 
@@ -41,6 +42,19 @@ silently create quota; reserve unused member slots or make a coordinated
 non-overlapping reallocation. Unused capacity elsewhere is intentionally not
 borrowed based on offered load. Region assignment and traffic-class assignment
 are distinct isolation mechanisms.
+
+### Same-host ownership (source build)
+
+The optional [fenced owner](SOURCE_BUILD.md#one-live-owner-for-a-fixed-share)
+wraps admission in a lifecycle guard and uses an OS lock and durable generation
+file for a single member on one host. Keep the same member ID, private state
+directory, policy and weights. Stop/drain the old owner before a higher
+generation opens. A corrupt record or an overlapping owner must fail closed;
+never delete the record to recover. Empty start discards unused credit.
+It does not fence another host or drain downstream work. An expiring fixed-share
+owner is distinct from a renewable limiter quota lease. See the guide for
+filesystem assumptions and the [reference gateway](REFERENCE_GATEWAY.md)
+for live shadow/enforcement behavior.
 
 ### Optional leases
 
@@ -151,7 +165,7 @@ replay; production telemetry cannot know ground-truth attacker labels.
 For evidence see [traffic replay](TRAFFIC_SHAPES.md), [allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
 and [contended admission](CONTENDED_ADMISSION.md). Benchmark results are not deployment SLOs.
 
-### Experimental incremental escrow
+### Experimental incremental escrow (source build)
 
 `withIncrementalEscrow(workers)` limits ordinary reclaim to the
 borrower and one peer at a time. Slow requests still serialize. Keep

@@ -1,5 +1,9 @@
 # Ratebraid admission and allocation design
 
+The default ledger and the 1.0.0 contract are described first. Optional
+[source-build modes](SOURCE_BUILD.md) refine the accounting and ownership
+without changing the default builder.
+
 ## Contract
 
 For a single local budget with constant rate R and integer effective burst B, the
@@ -48,7 +52,9 @@ bounded to 256 contexts. Ambiguous legacy conjunctions never silently skip enfor
 A request gathers unique keys by policy and stripe, acquires affected locks in
 immutable numeric rank order (pinned aggregates before ordinary stripes), prepares
 all decisions, and commits only if all allow. With escrow enabled, escrow locks
-precede conventional locks in mixed transactions.
+precede conventional locks in the original mixed path. Experimental
+incremental escrow uses conventional stripes before worker/coordinator locks;
+see [its ordering contract](SYNCHRONIZATION.md#incremental-reconciliation).
 Frequency/cache metadata may change on denied attempts but debt does not. Diagnostic
 callbacks run after lock release and cannot retroactively change admission. One matched
 request contributes one offered-demand sample and one outcome, not one per binding.
@@ -68,8 +74,8 @@ An allocator can reduce grants based on trusted downstream capacity, health, ver
 work and operator policy. It must never infer entitlement directly from raw offered
 QPS. Keep grant issuance authenticated and monotonic per JVM; reject stale generations,
 out-of-range assignments and TTLs above five minutes. Lease age is measured locally
-after verified receipt. The library has no cross-region gossip consensus, transport,
-persistent lease epoch or identity authority. The operator must prevent replay across
+after verified receipt. The ordinary renewable-lease path has no cross-region gossip consensus,
+transport, persistent lease epoch or identity authority. The operator must prevent replay across
 restarts and overlapping assignments when moving ceilings between JVMs. With static membership, `StaticQuotaPlan.weighted` conservatively normalizes
 integer weights and defaults to empty-start admission. All stripes start logically
 empty at the first observed request. A lazily initialized stripe earns only the
@@ -84,6 +90,32 @@ Leases are opt-in only, and the static plan operates indefinitely without renewa
 EWMA and cluster QPS hints remain observability signals, with expiring hints and no
 influence on admission. `adaptiveState().share()` is a demand ratio; use
 `quotaShare(now)` to inspect the actual enforcement share.
+
+## Conservation refinement (source build)
+
+The optional fixed-point mode rounds the allocated rate down to integer
+nano-permits per second and represents virtual time and debt with integer
+residues. A full permit costs one billion nano-permits. Conservative rounding,
+empty-start epochs and the accepted-debt mirror preserve the intended safety
+envelope while still allowing conservative denials. Fractional rates may
+need additional residue arrays. See [arithmetic and tested refinement](CONSERVATION_REFINEMENT.md#fixed-point-admission).
+
+An opt-in compiler may omit a physical aggregate only when a tighter aggregate
+or a complete mutually exclusive partition with the identical typed match
+predicate already bounds both total rate and burst. This does not remove
+independent per-identity limits or arbitrary overlapping policies. Leased or
+escrow modes keep physical budgets. Logical matching still reports omitted IDs.
+See [policy configuration](POLICY_REFERENCE.md#compiling-redundant-aggregate-budgets).
+
+The [fenced owner](SOURCE_BUILD.md#one-live-owner-for-a-fixed-share) adds a
+same-host persistent generation record and file lock around a static share.
+It does not persist permit balances, authenticate allocations, or exclude other
+hosts. Its optional expiry applies to the owner's whole fixed share, distinct
+from the ordinary limiter's renewable within-ceiling lease.
+
+[Lean and TLA+](FORMAL_VERIFICATION.md) establish mathematical and bounded-model
+properties; the Java implementation is tested against those contracts rather
+than fully mechanically proved.
 
 ## Trade-offs and non-goals
 

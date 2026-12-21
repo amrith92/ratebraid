@@ -102,11 +102,13 @@ nor reserves tokens. For enforcement call `check` or `checkNanos` exactly once.
 
 ## Compiling redundant aggregate budgets
 
+These Java builder methods are merged after 1.0.0; see [source builds](SOURCE_BUILD.md).
 Use `withConservationLedger()` to enable fixed-point accounting by itself.
 Use `withBudgetElimination()` on the API builder to enable both fixed-point
 accounting and compile-time elimination. Both are opt-in. For example, the
-following four logical budgets require only three physical debits across
-the plan. A matching request spends one class and its account budget.
+following four logical budgets require only three physical budgets across
+the plan. A matching request spends one class permit and one account permit,
+not an additional overall-route permit.
 
 ```yaml
 policies:

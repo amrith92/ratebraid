@@ -6,6 +6,11 @@ The low-allocation admission paths preserve local quota ceilings, lease expiry/f
 empty-start epochs, atomic composition, canonical HMAC keys and the conservative debt
 ledger.
 
+The current source tree also offers an optional [fenced owner](SOURCE_BUILD.md#one-live-owner-for-a-fixed-share).
+It exposes only `checkNanos` for admission across its lifecycle guard: it intentionally does
+not expose raw limiter, admission session or batch APIs. The reuse techniques
+below apply to directly owned gates, not to bypassing a fence.
+
 ## APIs and ownership
 
 - `Ratebraid.check(RequestContext)` runs through the compiled admission

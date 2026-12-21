@@ -2,7 +2,8 @@
 
 Use the fixed-point ledger and [compiler optimization](POLICY_REFERENCE.md#compiling-redundant-aggregate-budgets)
 independently of the experimental escrow controller. Existing defaults remain
-unchanged. The [formal model](FORMAL_VERIFICATION.md) covers the arithmetic and
+unchanged. These are opt-in source-build features merged after the published
+1.0.0 release; see [source-build instructions](SOURCE_BUILD.md). The [formal model](FORMAL_VERIFICATION.md) covers the arithmetic and
 the [synchronization study](SYNCHRONIZATION.md) quantifies global work under migration.
 The regional entitlement is still static, or separately authenticated and fenced
 when the optional leased mode is used. Offered regional traffic cannot enlarge
@@ -16,7 +17,7 @@ goodput, CPU cost, or contended latency. The initial JMH comparison had
 one fork per case and even reversed direction on repetition. The hosted
 [initial replay and JMH job](https://github.com/amrith92/ratebraid/actions/runs/50478593005)
 also had a different result. It measured 4.94 µs lane p99 with elision versus
-15.55 µs with the fixed physical parent. That merits further investigation.
+15.55 µs with the fixed physical parent. The result is specific to that benchmark and run.
 The integrated JMH workloads have ample capacity and seldom need to reclaim,
 so they cannot establish controller responsiveness.
 
@@ -66,7 +67,7 @@ work and goodput counters described in [the study](SYNCHRONIZATION.md).
 ## Fixed-point admission
 
 `RatebraidLimiter.builder().withConservationLedger()` (also on the API facade)
-uses one unit of 10^9 nano-permits, with signed-long bounded arithmetic. A
+uses 10^9 nano-permits per permit, with signed-long bounded arithmetic. A
 policy's exact binary-double rate/share product is rounded down once per grant;
 the allocated cap is rounded down to whole permits. The existing accepted-debt
 mirror and atomic prepare/commit transaction still control keyed composition.
@@ -322,7 +323,8 @@ Initial verification at 094491b covered 105 core/API tests passed from the API m
 passed again after the final defensive batch-validation change, 37 audited
 Lean theorems checked with warnings as errors, no new TLA behavior modeled. The parent formal CI TLC job passed; its Lean job
 initially failed before checking proofs because the manifest was missing.
-The generated dependency-free manifest has been committed to the parent branch.
-The original hosted Java builds stopped at Checkstyle. The follow-up
-corrects the reported brace formatting. See the PR checks for current
-Java 17 and Java 21 status.
+The initial manifest and formatting failures are historical. At the
+[merged revision](https://github.com/amrith92/ratebraid/commit/6109f5df62cce5ccc3133e713e0e095b6145f75f), both
+[Java 17 and Java 21 builds](https://github.com/amrith92/ratebraid/actions/runs/50745909882) and both
+[formal verification jobs](https://github.com/amrith92/ratebraid/actions/runs/50745909930) passed.
+These CI results do not imply statistically reliable improvements in latency.

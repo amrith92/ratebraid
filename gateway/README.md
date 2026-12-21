@@ -1,6 +1,7 @@
 # Checkout gateway
 
-Build from this branch with Java 17 or 21. The gateway is a local reference app. It accepts an empty POST at
+Build from the current source tree (after 1.0.0) with Java 17 or 21.
+See the [documentation site guide](../docs/REFERENCE_GATEWAY.md) for the admission and rollout concepts. The gateway is a local reference app. It accepts an empty POST at
 `/checkout` and issues an empty POST to one operator-configured endpoint. Success requires HTTP 204.
 The source is the socket peer. This example intentionally ignores forwarded headers and does not pass
 credentials, client bodies, query strings or redirects downstream.

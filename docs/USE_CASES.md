@@ -28,6 +28,8 @@ The library runs inside your Java application (a **gate** in the examples).
 Each YAML block is a separate configuration for one long-lived gate, unless
 a multi-member deployment is explicitly shown. Numbers are illustrative,
 using the released 1.0.0 policy and API contracts, not customer results.
+The optional [source-build features](SOURCE_BUILD.md) extend these same
+patterns without changing the released defaults.
 
 The examples introduce the policy fields as they are needed. See
 [concepts](CONCEPTS.md) for more detail or
@@ -399,6 +401,9 @@ unavailable until it is safely restored or reassigned. Before starting a
 replacement with the same member ID, ensure the old instance can no longer
 admit work. This is called *fencing*: two live instances must never spend
 the same share. The replacement starts empty rather than recreating a burst.
+The current source tree also provides a [fenced owner](SOURCE_BUILD.md#one-live-owner-for-a-fixed-share)
+with an OS lock and durable generation on one host. This helps prevent local
+restart overlap; external orchestration is still required across hosts.
 
 Members can continue enforcing their fixed shares if communication between
 regions is interrupted. Do not start a replica with the full budget or change

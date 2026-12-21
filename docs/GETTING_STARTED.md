@@ -53,7 +53,8 @@ Use a full JDK and the Gradle wrapper from a pinned commit or release tag:
 
 For testing local changes against a consuming application, follow the
 [local publication instructions](RELEASING.md#local-verification). Local
-development coordinates are distinct from immutable releases. Add
+development coordinates are distinct from immutable releases. For the opt-in
+features merged after 1.0.0, use the [source-build guide](SOURCE_BUILD.md). Add
 `mavenLocal()` to the development consumer only, and use the same
 `releaseVersion` across all locally published modules.
 
@@ -157,3 +158,8 @@ requests. It is a local demonstration, not a hardened public ingress.
 
 Continue with [policy reference](POLICY_REFERENCE.md), [production operations](PRODUCTION_GUIDE.md),
 [Resilience4j integration](RESILIENCE4J.md), and [tuning](TUNING_GUIDE.md).
+
+To try a complete HTTP boundary from the current source tree, run
+`./gradlew :gateway:test` and follow the [reference checkout gateway](REFERENCE_GATEWAY.md).
+It demonstrates shadow evaluation, enforced 429s, downstream completion and
+unavailable-owner handling, rather than requiring changes to the released starter.

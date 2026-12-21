@@ -161,3 +161,12 @@ Tests cover disabled/invalid configuration, bean override, mode exclusivity,
 route-template aggregation, spoofed headers, repeated account denials, atomic
 rollback, async redispatch and 429 behavior. Before rollout, repeat with your
 security middleware and actual routing configuration.
+
+## Reference gateway (source build)
+
+For a complete runnable application rather than auto-configuration inside an
+existing service, use the [reference checkout gateway](REFERENCE_GATEWAY.md).
+It is a separate source-tree module merged after 1.0.0, built on `ConservedOwner`
+with a durable same-host fence, shadow/enforce/bypass modes, a loopback downstream
+contract and aggregate metrics. The published starter's configuration above is
+unchanged; these gateway controls are not additional starter properties.
