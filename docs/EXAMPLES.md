@@ -1,5 +1,9 @@
 # Examples
 
+Start with the [six deployment exemplars](USE_CASES.md) for complete example
+policies, admission semantics, limits and validation goals. Use the following
+commands to run the integration examples.
+
 Run the demo server or compositional Resilience4j example using the Gradle examples module.
 See [getting started](GETTING_STARTED.md) and [Resilience4j integration](RESILIENCE4J.md) for runnable commands and supported contracts.
 See the README for an independent route, account and IP configuration.
