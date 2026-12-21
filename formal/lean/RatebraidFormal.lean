@@ -548,4 +548,46 @@ theorem pinnedCursor (seen step delay : Nat) (active : seen < delay)
 #print axioms pinnedDrain
 #print axioms pinnedCursor
 
+/-- Rank CLOSED by delay, above every live offset. Count successful cursor
+    writes on one object. No constructor writes to a closed certificate. -/
+inductive CursorWrites (delay : Nat) : Nat → Nat → Nat → Prop
+  | stop {atRank : Nat} (bound : atRank ≤ delay) : CursorWrites delay atRank atRank 0
+  | advance {start step last count : Nat} (positive : 0 < step)
+      (inside : start + step < delay)
+      (tail : CursorWrites delay (start + step) last count) :
+      CursorWrites delay start last (count + 1)
+  | close {start : Nat} (live : start < delay) : CursorWrites delay start delay 1
+
+/-- There is no ABA on a published object, including after it is sealed. -/
+theorem cursorMonotone {delay first last count : Nat}
+    (writes : CursorWrites delay first last count) :
+    first + count ≤ last ∧ last ≤ delay := by
+  induction writes with
+  | stop bound => omega
+  | advance positive _ _ ih => omega
+  | close live => omega
+
+/-- Each failed strong CAS implies a nonempty interval of competing writes
+    from that read to the next. This counts arbitrary finite retry prefixes. -/
+inductive FailedAttempts (delay : Nat) : Nat → Nat → Prop
+  | stop {seen : Nat} (bound : seen ≤ delay) : FailedAttempts delay seen 0
+  | lost {seen nextSeen count more : Nat}
+      (writes : CursorWrites delay seen nextSeen (count + 1))
+      (tail : FailedAttempts delay nextSeen more) :
+      FailedAttempts delay seen (more + 1)
+
+/-- No infinite failed-CAS loop on one certificate. This is a progress
+    bound on the probe only. Falling back can require a blocking lock. -/
+theorem pinnedProbeProgress {delay seen failures : Nat}
+    (trace : FailedAttempts delay seen failures) :
+    seen + failures ≤ delay := by
+  induction trace with
+  | stop bound => omega
+  | lost writes _ ih =>
+    have advance := cursorMonotone writes
+    omega
+
+#print axioms cursorMonotone
+#print axioms pinnedProbeProgress
+
 end RatebraidFormal

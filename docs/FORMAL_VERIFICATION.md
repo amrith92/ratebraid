@@ -268,7 +268,11 @@ grant and denial intervals can therefore cost more than sustained rejection.
 
 In the Lean module, `pinnedRetry` proves exact residual retry for every positive deficit and rate.
 `pinnedDrain` shows why refill can be deferred through any denied prefix without losing saturation.
-`pinnedCursor` bounds the signed offset update. The proofs assume the locked ledger's integer
+`pinnedCursor` bounds the signed offset update. Each successful write advances the cursor or closes it permanently. Under strong compare-and-set
+semantics, `cursorMonotone` and `pinnedProbeProgress` bound the number of failed attempts on a
+single object by its initial remaining delay in ticks. This rules out an infinite probe loop and
+does not bound wall-clock time or completion of a locked fallback.
+The proofs assume the locked ledger's integer
 deficit and the Java atomic operations' specified semantics. They do not verify JVM bytecode.
 
 The TLC model `PinnedDenial` checks two readers, delayed CAS, stale timestamps, partial admission
