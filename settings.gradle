@@ -1,3 +1,4 @@
 rootProject.name = 'ratebraid'
 
 include 'core', 'api', 'adapters:resilience4j', 'adapters:spring-boot-starter', 'examples', 'test', 'benchmarks'
+include 'gateway'

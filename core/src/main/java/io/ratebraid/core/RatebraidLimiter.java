@@ -10,8 +10,6 @@ import io.ratebraid.core.policy.CompiledPolicySet;
 import io.ratebraid.core.policy.LimitPolicy;
 import io.ratebraid.core.policy.PolicyCompiler;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
@@ -162,16 +160,12 @@ public final class RatebraidLimiter {
         if (escrow.current(policy.escrowIndex, grant.generation())) {
             return;
         }
-        BigDecimal share = new BigDecimal(grant.share());
-        long rate = new BigDecimal(policy.policy.limitPerSecond()).multiply(share).movePointRight(9)
-                .setScale(0, RoundingMode.DOWN).longValueExact();
-        long burst = escrowBurst(policy.policy, grant.share()) * LocalPermitEscrow.ONE;
-        escrow.configure(policy.escrowIndex, rate, burst, grant.generation(), now);
+        var fixed = FixedPointQuota.escrowGrant(policy.policy, grant.share(), grant.generation());
+        escrow.configure(policy.escrowIndex, fixed.rate(), fixed.cap(), fixed.generation(), now);
     }
 
     private static long escrowBurst(LimitPolicy policy, double share) {
-        return BigDecimal.valueOf((long) Math.floor(policy.burstTokens())).multiply(new BigDecimal(share))
-                .setScale(0, RoundingMode.DOWN).longValueExact();
+        return FixedPointQuota.escrowGrant(policy, share, -1L).cap() / FixedPointQuota.ONE;
     }
 
     /** Opt-in diagnostics, not a request-path operation. */

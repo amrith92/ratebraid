@@ -1,0 +1,13 @@
+plugins {
+    id 'application'
+}
+
+dependencies {
+    implementation project(':api')
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    implementation 'org.springframework.boot:spring-boot-starter-web:3.5.16'
+}
+
+application {
+    mainClass = 'io.ratebraid.gateway.Gateway'
+}
