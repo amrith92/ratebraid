@@ -61,3 +61,7 @@ run SharedPair SharedPair success
 run SharedPair SharedPairBrokenUnlockEarly Atomic
 run SharedPair SharedPairBrokenStaleEpoch CurrentEpoch
 run SharedPair SharedPairBrokenChargeDenied Conservation
+run Combining Combining success
+run Combining CombiningBrokenCancelClaim Ownership
+run Combining CombiningBrokenWrongClaim Ownership
+run Combining CombiningBrokenPartial Conservation

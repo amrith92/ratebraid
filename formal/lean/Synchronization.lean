@@ -1367,5 +1367,39 @@ theorem sharedLinearize (r a cost : Nat) (pos : 0 < cost) :
 #print axioms staticEpoch
 #print axioms sharedLinearize
 
+/-- A route tenure contains one direct decision and at most one decision
+    per slot. A failed attempt to obtain the account, an empty slot or a
+    withdrawal consumes a visit but leaves the balances unchanged. The
+    balances below project onto the route and any one selected account.
+    Credits count actual post-clipping refill during the tenure. -/
+inductive Sweep (r₀ a₀ : Nat) : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Prop where
+  | init : Sweep r₀ a₀ 0 r₀ a₀ 0 0 0 0
+  | visit {i r a x y g k rx ay d hit} :
+    Sweep r₀ a₀ i r a x y g k → d ≤ 1 → d ≤ r + rx → hit ≤ d → hit ≤ a + ay →
+    Sweep r₀ a₀ (i+1) (r+rx-d) (a+ay-hit) (x+rx) (y+ay) (g+d) (k+hit)
+
+theorem sweepConservation (r₀ a₀ i r a x y g k : Nat) (h : Sweep r₀ a₀ i r a x y g k) :
+    r + g = r₀ + x ∧ a + k = a₀ + y ∧ k ≤ g ∧ g ≤ i := by
+  induction h with
+  | init => simp
+  | visit _ _ _ _ _ ih => omega
+
+theorem sweepBound (r₀ a₀ i r a x y g k slots : Nat) (h : Sweep r₀ a₀ i r a x y g k)
+    (limit : i ≤ 1 + slots) : k ≤ g ∧ g ≤ 1 + slots := by
+  have inv := sweepConservation r₀ a₀ i r a x y g k h
+  omega
+
+/-- Successful withdrawal and exchange are exclusive. After an exchange,
+    the caller may retry only if the helper could not acquire the stripe. -/
+theorem oneExecutor (claimed busy : Bool) :
+    let helper := if claimed && !busy then 1 else 0
+    let direct := if !claimed || busy then 1 else 0
+    helper + direct = 1 := by
+  cases claimed <;> cases busy <;> decide
+
+#print axioms sweepConservation
+#print axioms sweepBound
+#print axioms oneExecutor
+
 end Synchronization
 end RatebraidFormal

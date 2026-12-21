@@ -1,0 +1,220 @@
+diff --git a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+index 6717dd5..f74c72d 100644
+--- a/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
++++ b/core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+@@ -21,6 +21,8 @@ import java.util.Map;
+ import java.util.Objects;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.atomic.AtomicReference;
++import java.util.concurrent.atomic.AtomicReferenceArray;
++import java.util.concurrent.locks.LockSupport;
+ import java.util.function.LongSupplier;
+
+ /**
+@@ -846,9 +848,17 @@ public final class RatebraidLimiter {
+         // Only a later effective timestamp invalidates the precomputed epoch.
+         long sampled = now;
+         long epoch = a.ledger.epochAt(sampled);
++        boolean shared = a.stripe < 0 && b.stripe >= 0;
+         long retry;
+-        if (a.stripe < 0 && b.stripe >= 0) {
+-            a.ledger.acquireRoutePair();
++        if (shared) {
++            if (!tryRoute(a.ledger)) {
++                retry = offer(a, b, sampled, epoch);
++                if (retry >= 0) {
++                    record(retry, estimator.recordLocalPermits(1L, a.decidedAt));
++                    return retry;
++                }
++                a.ledger.lock.lock();
++            }
+         } else {
+             a.ledger.acquireComposite();
+         }
+@@ -857,28 +867,139 @@ public final class RatebraidLimiter {
+             acquireTargets(targets, 2);
+         }
+         try {
+-            now = b.ledger.effectiveNow(a.ledger.effectiveNow(now));
+-            if (a.ledger.initialized() && b.ledger.initialized()) {
+-                if (now != sampled) {
+-                    epoch = a.ledger.epochAt(now);
+-                }
+-                a.ledger.advanceStatic(now, epoch, a.policyLedger.fixedStatic);
+-                b.ledger.advanceStatic(now, epoch, b.policyLedger.fixedStatic);
+-            } else {
+-                var grant = allocation.snapshot(now);
+-                advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
+-                advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
++            try {
++                retry = decidePair(a, b, sampled, epoch);
++            } finally {
++                b.ledger.lock.unlock();
+             }
+-            retry = Math.max(a.ledger.prepare(a.key, 0, 0, a.probe), b.ledger.prepare(b.key, 0, 0, b.probe));
+-            if (retry == 0) {
+-                a.ledger.commit(a.key, a.probe);
+-                b.ledger.commit(b.key, b.probe);
++            if (shared) {
++                drain(a.policyLedger.offers);
+             }
+         } finally {
+-            b.ledger.lock.unlock();
+             a.ledger.lock.unlock();
+         }
+-        record(retry, estimator.recordLocalPermits(1L, now));
++        record(retry, estimator.recordLocalPermits(1L, a.decidedAt));
++        return retry;
++    }
++
++    private static boolean tryRoute(PermitLedger ledger) {
++        if (ledger.lock.tryLock()) {
++            return true;
++        }
++        for (int i = 0; i < 16; i++) {
++            Thread.onSpinWait();
++            if (!ledger.lock.isLocked() && ledger.lock.tryLock()) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static final int SLOTS = 2;
++    private static final long PENDING = -1;
++    private static final long FALLBACK = -2;
++    private static final long FAILED = -3;
++
++    // Publish only with no ledger held. The caller owns the batch until a
++    // successful publication and again after withdrawal or a terminal answer.
++    private long offer(Target route, Target account, long now, long epoch) {
++        var slots = route.policyLedger.offers;
++        int index = System.identityHashCode(route) & (SLOTS - 1);
++        route.partner = account;
++        route.sampled = now;
++        route.epoch = epoch;
++        route.answer = PENDING;
++        try {
++            if (!slots.compareAndSet(index, null, route)) {
++                index = (index + 1) & (SLOTS - 1);
++                if (!slots.compareAndSet(index, null, route)) {
++                    return FALLBACK;
++                }
++            }
++            for (int spin = 0; spin < 256 && route.answer == PENDING; spin++) {
++                if ((spin & 15) == 0 && !route.ledger.lock.isLocked()) {
++                    break;
++                }
++                Thread.onSpinWait();
++            }
++            if (route.answer == PENDING && slots.compareAndSet(index, route, null)) {
++                return FALLBACK;
++            }
++            // A failed withdrawal means the helper owns this request. Never
++            // re-execute it on a timeout. A pause here is like a paused lock owner.
++            int spins = 0;
++            while (route.answer == PENDING) {
++                if (++spins > 1024) {
++                    LockSupport.parkNanos(1000);
++                } else {
++                    Thread.onSpinWait();
++                }
++            }
++            if (route.answer == FAILED) {
++                if (route.failure instanceof RuntimeException problem) {
++                    throw problem;
++                }
++                throw (Error) route.failure;
++            }
++            return route.answer;
++        } finally {
++            route.partner = null;
++            route.failure = null;
++        }
++    }
++
++    // The current thread owns the pinned route and no account stripe.
++    // One sweep, one attempt per slot. The helper never blocks on a stripe.
++    private void drain(AtomicReferenceArray<Target> slots) {
++        for (int index = 0; index < SLOTS; index++) {
++            if (slots.get(index) == null) {
++                continue;
++            }
++            Target route = slots.getAndSet(index, null);
++            if (route == null) {
++                continue;
++            }
++            long result = FAILED;
++            try {
++                Target key = route.partner;
++                if (key.ledger.lock.tryLock()) {
++                    try {
++                        result = decidePair(route, key, route.sampled, route.epoch);
++                    } finally {
++                        key.ledger.lock.unlock();
++                    }
++                } else {
++                    result = FALLBACK;
++                }
++            } catch (RuntimeException | Error failure) {
++                route.failure = failure;
++                result = FAILED;
++            } finally {
++                // Last access. The caller may immediately reuse the batch.
++                route.answer = result;
++            }
++        }
++    }
++
++    private long decidePair(Target a, Target b, long sampled, long epoch) {
++        long now = b.ledger.effectiveNow(a.ledger.effectiveNow(sampled));
++        if (a.ledger.initialized() && b.ledger.initialized()) {
++            if (now != sampled) {
++                epoch = a.ledger.epochAt(now);
++            }
++            a.ledger.advanceStatic(now, epoch, a.policyLedger.fixedStatic);
++            b.ledger.advanceStatic(now, epoch, b.policyLedger.fixedStatic);
++        } else {
++            var grant = allocation.snapshot(now);
++            advanceLedger(a.ledger, a.policyLedger, grant, now, 0);
++            advanceLedger(b.ledger, b.policyLedger, grant, now, 0);
++        }
++        long retry = Math.max(a.ledger.prepare(a.key, 0, 0, a.probe), b.ledger.prepare(b.key, 0, 0, b.probe));
++        if (retry == 0) {
++            a.ledger.commit(a.key, a.probe);
++            b.ledger.commit(b.key, b.probe);
++        }
++        a.decidedAt = now;
+         return retry;
+     }
+
+@@ -1019,6 +1140,13 @@ public final class RatebraidLimiter {
+     }
+
+     private static final class Target {
++        private Target partner;
++        private long sampled;
++        private long epoch;
++        private long decidedAt;
++        private Throwable failure;
++        private volatile long answer;
++
+         private PolicyLedger policyLedger;
+         private int stripe;
+         private int escrowIndex;
+@@ -1071,6 +1199,7 @@ public final class RatebraidLimiter {
+         private final boolean closedChild;
+         private final int escrowIndex;
+         private final PermitLedger pinned;
++        private final AtomicReferenceArray<Target> offers;
+         private final double staticRate;
+         private final double staticBurst;
+         private final FixedPointQuota.Grant fixedStatic;
+@@ -1091,6 +1220,7 @@ public final class RatebraidLimiter {
+             pinned = hasPinned && escrowIndex < 0
+                     ? new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins,
+                             owner.conservationLedger, closedChild) : null;
++            offers = pinned != null && owner.supportsBudgetElimination() ? new AtomicReferenceArray<>(SLOTS) : null;
+             staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
+             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
+             fixedStatic = owner.conservationLedger
