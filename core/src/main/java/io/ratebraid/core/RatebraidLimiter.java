@@ -47,6 +47,7 @@ public final class RatebraidLimiter {
     private final boolean conservationLedger;
     private final boolean lifecycleAwareLedger;
     private final boolean rotatingOverflow;
+    private final FineOverflow.Arena fineArena;
     private final boolean leasedQuota;
     private final SharedExactMemory sharedExact;
     private final int reservedExactSlots;
@@ -87,6 +88,7 @@ public final class RatebraidLimiter {
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
+        fineArena = builder.fineSlots == 0 ? null : new FineOverflow.Arena(builder.fineSlots);
         reservedExactSlots = builder.reservedExactSlots;
         int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
         if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
@@ -1012,7 +1014,7 @@ public final class RatebraidLimiter {
                         fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
                         owner.lifecycleAwareLedger, owner.sharedExact,
                         owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount,
-                        owner.rotatingOverflow && fixedStatic.cap() == FixedPointQuota.ONE);
+                        owner.rotatingOverflow && fixedStatic.cap() == FixedPointQuota.ONE, owner.fineArena);
                 if (owner.sharedExact != null) {
                     owner.poolOwners.set(order * stripeCount + i, new PoolOwner(result[i], fixedStatic));
                 }
@@ -1327,6 +1329,7 @@ public final class RatebraidLimiter {
         private boolean lifecycleAwareLedger;
         private boolean segmented;
         private boolean rotatingOverflow;
+        private int fineSlots;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1416,6 +1419,20 @@ public final class RatebraidLimiter {
         public Builder withRotatingOverflow() {
             rotatingOverflow = true;
             return this;
+        }
+
+        /**
+         * Experimental per-tag deadlines before rotating fallback. Requires
+         * segmented storage. Slots are shared across single-permit policies.
+         * Observation counters reset by stripe on each new observation window.
+         * Size the arena against the actual number of bound policies.
+         */
+        public Builder withFineGrainedOverflow(int slots) {
+            if (slots < 1 || slots > Character.MAX_VALUE) {
+                throw new IllegalArgumentException("fine overflow needs 1..65535 slots");
+            }
+            fineSlots = slots;
+            return withRotatingOverflow();
         }
 
         /** Experimental adaptive-16 with one selected donor at a time. */
