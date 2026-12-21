@@ -266,3 +266,5 @@ Modules: `core` (engine and policy compilation), `api` (facade), `adapters:resil
 
 See [algorithmic design](docs/ALGORITHMIC_DESIGN.md), [tuning](docs/TUNING_GUIDE.md),
 [examples](docs/EXAMPLES.md), and [benchmark reproduction](benchmarks/README.md).
+
+This branch includes a [reference Spring Boot gateway](gateway/README.md) and [competitive benchmark protocol](benchmarks/COMPETITIVE.md).

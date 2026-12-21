@@ -1,0 +1,58 @@
+# Comparing admission implementations
+
+Run from the repository root using Java 17 or 21. Keep each host idle and record its CPU, topology,
+JVM flags, source revision and settings with the raw files. Use a new output directory per experiment.
+
+```bash
+set -euo pipefail
+./gradlew :benchmarks:jmhJar
+jar=$(ls benchmarks/build/libs/*-jmh.jar)
+out=benchmarks/build/comparison
+python3 benchmarks/competitive.py "$jar" "$out" 100000 100000 5
+for threads in 1 4; do
+  for mode in sample thrpt; do
+    unit=ns
+    if [ "$mode" = thrpt ]; then unit=s; fi
+    java -jar "$jar" '.*CompetitiveBenchmark.*' -t "$threads" -bm "$mode" -tu "$unit" \
+      -f 5 -wi 3 -i 5 -w 1s -r 1s -prof gc -foe true -rf json -rff "$out/$mode-$threads.json"
+  done
+done
+```
+
+## Shared key
+
+The four implementations share one key across all threads in their own JVM. One case is fully funded.
+The other starts with a consumed one-per-day allowance. Each benchmark invocation checks the expected
+outcome and aborts on any mismatch. Compare successful and denied costs separately, including allocation
+per operation. Resilience4j refreshes periodically and serves only as a non-waiting single-key control.
+The synchronized exact reference represents debt in nanoseconds. JMH sample tails measure call time
+under closed-loop contention. They exclude queuing before invocation.
+
+## Two budgets
+
+The Python arguments after the output directory are attempts per trace, identity universe and number
+of seeds starting at 42. Each process has one owner with a virtual 20,000/s clock. Every tenth offer
+is legitimate and draws from a disjoint 10% of the key universe. Remaining traffic uses one hot key,
+uniform draws or rotating identities. The budgets are 5,000/s with burst 500 globally and one per second
+with burst one per identity. The route and identity must both pay or neither pays.
+
+The exact map retains all successful identities. Bucket4j uses Caffeine expiry after two idle seconds,
+longer than the full refill horizon. Single ownership and frozen time make preflight and consumption
+atomic here. Do not use that sequence across concurrent writers. Ratebraid uses its bounded default
+storage, fixed-point arithmetic and an atomic batch. No engine gets an artificial memory limit that
+could discard outstanding debt.
+
+The independent verifier updates a token balance and a per-key deadline only on actual grants. Any
+forbidden grant fails the run. A legal denial can shift later grants. Compare decision hashes,
+legitimate grants and total grants separately. Both exact controls must agree on each trace.
+The replay measures admission opportunities, with no backend. Divide legitimateAllowed by the trace
+duration in seconds (attempts / 20000) for admitted legitimate requests/s. Read p99Ns for all attempts
+alongside allowedP99Ns. Both include cold calls and timer overhead. heapDelta is a noisy process-wide
+live heap delta after forced collections with the gate held and released. It is unsuitable for a
+bytes-per-identity claim. For allocation rates use JMH GC output. Treat traces as paired by seed and
+workload. Do not pool their latency samples or compare these values with HTTP completion latency.
+
+The runner checks input hashes independently of decisions. Seeds determine the arrivals.
+Ratebraid also randomizes its internal cache and sketch salts in each JVM. Repeat the entire matrix in
+fresh processes and retain all samples, including runs with conservative rejections. A fixed input
+seed does not guarantee the same collision pattern. Avoid choosing the best run.

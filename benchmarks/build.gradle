@@ -6,6 +6,9 @@ plugins {
 dependencies {
     jmh project(':core')
     jmh project(':api')
+    jmh 'com.bucket4j:bucket4j_jdk17-core:8.14.0'
+    jmh 'com.github.ben-manes.caffeine:caffeine:3.2.2'
+    jmh 'io.github.resilience4j:resilience4j-ratelimiter:2.3.0'
 }
 
 java {
@@ -17,4 +20,11 @@ jmh {
     warmupIterations = 2
     iterations = 5
     fork = 1
+}
+
+tasks.register('competitiveReplay', JavaExec) {
+    dependsOn jmhClasses
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'io.ratebraid.benchmarks.CompetitiveReplay'
+    maxHeapSize = '2g'
 }
