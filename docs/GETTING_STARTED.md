@@ -1,9 +1,16 @@
 # Getting started
 
-Ratebraid is a Java 17+ **embedded admission-control library**. Instantiate it once per
-application/independent quota owner. It does not start a server, create a remote quota
-store, or require a control plane. It protects work only if every relevant ingress path
-calls it before expensive operations.
+Ratebraid is a Java 17+ library that helps you decide whether a request may
+start work. In this guide, we protect a checkout API with three limits: one
+for the entire service, one for each account, and one for each source IP.
+
+Create one long-lived Ratebraid instance (a **gate**) for each independent
+quota owner, then check each request before the expensive work begins.
+Ratebraid runs inside your application; you do not need a separate rate-limit
+server or remote store.
+
+New to rates, bursts or budgets? Start with [concepts](CONCEPTS.md). For other
+scenarios, see the [use cases](USE_CASES.md).
 
 ## 1. Install
 
@@ -52,7 +59,18 @@ development coordinates are distinct from immutable releases. Add
 
 ## 2. Declare independent limits
 
-Save as `limits.yaml` (example numbers, not capacity recommendations):
+Suppose checkout can safely start 500 requests/s, each account should be
+limited to 5/s, and each source IP to 25/s. Each rate has its own burst:
+the number of permits that can accumulate when idle.
+
+| Budget | Rate/s | Burst |
+| --- | ---: | ---: |
+| All checkout traffic | 500 | 100 |
+| Each account | 5 | 10 |
+| Each source IP | 25 | 50 |
+
+`match` selects checkout requests; `keyBy` selects who shares each budget.
+Save as `limits.yaml` (illustrative values):
 
 ```yaml
 policies:
@@ -73,12 +91,17 @@ policies:
     keyBy: [ip]
 ```
 
-The request must satisfy all three budgets, in one transaction. A denial does
-not spend a permit from the other budgets. Unmatched routes **allow** by design;
+If an account sends another request after using all its permits, that request
+is denied. The shared checkout budget and the source's budget are not charged.
+Every applicable budget must have a permit for the request to start. Unmatched routes **allow** by design;
 configure critical routes explicitly and test coverage of your routing table.
 For path templates use a canonical route value agreed with the application.
 
 ## 3. Integrate
+
+The request context supplies the path, a source IP resolved through your trusted
+network boundary, and the account ID obtained from authentication. Pass these
+values to the gate once before checkout work starts.
 
 ```java
 import io.ratebraid.api.Ratebraid;

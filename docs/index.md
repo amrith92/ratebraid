@@ -6,9 +6,24 @@ description: Production documentation for Ratebraid.
 
 # Ratebraid
 
-Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It provides compositional, transactional enforcement across independent budgets while keeping state bounded and coordination optional.
+Ratebraid is a Java 17+ library that decides whether a request may start work
+now. Imagine a checkout service where every request must fit within both the
+service's overall capacity and the account's individual limit. If either limit
+is reached, the request is denied without spending permits from the other.
 
-![Ratebraid request admission flow and bounded budget state](assets/ratebraid-architecture.svg)
+The library runs inside your application, can handle many changing identities
+with bounded memory, and can split a shared quota across application instances.
+
+![Ratebraid checkout admission: independent route, account and source budgets; rejection spends no permits. Bounded local state and optional traffic-lane and member capacity splits.](assets/ratebraid-architecture.svg)
+
+## Where it fits
+
+Protect a scarce resource before work starts, while enforcing independent
+constraints on the service, tenant, account, source or traffic class. The
+transaction either spends all required permits or none.
+
+- [Use cases](USE_CASES.md) — six detailed exemplars, from account recovery and multi-tenant APIs to regional quotas and background work.
+- [Compare alternatives](COMPARISON.md) — understand when to use Ratebraid, an exact token bucket, a shared store, a gateway, or adaptive overload control.
 
 ## Start here
 
