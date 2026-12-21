@@ -21,3 +21,17 @@ for pair in 'PoolBrokenRelease Conservation' 'PoolBrokenOwnership Isolation'; do
     fi
     grep -F "Error: Invariant $invariant is violated." "$out/$config.log"
 done
+
+java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/segments" \
+    -config Segments.cfg Segments.tla > "$out/Segments.log" 2>&1
+grep -F 'Model checking completed. No error has been found.' "$out/Segments.log"
+grep -F '0 states left on queue' "$out/Segments.log"
+for pair in 'SegmentsBrokenMove Conservation' 'SegmentsBrokenOwnership Isolation'; do
+    read -r config invariant <<< "$pair"
+    if java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/$config" \
+        -config "$config.cfg" Segments.tla > "$out/$config.log" 2>&1; then
+        echo "$config unexpectedly passed" >&2
+        exit 1
+    fi
+    grep -F "Error: Invariant $invariant is violated." "$out/$config.log"
+done

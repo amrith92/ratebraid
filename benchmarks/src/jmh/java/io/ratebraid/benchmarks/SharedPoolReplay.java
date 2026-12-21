@@ -38,11 +38,20 @@ public final class SharedPoolReplay {
         final RatebraidLimiter.AdmissionBatch batch;
         final RatebraidLimiter.Budget[] budgets;
         final int maintenance;
+        final int arenaSlots;
+        final int pageSize;
         Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots) {
-            maintenance = 32 * LOGICAL / pageSlots;
+            this(s, pooled, sharedSlots, pageSlots, false, LOGICAL);
+        }
+        Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling) {
+            maintenance = 32 * ceiling / pageSlots;
+            arenaSlots = sharedSlots;
+            pageSize = pageSlots;
             var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, WIDTH)
-                    .withShardCapacity(pooled ? LOGICAL : FIXED).withLifecycleAwareLedger();
-            if (pooled) {
+                    .withShardCapacity(pooled ? ceiling : FIXED).withLifecycleAwareLedger();
+            if (segmented) {
+                builder.withSegmentedExactMemory(sharedSlots, RESERVE, pageSlots);
+            } else if (pooled) {
                 builder.withSharedExactMemory(sharedSlots, RESERVE, pageSlots);
             }
             limiter = builder.build();
@@ -73,6 +82,10 @@ public final class SharedPoolReplay {
     static void run(String engine, String shape, long seed, boolean footprint, boolean emit) throws Exception {
         Scenario s = scenario();
         Gate gate = switch (engine) {
+            case "packed" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL);
+            case "wide" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL * 2);
+            case "compact" -> new Hybrid(s, true, 60288, 64, true, LOGICAL);
+            case "matched" -> new Hybrid(s, true, 61440, 16, true, LOGICAL);
             case "shared" -> new Hybrid(s, true, SHARED, 64);
             case "shared-16" -> new Hybrid(s, true, SHARED, 16);
             case "shared-4" -> new Hybrid(s, true, SHARED, 4);
@@ -90,12 +103,12 @@ public final class SharedPoolReplay {
         if (emit) {
             System.out.println("engine,shape,seed,phase,offers,grants,oracle,protectedGrants,protectedOracle,"
                     + "legalDenials,unsafe,admittedConstraints,oracleConstraints,reachableBytes,p99ns,p999ns,"
-                    + "maintenanceNs,releasedPages,freePages,liveDebts,idealLiveDebts");
+                    + "maintenanceNs,releasedPages,freePages,liveDebts,idealLiveDebts,mappedSlots,liveSharedSlots");
         }
         for (int phase = 0; phase < 3; phase++) {
-            // The quiet gap is longer than every recovery horizon. There is no
-            // fake admission in the idle owners; maintenance uses the same clock.
-            long start = SECOND + phase * 82L * SECOND;
+            // Overlap deliberately retains prior route debts. Other shapes use a
+            // quiet gap longer than every recovery horizon. No synthetic admissions.
+            long start = SECOND + phase * (shape.equals("overlap") ? 30L : 82L) * SECOND;
             long m0 = System.nanoTime();
             int released = gate instanceof Hybrid h ? h.maintain(start) : 0;
             long maintenance = System.nanoTime() - m0;
@@ -155,10 +168,16 @@ public final class SharedPoolReplay {
             }
             int free = gate instanceof Hybrid h ? h.free() : -1;
             if (emit) {
-                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                int mapped = gate instanceof Hybrid h ? h.arenaSlots - free * h.pageSize : 0;
+                int live = gate instanceof Hybrid h ? h.limiter.liveSharedExactSlots() : 0;
+                if (live > mapped) {
+                    throw new AssertionError("live slots exceed mapped slots");
+                }
+                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
                         engine, shape, seed, phase, count, grants, oracle, protectedGrants, protectedOracle,
                         denied, unsafe, grants * 4, oracle * 4, bytes, p99, p999, maintenance, released, free,
-                        DynamicCardinality.indebted(actual, r.time), DynamicCardinality.indebted(ideal, r.time));
+                        DynamicCardinality.indebted(actual, r.time), DynamicCardinality.indebted(ideal, r.time),
+                        mapped, live);
             }
             if (unsafe != 0) {
                 throw new AssertionError("unsafe grant " + engine + " " + unsafe);

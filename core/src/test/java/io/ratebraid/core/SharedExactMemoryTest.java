@@ -4,8 +4,8 @@ import io.ratebraid.core.policy.LimitPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.HashMap;
+import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SharedExactMemoryTest {
     @Test
@@ -63,8 +63,14 @@ class SharedExactMemoryTest {
 
     @Test
     void concurrentOwnersAndMaintenanceConserveAtomicBudgets() throws Exception {
-        var limiter = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 64)
-                .withShardCapacity(16).withSharedExactMemory(64, 4).build();
+        concurrentOwners(false);
+        concurrentOwners(true);
+    }
+
+    private void concurrentOwners(boolean segmented) throws Exception {
+        var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 64).withShardCapacity(16);
+        var limiter = (segmented ? builder.withSegmentedExactMemory(64, 4, 64)
+                : builder.withSharedExactMemory(64, 4)).build();
         var one = new LimitPolicy("one", 1, 1, 1);
         var two = new LimitPolicy("two", 1, 1, 1);
         var a = limiter.bind(one);
@@ -133,41 +139,118 @@ class SharedExactMemoryTest {
     @Test
     void fractionalRandomizedMigrationAndIdleReclamation() {
         for (int pageSize : new int[]{4, 16, 64}) {
-            var limiter = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(2, 8)
-                    .withShardCapacity(64).withSharedExactMemory(64, 16, pageSize).build();
-            var a = limiter.bind(new LimitPolicy("a", .25, 3, 60));
-            var b = limiter.bind(new LimitPolicy("b", 2.5, 2, 60));
-            var oa = new Oracle(3, 1);
-            var ob = new Oracle(2, 10);
-            var random = new SplittableRandom(701 + pageSize);
-            var batch = limiter.newBatch();
-            long now = 1_000_000_000L;
-            int accepted = 0;
-            for (int i = 0; i < 100_000; i++) {
-                now += random.nextInt(100_000_000);
-                if (i % 1000 == 0) {
-                    now += 20_000_000_000L;
-                    limiter.reclaimSharedExactMemory(now, 32 * 64 / pageSize);
-                }
-                long k = random.nextInt(120) - 60L;
-                long q = random.nextInt(120) - 60L;
-                batch.add(a, k);
-                batch.add(b, q);
-                if (i % 3 == 0) {
-                    batch.add(a, k);
-                }
-                if (batch.checkNanos(now) == 0) {
-                    oa.debit(k, now);
-                    ob.debit(q, now);
-                    accepted++;
-                }
+            migration(pageSize, false);
+            migration(pageSize, true);
+        }
+    }
+
+    private void migration(int pageSize, boolean segmented) {
+        var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(2, 8)
+                .withShardCapacity(64);
+        var limiter = (segmented ? builder.withSegmentedExactMemory(64, 16, pageSize)
+                : builder.withSharedExactMemory(64, 16, pageSize)).build();
+        var a = limiter.bind(new LimitPolicy("a", .25, 3, 60));
+        var b = limiter.bind(new LimitPolicy("b", 2.5, 2, 60));
+        var oa = new Oracle(3, 1);
+        var ob = new Oracle(2, 10);
+        var random = new SplittableRandom(701 + pageSize);
+        var batch = limiter.newBatch();
+        long now = 1_000_000_000L;
+        int accepted = 0;
+        for (int i = 0; i < 100_000; i++) {
+            now += random.nextInt(100_000_000);
+            if (i % 1000 == 0) {
+                now += 20_000_000_000L;
+                limiter.reclaimSharedExactMemory(now, 32 * 64 / pageSize);
             }
-            assertTrue(accepted > 0);
+            long k = random.nextInt(120) - 60L;
+            long q = random.nextInt(120) - 60L;
+            batch.add(a, k);
+            batch.add(b, q);
+            if (i % 3 == 0) {
+                batch.add(a, k);
+            }
+            if (batch.checkNanos(now) == 0) {
+                oa.debit(k, now);
+                ob.debit(q, now);
+                accepted++;
+            }
+        }
+        assertTrue(accepted > 0);
+    }
+
+    @Test
+    void aHoleOnTheFirstPageEvacuatesTheTailWithFractionalDebt() {
+        for (int page : new int[]{4, 8, 16, 32, 64}) {
+            var pool = new SharedExactMemory(page * 2, page, true);
+            var a = new LifecycleExactTier(page * 2, true, pool, 4);
+            var b = new LifecycleExactTier(page * 2, true, pool, 4);
+            for (int i = 0; i <= page + 4; i++) {
+                assertTrue(a.commitSegmented(i, a.starts(i), i == 5 ? 5 : 9, i, 0, 0));
+            }
+            assertEquals(0, pool.availablePages());
+            assertFalse(a.reclaimOne(5, 4));
+            assertEquals(page + 1, a.liveSharedSlots(5, 4));
+            for (int i = 0; i < 3 && pool.availablePages() == 0; i++) {
+                a.reclaimOne(5, 5);
+            }
+            assertEquals(1, pool.availablePages());
+            assertEquals(-1, a.find(5, 5, 5));
+            int moved = a.find(page + 4, 5, 5);
+            assertEquals(5, moved);
+            assertEquals(9, a.deadline(moved));
+            assertEquals(page + 4, a.residue(moved));
+            for (int i = 0; i <= 4; i++) {
+                assertTrue(b.commitSegmented(i, b.starts(i), 30, 0, 0, 0));
+            }
+            assertEquals(-1, b.find(page + 4, 0, 0));
+            a.rebase(8);
+            assertEquals(1, a.deadline(moved));
+            assertEquals(page + 4, a.residue(moved));
+            assertTrue(a.reclaimOne(2, 0));
+            assertEquals(30, b.deadline(b.find(4, 0, 0)));
+            assertEquals(1, pool.availablePages());
         }
     }
 
     @Test
+    void packedIndexSurvivesRepeatedInteriorRemovalsAndPageReuse() {
+        var pool = new SharedExactMemory(128, 8, true);
+        var tier = new LifecycleExactTier(127, true, pool, 4);
+        var rng = new SplittableRandom(2007);
+        var deadlines = new HashMap<Long, Long>();
+        for (long now = 0; now < 2000; now++) {
+            for (int i = 0; i < 20; i++) {
+                long key = rng.nextInt(250) - 125L;
+                long deadline = now + 1 + rng.nextInt(18);
+                if (tier.commitSegmented(key, tier.starts(key), deadline, 1, now, 0)) {
+                    deadlines.put(key, deadline);
+                }
+            }
+            for (int i = 0; i < 4; i++) {
+                tier.reclaimOne(now, 0);
+            }
+            for (var entry : deadlines.entrySet()) {
+                int slot = tier.find(entry.getKey(), now, 0);
+                if (entry.getValue() >= now) {
+                    assertTrue(slot >= 0);
+                    assertEquals(entry.getValue().longValue(), tier.deadline(slot));
+                    assertEquals(1, tier.residue(slot));
+                } else {
+                    assertEquals(-1, slot);
+                }
+            }
+        }
+        for (int i = 0; i < 16; i++) {
+            tier.reclaimOne(3000, 0);
+        }
+        assertEquals(16, pool.availablePages());
+    }
+
+    @Test
     void unsupportedModesRejectedBeforeUse() {
+        assertThrows(IllegalArgumentException.class, () -> RatebraidLimiter.builder()
+                .withShardCapacity(65536 * 64).withSegmentedExactMemory(64, 256, 16).build());
         assertThrows(IllegalArgumentException.class, () -> RatebraidLimiter.builder()
                 .withSharedExactMemory(64, 256).withLeasedQuotaShare(1).build());
         assertThrows(IllegalArgumentException.class, () -> RatebraidLimiter.builder()

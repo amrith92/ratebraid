@@ -452,9 +452,19 @@ final class PermitLedger {
         }
     }
 
+    int liveSharedSlots() {
+        return lifecycle.liveSharedSlots(fixedNow, fixedRemainder);
+    }
+
     private void commitLifecycle(long key, Probe probe) {
         long next = probe.fixedNextTat;
         int residue = probe.fixedNextResidue;
+        if (lifecycle.segmented()) {
+            if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
+                spill(key, next, residue);
+            }
+            return;
+        }
         int slot = probe.slot;
         if (slot >= 0 && lifecycle.live(slot, fixedNow, fixedRemainder) && lifecycle.key(slot) == key) {
             lifecycle.put(slot, key, next, residue);

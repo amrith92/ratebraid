@@ -88,8 +88,12 @@ public final class RatebraidLimiter {
                 || reservedExactSlots % (poolStripes * 4) != 0 || builder.escrowWorkers != 0)) {
             throw new IllegalArgumentException("shared exact reserve must align with stripes; escrow unsupported");
         }
+        if (builder.segmented && capacity > Character.MAX_VALUE * poolStripes) {
+            throw new IllegalArgumentException("segmented capacity exceeds 65535 per stripe");
+        }
         sharedExact = builder.sharedExactSlots == 0 ? null
-                : new SharedExactMemory(builder.sharedExactSlots, builder.sharedExactPageSlots);
+                : new SharedExactMemory(builder.sharedExactSlots, builder.sharedExactPageSlots,
+                        builder.segmented);
         poolOwners = sharedExact == null ? null
                 : new AtomicReferenceArray<>(Math.multiplyExact(maxPolicies, poolStripes));
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
@@ -134,6 +138,28 @@ public final class RatebraidLimiter {
             }
         }
         return released;
+    }
+
+    /**
+     * Diagnostic scan at each owner's last observed virtual clock. Acquires one
+     * owner lock at a time. Use on a quiescent limiter for a consistent count.
+     */
+    public int liveSharedExactSlots() {
+        int live = 0;
+        if (sharedExact != null) {
+            for (int i = 0; i < poolOwners.length(); i++) {
+                PoolOwner owner = poolOwners.get(i);
+                if (owner != null) {
+                    owner.ledger.lock.lock();
+                    try {
+                        live += owner.ledger.liveSharedSlots();
+                    } finally {
+                        owner.ledger.lock.unlock();
+                    }
+                }
+            }
+        }
+        return live;
     }
 
     /** Diagnostic snapshot; free arena pages exclude nonborrowable reserves. */
@@ -1293,6 +1319,7 @@ public final class RatebraidLimiter {
         private boolean incrementalEscrow;
         private boolean conservationLedger;
         private boolean lifecycleAwareLedger;
+        private boolean segmented;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1357,10 +1384,21 @@ public final class RatebraidLimiter {
             if (sharedSlots <= 0 || reservePerPolicy <= 0) {
                 throw new IllegalArgumentException("shared and reserved slots must be positive");
             }
+            segmented = false;
             sharedExactSlots = sharedSlots;
             reservedExactSlots = reservePerPolicy;
             sharedExactPageSlots = pageSlots;
             return withLifecycleAwareLedger();
+        }
+
+        /**
+         * Pack borrowed pages incrementally. Each stripe may address at most 65535
+         * shared slots. The private reserve and overflow remain policy-local.
+         */
+        public Builder withSegmentedExactMemory(int sharedSlots, int reservePerPolicy, int pageSlots) {
+            withSharedExactMemory(sharedSlots, reservePerPolicy, pageSlots);
+            segmented = true;
+            return this;
         }
 
         /** Experimental adaptive-16 with one selected donor at a time. */

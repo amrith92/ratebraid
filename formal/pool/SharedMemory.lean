@@ -143,6 +143,88 @@ theorem prepared_composed_conservation (now : Nat)
   intro p hp
   exact Nat.le_trans (sound p hp) (allowed p hp)
 
+-- A segment is a dense prefix. The tail index is the new length after
+-- removing a recovered record. Equality includes the full deadline residue.
+def moveTail (a : Slot → Entry) (hole tail : Slot) : Slot → Entry :=
+  fun i => if i = hole then a tail else a i
+
+def contains (a : Slot → Entry) (size : Nat) (e : Entry) : Prop :=
+  ∃ i, i < size ∧ a i = e
+
+theorem compact_live_iff (a : Slot → Entry) (hole tail now : Nat) (e : Entry)
+    (inside : hole ≤ tail) (expired : (a hole).2 ≤ now) (live : now < e.2) :
+    contains (moveTail a hole tail) tail e ↔ contains a (tail + 1) e := by
+  constructor
+  · rintro ⟨i, hi, he⟩
+    by_cases h : i = hole
+    · exact ⟨tail, by omega, by simpa [moveTail, h] using he⟩
+    · exact ⟨i, by omega, by simpa [moveTail, h] using he⟩
+  · rintro ⟨i, hi, he⟩
+    have ne : i ≠ hole := by
+      intro h
+      rw [h] at he
+      rw [he] at expired
+      omega
+    by_cases last : i = tail
+    · exact ⟨hole, by omega, by simp [moveTail, ← last, he]⟩
+    · exact ⟨i, by omega, by simp [moveTail, ne, he]⟩
+
+theorem compact_injective (a : Slot → Entry) (hole tail : Nat)
+    (unique : ∀ i j, i ≤ tail → j ≤ tail → (a i).1 = (a j).1 → i = j) :
+    ∀ i j, i < tail → j < tail →
+      (moveTail a hole tail i).1 = (moveTail a hole tail j).1 → i = j := by
+  intro i j hi hj eq
+  by_cases x : i = hole <;> by_cases y : j = hole <;> simp [moveTail, x, y] at eq
+  · omega
+  · have := unique tail j (by omega) (by omega) eq
+    omega
+  · have := unique i tail (by omega) (by omega) eq
+    omega
+  · exact unique i j (by omega) (by omega) eq
+
+theorem append_preserves_prefix (a : Slot → Entry) (n : Nat) (fresh e : Entry) :
+    contains (fun i => if i = n then fresh else a i) (n + 1) e ↔
+      contains a n e ∨ fresh = e := by
+  constructor
+  · rintro ⟨i, hi, he⟩
+    by_cases x : i = n
+    · exact Or.inr (by simpa [x] using he)
+    · exact Or.inl ⟨i, by omega, by simpa [x] using he⟩
+  · rintro (⟨i, hi, he⟩ | he)
+    · exact ⟨i, by omega, by simp [Nat.ne_of_lt hi, he]⟩
+    · exact ⟨n, by omega, by simp [he]⟩
+
+-- At a page boundary, every retained slot precedes the released page.
+theorem tail_release_disjoint (width page i : Nat) (h : i < page * width) :
+    i / width < page := by
+  have pos : 0 < width := by
+    apply Nat.pos_of_ne_zero
+    intro hz
+    have : width = 0 := hz
+    simp [this] at h
+  exact (Nat.div_lt_iff_lt_mul pos).mpr h
+
+theorem packed_waste_bound (pages width size : Nat)
+    (widthPos : 0 < width) (upper : size ≤ pages * width)
+    (minimal : pages = 0 ∨ (pages - 1) * width < size) :
+    pages * width - size < width ∧ size + (pages * width - size) = pages * width := by
+  cases pages with
+  | zero => simp at upper; simp [upper, widthPos]
+  | succ p =>
+    simp at minimal
+    rw [Nat.succ_mul] at upper ⊢
+    omega
+
+theorem compact_other_read (m : Mapping) (physical : Page → Slot → Option Entry)
+    (p q hole tail j a b s : Nat) (repaired : Slot → Option Entry)
+    (h : Exclusive m) (dst : m p hole = some a) (src : m p tail = some b)
+    (other : q ≠ p) :
+    readPage (assign m p tail none)
+        (writePage (writePage physical a repaired) b (fun _ => none)) q j s =
+      readPage m physical q j s := by
+  rw [release_other_read m _ p q tail j b s h src other]
+  exact write_isolation m physical p q hole j a s repaired h dst other
+
 end SharedMemory
 
 #print axioms SharedMemory.borrow_exclusive
@@ -158,3 +240,9 @@ end SharedMemory
 #print axioms SharedMemory.reserve_and_cold_isolation
 #print axioms SharedMemory.failed_borrow_spill_conservation
 #print axioms SharedMemory.prepared_composed_conservation
+#print axioms SharedMemory.compact_live_iff
+#print axioms SharedMemory.compact_injective
+#print axioms SharedMemory.append_preserves_prefix
+#print axioms SharedMemory.tail_release_disjoint
+#print axioms SharedMemory.packed_waste_bound
+#print axioms SharedMemory.compact_other_read
