@@ -169,41 +169,21 @@ which failure signals are observed.
 - Bot detection, network-level DDoS protection, TLS cost, in-flight capacity
   or end-to-end downstream overload adaptation by itself.
 
-## What is demonstrated, and what still needs comparison
+## Demonstrated results
+
+The following results are from the published Ratebraid 1.0.0 experiments;
+the scope and limitations of each measurement are part of its interpretation.
 
 | Ratebraid 1.0.0 evidence | Interpretation |
 | --- | --- |
 | [1M distinct keys](BENCHMARKS.md#bounded-high-cardinality-state), 190–221 conservative denials at depth 4, width 131,072; 12 MiB estimated primitive arrays per generic policy. | Demonstrates a memory/false-denial trade-off in three sampled synthetic runs; not a bound on all keys or full heap. |
 | [12 synthetic traffic shapes, 72 combinations](BENCHMARKS.md#enforce-budgets-across-traffic-shapes); no unsafe admits observed, minimum per-class oracle fidelity 99.68%. | Tests safety against the configured policies, not legitimate success or an arbitrary-workload proof. |
 | [Static member/class reservations](BENCHMARKS.md#protect-goodput-under-floods) maintained verified legitimate admissions under anonymous flood in the tested model. | Depends on trusted eligibility; anonymous goodput was low and classification leakage hurt results. |
-| [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. No third-party latency ranking. |
+| [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. |
 | [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
 
-There is no controlled head-to-head performance claim here against Bucket4j,
-Resilience4j, Envoy, Redis or overload controllers. To make a buying/architecture
-decision, compare **semantically equivalent policies** under the same constraints:
-
-1. Local exact bucket baseline vs Ratebraid generic and pinned paths: same
-   rate, burst, initial state, keys, JDK, hardware, concurrency and time source.
-2. Independent-scope composition vs an equivalent atomic multi-key baseline:
-   verify successful admission and that rejected requests do not spend other
-   budgets; retain mismatched-semantics baselines only as labeled controls.
-3. Static allocations vs shared quota with the same total budget, topology,
-   restart semantics and failures; include balanced, reverse-skewed, and
-   partitioned demand, cold churn and hot-key contention. Count stranded capacity.
-4. Separate admission microbenchmarks from end-to-end offered-rate tests.
-   Report p50/p99/p99.9 over all attempts and conditional outcomes, allocation,
-   actual resident memory, CPU, downstream successful goodput, per-class/member
-   admissions, false denials against an exact oracle and safety violations.
-   Include denied paths, retries and errors; do not treat shed requests as a tail
-   improvement without also reporting useful work. Use repeated paired runs
-   with uncertainty rather than one favorable sample.
-
-Prefer the simplest system that meets the required semantics and operational
-SLO. If bounded high-cardinality state, atomic independent budgets and
-coordination-free fixed ownership are the joint requirements, Ratebraid is a
-candidate worth evaluating. See [use cases](USE_CASES.md),
-[getting started](GETTING_STARTED.md) and [benchmark reproduction](BENCHMARKS.md).
+See [benchmark data and reproduction](BENCHMARKS.md) for the experimental
+configurations, methodology and observed results.
 
 ## Sources for alternative contracts
 
