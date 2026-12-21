@@ -1,0 +1,4 @@
+engine,scenario,attempts,universe,seed,width,hot,allowed,good,entries,objects,reachableBytes,arrayObjectBytes
+primitive,dependency-batch,100000,1000000,42,65536,4096,20199,10000,4,23,928,624
+bucket4j,dependency-batch,100000,1000000,42,65536,4096,20199,10000,128,1999,56392,9872
+ratebraid,dependency-batch,100000,1000000,42,65536,4096,20199,10000,-1,1774,6493280,6466280

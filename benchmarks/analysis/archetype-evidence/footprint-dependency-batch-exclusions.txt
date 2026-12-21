@@ -1,0 +1,3 @@
+bucket4j-65536-42.txt: Excluded infrastructure/reference edges: {java.lang.ref.Reference.referent (field type)=1}
+primitive-65536-42.txt: Excluded infrastructure/reference edges: {}
+ratebraid-65536-42.txt: Excluded infrastructure/reference edges: {}

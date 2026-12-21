@@ -1,0 +1,4 @@
+engine,scenario,attempts,universe,seed,width,hot,allowed,good,entries,objects,reachableBytes,arrayObjectBytes
+primitive,region-shift,50000,1000000,42,65536,4096,27914,27914,0,13,344,248
+bucket4j,region-shift,50000,1000000,42,65536,4096,27914,27914,0,37,960,352
+ratebraid,region-shift,50000,1000000,42,65536,4096,27914,27914,-1,123,5120,592

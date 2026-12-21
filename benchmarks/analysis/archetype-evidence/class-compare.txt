@@ -1,0 +1,1 @@
+Core and benchmark class files byte-identical with SnakeYAML 2.2 vs 2.4

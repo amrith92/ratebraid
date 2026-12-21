@@ -1,0 +1,24 @@
+ratebraid: denied requests did not debit either budget
+primitive: denied requests did not debit either budget
+bucket4j: denied requests did not debit either budget
+bounded: denied requests did not debit either budget
+workers=1 validGrants=8192 forbiddenGrants=0 attempts=16384
+keyed workers=1 validGrants=1000 attempts=4096
+workers=1 validGrants=8192 forbiddenGrants=0 attempts=16384
+keyed workers=1 validGrants=1000 attempts=4096
+workers=1 validGrants=8192 forbiddenGrants=0 attempts=16384
+keyed workers=1 validGrants=1000 attempts=4096
+workers=4 validGrants=8192 forbiddenGrants=0 attempts=65536
+keyed workers=4 validGrants=1000 attempts=16384
+workers=4 validGrants=8192 forbiddenGrants=0 attempts=65536
+keyed workers=4 validGrants=1000 attempts=16384
+workers=4 validGrants=8192 forbiddenGrants=0 attempts=65536
+keyed workers=4 validGrants=1000 attempts=16384
+workers=8 validGrants=8192 forbiddenGrants=0 attempts=131072
+keyed workers=8 validGrants=1000 attempts=32768
+workers=8 validGrants=8192 forbiddenGrants=0 attempts=131072
+keyed workers=8 validGrants=1000 attempts=32768
+workers=8 validGrants=8192 forbiddenGrants=0 attempts=131072
+keyed workers=8 validGrants=1000 attempts=32768
+regional: two 50% owners, bounded burst, empty replacement
+fixed primitive ledger: 20k mixed expiry/insertion probes, overflow denials=14553

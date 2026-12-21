@@ -1,0 +1,4 @@
+engine,scenario,attempts,universe,seed,width,hot,allowed,good,entries,objects,reachableBytes,arrayObjectBytes
+primitive,abuse-flood,100000,1000000,42,65536,4096,30399,10000,3454,29,140112,139712
+bucket4j,abuse-flood,100000,1000000,42,65536,4096,30399,10000,23273,349194,9631192,1621408
+ratebraid,abuse-flood,100000,1000000,42,65536,4096,30399,10000,-1,3451,12982536,12932144
