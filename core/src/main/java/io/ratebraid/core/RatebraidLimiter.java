@@ -20,7 +20,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.LongSupplier;
 
 /**
@@ -45,6 +47,10 @@ public final class RatebraidLimiter {
     private final boolean conservationLedger;
     private final boolean lifecycleAwareLedger;
     private final boolean leasedQuota;
+    private final SharedExactMemory sharedExact;
+    private final int reservedExactSlots;
+    private final AtomicReferenceArray<PoolOwner> poolOwners;
+    private final AtomicInteger poolMaintenanceCursor = new AtomicInteger();
     // An elided parent is a virtual envelope, not an independently spendable
     // budget. Reserve its ID under the registry lock before exposing the lanes.
     private final HashSet<String> virtualParents = new HashSet<>();
@@ -76,6 +82,16 @@ public final class RatebraidLimiter {
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
+        reservedExactSlots = builder.reservedExactSlots;
+        int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
+        if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
+                || reservedExactSlots % (poolStripes * 4) != 0 || builder.escrowWorkers != 0)) {
+            throw new IllegalArgumentException("shared exact reserve must align with stripes; escrow unsupported");
+        }
+        sharedExact = builder.sharedExactSlots == 0 ? null
+                : new SharedExactMemory(builder.sharedExactSlots, builder.sharedExactPageSlots);
+        poolOwners = sharedExact == null ? null
+                : new AtomicReferenceArray<>(Math.multiplyExact(maxPolicies, poolStripes));
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
@@ -83,6 +99,46 @@ public final class RatebraidLimiter {
                 builder.escrowClock,
                 observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
+    }
+
+    private record PoolOwner(PermitLedger ledger, FixedPointQuota.Grant grant) {
+    }
+
+    /**
+     * Bounded maintenance for inactive owners. Use the same monotonic clock
+     * domain as checkNanos; all calls must respect that clock. At most checks
+     * registry positions, never wait for an owner, and at most one page per
+     * successful lock (plus any existing clock rebase). Returns pages released.
+     */
+    public int reclaimSharedExactMemory(long nowNanos, int checks) {
+        if (checks < 0) {
+            throw new IllegalArgumentException("negative maintenance budget");
+        }
+        if (sharedExact == null) {
+            return 0;
+        }
+        int released = 0;
+        int length = poolOwners.length();
+        for (int i = 0; i < checks; i++) {
+            int index = Math.floorMod(poolMaintenanceCursor.getAndIncrement(), length);
+            PoolOwner owner = poolOwners.get(index);
+            if (owner == null || !owner.ledger.lock.tryLock()) {
+                continue;
+            }
+            try {
+                if (owner.ledger.reclaimSharedPage(nowNanos, owner.grant)) {
+                    released++;
+                }
+            } finally {
+                owner.ledger.lock.unlock();
+            }
+        }
+        return released;
+    }
+
+    /** Diagnostic snapshot; free arena pages exclude nonborrowable reserves. */
+    public int availableSharedExactPages() {
+        return sharedExact == null ? 0 : sharedExact.availablePages();
     }
 
     public RateLimitOutcome check(long keyHash, LimitPolicy policy, long nowNanos) {
@@ -923,7 +979,11 @@ public final class RatebraidLimiter {
                 result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
                         owner.observationWindow, owner.conservationLedger,
                         fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
-                        owner.lifecycleAwareLedger);
+                        owner.lifecycleAwareLedger, owner.sharedExact,
+                        owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount);
+                if (owner.sharedExact != null) {
+                    owner.poolOwners.set(order * stripeCount + i, new PoolOwner(result[i], fixedStatic));
+                }
             }
             return result;
         }
@@ -1233,6 +1293,9 @@ public final class RatebraidLimiter {
         private boolean incrementalEscrow;
         private boolean conservationLedger;
         private boolean lifecycleAwareLedger;
+        private int sharedExactSlots;
+        private int reservedExactSlots;
+        private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
         private Duration rotationPeriod = Duration.ofSeconds(1);
@@ -1277,6 +1340,27 @@ public final class RatebraidLimiter {
         public Builder withLifecycleAwareLedger() {
             lifecycleAwareLedger = true;
             return withConservationLedger();
+        }
+
+        /**
+         * Share exact-state pages across keyed policy stripes. The arena is
+         * preallocated; reserved slots per policy are never lent. Shard capacity
+         * defines the virtual shared address space per policy. Policy sketches
+         * remain separate. Static fixed-point mode only, no local escrow.
+         */
+        public Builder withSharedExactMemory(int sharedSlots, int reservePerPolicy) {
+            return withSharedExactMemory(sharedSlots, reservePerPolicy, SharedExactMemory.DEFAULT_PAGE);
+        }
+
+        /** Set the page size (power of two between 4 and 64 exact slots). */
+        public Builder withSharedExactMemory(int sharedSlots, int reservePerPolicy, int pageSlots) {
+            if (sharedSlots <= 0 || reservePerPolicy <= 0) {
+                throw new IllegalArgumentException("shared and reserved slots must be positive");
+            }
+            sharedExactSlots = sharedSlots;
+            reservedExactSlots = reservePerPolicy;
+            sharedExactPageSlots = pageSlots;
+            return withLifecycleAwareLedger();
         }
 
         /** Experimental adaptive-16 with one selected donor at a time. */

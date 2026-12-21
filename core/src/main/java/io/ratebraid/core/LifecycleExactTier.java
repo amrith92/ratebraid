@@ -1,5 +1,6 @@
 package io.ratebraid.core;
 
+import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -15,16 +16,36 @@ final class LifecycleExactTier {
     private final int[] residues;
     private final int sets;
     private final int setMask;
+    private final SharedExactMemory pool;
+    private final int[] pages;
+    private final int logicalSize;
+    private final int sharedSets;
+    private int reclaimCursor;
     private long version;
     private final long firstSalt = ThreadLocalRandom.current().nextLong();
     private final long secondSalt = ThreadLocalRandom.current().nextLong();
 
     LifecycleExactTier(int capacity, boolean fractional) {
-        keys = new long[capacity];
-        deadlines = new long[capacity];
-        residues = fractional ? new int[capacity] : null;
-        sets = (capacity - 1) / 4 + 1;
+        this(capacity, fractional, null, capacity);
+    }
+
+    LifecycleExactTier(int capacity, boolean fractional, SharedExactMemory pool, int reserve) {
+        this.pool = pool;
+        if (pool != null && (reserve < 4 || reserve % 4 != 0 || capacity < 4)) {
+            throw new IllegalArgumentException("invalid shared exact geometry");
+        }
+        int local = pool == null ? capacity : reserve;
+        keys = new long[local];
+        deadlines = new long[local];
+        residues = fractional ? new int[local] : null;
+        sets = (local - 1) / 4 + 1;
         setMask = Integer.bitCount(sets) == 1 ? sets - 1 : -1;
+        sharedSets = pool == null ? 0 : (capacity - 1) / 4 + 1;
+        logicalSize = Math.addExact(local, Math.multiplyExact(sharedSets, 4));
+        pages = pool == null ? null : new int[(sharedSets - 1) / (pool.pageSlots / 4) + 1];
+        if (pages != null) {
+            Arrays.fill(pages, -1);
+        }
     }
 
     private int start(long key, long salt) {
@@ -34,7 +55,14 @@ final class LifecycleExactTier {
     }
 
     long starts(long key) {
-        return ((long) start(key, firstSalt) << 32) | (start(key, secondSalt) & 0xffffffffL);
+        int second;
+        if (pool == null) {
+            second = start(key, secondSalt);
+        } else {
+            long hash = PrimitiveHotCache.mix(key ^ secondSalt);
+            second = keys.length + (int) (((hash & 0xffffffffL) * sharedSets) >>> 32) * 4;
+        }
+        return ((long) start(key, firstSalt) << 32) | (second & 0xffffffffL);
     }
 
     long version() {
@@ -61,8 +89,8 @@ final class LifecycleExactTier {
     }
 
     private int findSet(long key, int start, long now, long remainder) {
-        for (int i = start; i < Math.min(start + 4, keys.length); i++) {
-            if (keys[i] == key && live(i, now, remainder)) {
+        for (int i = start; i < Math.min(start + 4, logicalSize); i++) {
+            if (key(i) == key && live(i, now, remainder)) {
                 return i;
             }
         }
@@ -80,7 +108,7 @@ final class LifecycleExactTier {
         int a = (int) (starts >>> 32);
         int b = (int) starts;
         int victim = a;
-        for (int i = a; i < Math.min(a + 4, keys.length); i++) {
+        for (int i = a; i < Math.min(a + 4, logicalSize); i++) {
             if (!live(i, now, remainder)) {
                 return i;
             }
@@ -89,7 +117,7 @@ final class LifecycleExactTier {
             }
         }
         if (b != a) {
-            for (int i = b; i < Math.min(b + 4, keys.length); i++) {
+            for (int i = b; i < Math.min(b + 4, logicalSize); i++) {
                 if (!live(i, now, remainder)) {
                     return i;
                 }
@@ -116,34 +144,96 @@ final class LifecycleExactTier {
         if (alternate == source) {
             return false;
         }
-        for (int i = alternate; i < Math.min(alternate + 4, keys.length); i++) {
+        for (int i = alternate; i < Math.min(alternate + 4, logicalSize); i++) {
             if (!live(i, now, remainder)) {
-                put(i, victimKey, deadline(slot), residue(slot));
-                return true;
+                return put(i, victimKey, deadline(slot), residue(slot));
             }
         }
         return false;
     }
 
+    private int physical(int slot) {
+        int offset = slot - keys.length;
+        int page = pages[offset >>> pool.pageShift];
+        return page < 0 ? -1 : page + (offset & pool.pageMask);
+    }
+
     long key(int slot) {
-        return keys[slot];
+        if (slot < keys.length) {
+            return keys[slot];
+        }
+        int address = physical(slot);
+        return address < 0 ? 0L : pool.keys[address];
     }
 
     long deadline(int slot) {
-        return deadlines[slot];
+        if (slot < keys.length) {
+            return deadlines[slot];
+        }
+        int address = physical(slot);
+        return address < 0 ? 0L : pool.deadlines[address];
     }
 
     int residue(int slot) {
-        return residues == null ? 0 : residues[slot];
+        if (slot < keys.length) {
+            return residues == null ? 0 : residues[slot];
+        }
+        int address = physical(slot);
+        return address < 0 ? 0 : pool.residues[address];
     }
 
-    void put(int slot, long key, long deadline, int residue) {
-        version++;
-        keys[slot] = key;
-        deadlines[slot] = deadline;
-        if (residues != null) {
-            residues[slot] = residue;
+    /** Returns false only if a new shared page could not be borrowed. */
+    boolean put(int slot, long key, long deadline, int residue) {
+        if (slot < keys.length) {
+            keys[slot] = key;
+            deadlines[slot] = deadline;
+            if (residues != null) {
+                residues[slot] = residue;
+            }
+        } else {
+            int offset = slot - keys.length;
+            int page = offset >>> pool.pageShift;
+            if (pages[page] < 0) {
+                int base = pool.borrow();
+                if (base < 0) {
+                    return false;
+                }
+                pages[page] = base;
+            }
+            int address = pages[page] + (offset & pool.pageMask);
+            pool.keys[address] = key;
+            pool.deadlines[address] = deadline;
+            pool.residues[address] = residue;
         }
+        version++;
+        return true;
+    }
+
+    /** One logical page per check, at most 64 comparisons. Called under owner lock. */
+    boolean reclaimOne(long now, long remainder) {
+        if (pages == null) {
+            return false;
+        }
+        int page = reclaimCursor;
+        reclaimCursor = (page + 1) % pages.length;
+        int base = pages[page];
+        if (base < 0) {
+            return false;
+        }
+        for (int i = base; i < base + pool.pageSlots; i++) {
+            if (less(now, remainder, pool.deadlines[i], pool.residues[i])) {
+                return false;
+            }
+        }
+        // Remove the logical address before returning cleared storage.
+        pages[page] = -1;
+        version++;
+        pool.release(base);
+        return true;
+    }
+
+    boolean underPressure() {
+        return pool != null && pool.exhausted();
     }
 
     /** Translate both representations by the same virtual-clock origin. */
@@ -154,6 +244,18 @@ final class LifecycleExactTier {
                 residues[i] = 0;
             }
             deadlines[i] = Math.max(0L, deadlines[i] - now);
+        }
+        if (pages != null) {
+            for (int base : pages) {
+                if (base >= 0) {
+                    for (int i = base; i < base + pool.pageSlots; i++) {
+                        if (pool.deadlines[i] < now) {
+                            pool.residues[i] = 0;
+                        }
+                        pool.deadlines[i] = Math.max(0L, pool.deadlines[i] - now);
+                    }
+                }
+            }
         }
     }
 }
