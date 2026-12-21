@@ -80,3 +80,13 @@ per-visit debits and exclusive execution. The models do not verify the Java
 memory model, bytecode or liveness. The disposable Java test exercises both
 route and account writers, reuse across two routes, duplicate targets,
 per-thread telemetry and independent residual drains.
+
+The additional CombiningSweep model covers the full two-slot scan with three
+callers, four logical operations (one immediately reused batch), two accounts
+and single-budget writers. A successful route debit creates an outstanding
+account debit until the key store completes. Both locks protect the outstanding
+debit, and the reply can only become visible after that store. The model also
+checks the three-decision bound. Mutations exchange the stale peek, expose the
+answer before the account store or restart the scan after each decision.
+This model uses fixed finite credits. SharedPair separately checks time
+advancement. Failed or retried physical lock acquisitions are abstracted.

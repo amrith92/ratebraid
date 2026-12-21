@@ -65,3 +65,7 @@ run Combining Combining success
 run Combining CombiningBrokenCancelClaim Ownership
 run Combining CombiningBrokenWrongClaim Ownership
 run Combining CombiningBrokenPartial Conservation
+run CombiningSweep CombiningSweepGood success
+run CombiningSweep CombiningSweepStale Ownership
+run CombiningSweep CombiningSweepEarly Atomic
+run CombiningSweep CombiningSweepRescan Bound
