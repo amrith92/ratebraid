@@ -342,3 +342,21 @@ TLC checks the bounded refill and source-debit model with negative controls for 
 refill and partial spending. The model treats each locked transition as atomic. The separate
 composition model checks ordered locking. The proofs assume trusted class selection and
 do not establish scheduler fairness or Java memory-model correctness.
+
+### Fixed-point storage and grant contention
+
+The fixed ledger stores each sketch timestamp alongside its observation epoch
+and count. The residue, when needed, remains indexed by the original cell.
+`fixedCellIndex` proves the three field indices cannot alias across cells.
+Row construction checks the product before allocation. Rebase walks the timestamp
+field only. `integralAdvance` proves that for at most one second at a whole rate
+up to one billion permits/s, the elapsed tick product is within the same cap,
+gives the exact quotient and leaves the sub-unit remainder unchanged. Fractional
+rates and larger gaps retain the general calculation.
+
+The independent schedule may pause after a failed exchange when the witness
+is still eligible. The delay uses an independent elapsed-time check bounded by
+a fixed iteration limit. It never writes the schedule or decides whether to
+admit. The next attempt uses the original admission clock. In the pinned
+schedule model the pause is a stuttering step, during which other workers and
+time can advance. No bound on real elapsed time or individual progress follows.

@@ -715,4 +715,25 @@ theorem scheduleOptimistic {h finish sample last period : Nat}
 
 #print axioms scheduleOptimistic
 
+/-- An integral per-second rate produces a whole number of nano-permits
+    per tick. The previous sub-unit remainder is unchanged. -/
+theorem integralAdvance (elapsed rate remainder : Nat)
+    (timeBound : elapsed ≤ 1000000000) (rateBound : rate ≤ 1000000000)
+    (normalized : remainder < 1000000000) :
+    (elapsed * (rate * 1000000000) + remainder) / 1000000000 = elapsed * rate ∧
+    (elapsed * (rate * 1000000000) + remainder) % 1000000000 = remainder ∧
+    elapsed * rate ≤ 1000000000000000000 := by
+  rw [← Nat.mul_assoc]
+  have bound := Nat.mul_le_mul timeBound rateBound
+  omega
+
+/-- Packing a timestamp and two observation fields cannot alias a different
+    cell or field. Rebase visits field zero only. -/
+theorem fixedCellIndex (a b i j : Nat) (hi : i < 3) (hj : j < 3) :
+    3 * a + i = 3 * b + j ↔ a = b ∧ i = j := by
+  omega
+
+#print axioms integralAdvance
+#print axioms fixedCellIndex
+
 end RatebraidFormal

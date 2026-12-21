@@ -71,12 +71,24 @@ public final class PinnedBucket {
             // Back off only after a real conflict. No credit is reserved while
             // waiting and the next attempt always samples time again.
             if (witness - now <= tolerance) {
-                int spins = ThreadLocalRandom.current().nextInt(16, 32);
-                for (int i = 0; i < spins; i++) {
-                    Thread.onSpinWait();
-                }
+                pauseAfterConflict();
             }
             observed = witness;
+        }
+    }
+
+    // A spin hint takes very different times across CPUs. Limit retries by
+    // both wall time and work. Only the admission clock can authorize a grant.
+    private static void pauseAfterConflict() {
+        long start = System.nanoTime();
+        int delay = ThreadLocalRandom.current().nextInt(768, 2048);
+        for (int n = 0; n < 128; n++) {
+            for (int i = 0; i < 8; i++) {
+                Thread.onSpinWait();
+            }
+            if (System.nanoTime() - start >= delay) {
+                break;
+            }
         }
     }
 }

@@ -25,7 +25,10 @@ final class PermitLedger {
     private long pinnedEpoch;
     final ReentrantLock lock = new ReentrantLock();
     private final double[][] debt;
-    private final long[][] fixedDebt;
+    // The three words of a fixed cell are its debt timestamp, epoch and count.
+    // Only the timestamp is rebased. Fractional residues remain indexed by cell.
+    private static final int WORDS = 3;
+    private final long[][] fixedCells;
     // Sub-nano-permit parts of each virtual timestamp, only for fractional
     // or leased rates. Sketch minima and maxima compare the pair as a unit.
     private final int[][] fixedResidues;
@@ -59,11 +62,11 @@ final class PermitLedger {
         this.hot = new PrimitiveHotCache(capacity, fractional);
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
-        this.counts = new long[depth][width];
-        this.epochs = new long[depth][width];
+        this.counts = fixed ? null : new long[depth][width];
+        this.epochs = fixed ? null : new long[depth][width];
         this.observationNanos = observationWindow.toNanos();
         this.debt = fixed ? null : new double[depth][width];
-        this.fixedDebt = fixed ? new long[depth][width] : null;
+        this.fixedCells = fixed ? new long[depth][Math.multiplyExact(width, WORDS)] : null;
         this.fixedResidues = fractional ? new int[depth][width] : null;
         this.salts = new long[depth];
         for (int i = 0; i < depth; i++) {
@@ -86,7 +89,7 @@ final class PermitLedger {
         counts = null;
         epochs = null;
         debt = null;
-        fixedDebt = null;
+        fixedCells = null;
         fixedResidues = null;
         salts = null;
     }
@@ -227,9 +230,16 @@ final class PermitLedger {
             }
         } else if (elapsed > 0) {
             long rate = Math.min(fixedRate, grant.rate());
-            long advance = FixedPointQuota.earned(elapsed, rate, fixedRemainder, FixedPointQuota.MAX + 1);
-            fixedRemainder = advance > FixedPointQuota.MAX ? 0
-                    : FixedPointQuota.remainder(elapsed, rate, fixedRemainder);
+            long advance;
+            if (elapsed <= FixedPointQuota.ONE && rate % FixedPointQuota.ONE == 0) {
+                // Up to one second at at most 10^9 permits/s fits MAX. An integral
+                // rate adds no fractional part, preserving any previous residue.
+                advance = elapsed * (rate / FixedPointQuota.ONE);
+            } else {
+                advance = FixedPointQuota.earned(elapsed, rate, fixedRemainder, FixedPointQuota.MAX + 1);
+                fixedRemainder = advance > FixedPointQuota.MAX ? 0
+                        : FixedPointQuota.remainder(elapsed, rate, fixedRemainder);
+            }
             fixedNow += advance;
         }
         if (elapsed > 0) {
@@ -246,11 +256,11 @@ final class PermitLedger {
             if (pinned) {
                 fixedPinnedTat = Math.max(0L, fixedPinnedTat - fixedNow);
             } else {
-                for (int r = 0; r < fixedDebt.length; r++) {
-                    long[] row = fixedDebt[r];
-                    for (int i = 0; i < row.length; i++) {
+                for (int r = 0; r < fixedCells.length; r++) {
+                    long[] row = fixedCells[r];
+                    for (int i = 0; i < row.length; i += WORDS) {
                         if (fixedResidues != null && row[i] < fixedNow) {
-                            fixedResidues[r][i] = 0;
+                            fixedResidues[r][i / WORDS] = 0;
                         }
                         row[i] = Math.max(0L, row[i] - fixedNow);
                     }
@@ -326,7 +336,7 @@ final class PermitLedger {
                 tat = Long.MAX_VALUE;
                 for (int row = 0; row < salts.length; row++) {
                     int cell = probe.cells[row];
-                    long candidate = fixedDebt[row][cell];
+                    long candidate = fixedCells[row][cell * WORDS];
                     int part = fixedResidues == null ? 0 : fixedResidues[row][cell];
                     if (earlier(candidate, part, tat, residue)) {
                         tat = candidate;
@@ -418,22 +428,29 @@ final class PermitLedger {
         for (int row = 0; row < salts.length; row++) {
             int cell = probe.cells[row];
             if (fixed) {
+                long[] cells = fixedCells[row];
+                int offset = cell * WORDS;
                 if (fixedResidues == null) {
-                    fixedDebt[row][cell] = Math.max(fixedDebt[row][cell], probe.fixedNextTat);
-                } else if (earlier(fixedDebt[row][cell], fixedResidues[row][cell],
+                    cells[offset] = Math.max(cells[offset], probe.fixedNextTat);
+                } else if (earlier(cells[offset], fixedResidues[row][cell],
                         probe.fixedNextTat, probe.fixedNextResidue)) {
-                    fixedDebt[row][cell] = probe.fixedNextTat;
+                    cells[offset] = probe.fixedNextTat;
                     fixedResidues[row][cell] = probe.fixedNextResidue;
                 }
+                observe(cells, offset + 1, cells, offset + 2);
             } else {
                 debt[row][cell] = Math.max(debt[row][cell], probe.nextTat);
+                observe(epochs[row], cell, counts[row], cell);
             }
-            if (epochs[row][cell] != observationEpoch) {
-                epochs[row][cell] = observationEpoch;
-                counts[row][cell] = 1;
-            } else if (counts[row][cell] != Long.MAX_VALUE) {
-                counts[row][cell]++;
-            }
+        }
+    }
+
+    private void observe(long[] times, int epoch, long[] totals, int count) {
+        if (times[epoch] != observationEpoch) {
+            times[epoch] = observationEpoch;
+            totals[count] = 1;
+        } else if (totals[count] != Long.MAX_VALUE) {
+            totals[count]++;
         }
     }
 
@@ -450,7 +467,13 @@ final class PermitLedger {
         long min = Long.MAX_VALUE;
         for (int row = 0; row < salts.length; row++) {
             int cell = index(key, row);
-            min = Math.min(min, epochs[row][cell] == observationEpoch ? counts[row][cell] : 0L);
+            if (fixed) {
+                long[] cells = fixedCells[row];
+                int offset = cell * WORDS;
+                min = Math.min(min, cells[offset + 1] == observationEpoch ? cells[offset + 2] : 0L);
+            } else {
+                min = Math.min(min, epochs[row][cell] == observationEpoch ? counts[row][cell] : 0L);
+            }
         }
         return min;
     }

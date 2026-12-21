@@ -125,3 +125,34 @@ rows the control is the previous revision. Mixed rows use the locked Ratebraid p
 JMH samples all outcomes together. A good denial result can mask higher grant latency.
 The application harness reports successful completions separately. Record CPU placement,
 JDK, both revisions and the raw data. A guest CPU set cannot establish physical exclusivity.
+
+## Paired tail and grant-heavy comparisons
+
+Build a JMH jar at `8a757381aebe80b2f96104269261f709588a33a6` and a second at
+the candidate revision with `./gradlew :benchmarks:jmhJar`. Copy both outside the
+working tree. Use a new output directory and eight distinct physical cores. Keep the
+first four on one socket. Record topology, CPU IDs, JDK, jar hashes and revisions.
+
+```bash
+python3 benchmarks/contention.py forks prior.jar candidate.jar 1,2,3,4,5,6,7,8
+python3 benchmarks/contention.py forks > summary.csv
+for engine in atomic bucket4j resilience4j; do
+  taskset -c 1-8 java -Xms512m -Xmx512m -XX:+UseSerialGC -cp candidate.jar \
+    io.ratebraid.benchmarks.ContentionBalance "$engine" > "balance-$engine.csv"
+done
+```
+
+Each of six blocks runs a fresh JVM per metric and case. Adjacent blocks reverse
+engine order. The script checks that all route-plus-account operations succeeded.
+For the independent bucket, it tests two shared routes with 90% funded calls at
+four and eight threads and a single fully funded route at eight threads. Every
+independent outcome is checked. Competitors run the same single-budget operation.
+Report median throughput, p50, p99, p99.9 and p99.99 across forks. Ratios are
+paired geometric means with exploratory 95% Student intervals in log space.
+
+The separate balance check uses one contended budget of 200 permits per 100 µs.
+It measures raw grants over a common elapsed interval, allowing the periodic
+control an additional refresh boundary. It reports the minimum and maximum
+worker grants and Jain index per second. Exclude warm-up block -1. These windows
+do not test every subinterval. A fast closed-loop p99 can hide slow individual
+workers, so review all tails and the worker distribution together.
