@@ -157,3 +157,11 @@ control an additional refresh boundary. It reports the minimum and maximum
 worker grants and Jain index per second. Exclude warm-up block -1. These windows
 do not test every subinterval. A fast closed-loop p99 can hide slow individual
 workers, so review all tails and the worker distribution together.
+
+### Locating delays in a route and account check
+
+[Route lock timing](route-wait/README.md) measures the initial route wait,
+time with both locks held, account conflicts, and unlock cost in a diagnostic JVM.
+It also runs the original jars under JMH and at fixed arrival rates. Compare
+deadlines measured from scheduled arrival with deadlines measured from call
+entry, especially on a shared host.
