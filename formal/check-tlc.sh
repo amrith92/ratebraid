@@ -72,4 +72,8 @@ run CombiningSweep CombiningSweepRescan Bound
 run SegmentedPair SegmentedPair success
 run SegmentedPair SegmentedPairBrokenSpill Stored
 run SegmentedPair SegmentedPairBrokenTime Stored
+run AdaptivePages AdaptivePages success
+run AdaptivePages AdaptivePagesSkipDebit Budget
+run AdaptivePages AdaptivePagesPublishDirty Cleared
+run AdaptivePages AdaptivePagesUseStaleHint Budget
 bash ../pool/check.sh "$jar" "$evidence/pool"

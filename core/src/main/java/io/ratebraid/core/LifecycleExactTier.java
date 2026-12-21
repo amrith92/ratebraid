@@ -31,6 +31,11 @@ final class LifecycleExactTier {
     }
 
     LifecycleExactTier(int capacity, boolean fractional, SharedExactMemory pool, int reserve) {
+        this(capacity, fractional, pool, reserve, null);
+    }
+
+    LifecycleExactTier(int capacity, boolean fractional, SharedExactMemory pool, int reserve,
+                       SharedExactMemory.PageBudget budget) {
         this.pool = pool;
         if (pool != null && (reserve < 4 || reserve % 4 != 0 || capacity < 4)) {
             throw new IllegalArgumentException("invalid shared exact geometry");
@@ -44,7 +49,8 @@ final class LifecycleExactTier {
         sharedSets = pool == null ? 0 : (capacity - 1) / 4 + 1;
         logicalSize = Math.addExact(local, Math.multiplyExact(sharedSets, 4));
         pages = pool == null ? null : new int[(sharedSets - 1) / (pool.pageSlots / 4) + 1];
-        segments = pool == null || pool.links == null ? null : new SegmentedExactTier(pool, pages, capacity);
+        segments = pool == null || pool.links == null ? null
+                : new SegmentedExactTier(pool, pages, capacity, budget);
         if (pages != null) {
             Arrays.fill(pages, -1);
         }
@@ -84,6 +90,13 @@ final class LifecycleExactTier {
     }
 
     int find(long key, long starts, long now, long remainder) {
+        int position = locate(key, starts, now, remainder);
+        return position >= 0 && (position < keys.length || live(position, now, remainder)) ? position : -1;
+    }
+
+    // Caller holds the stripe through prepare and commit. Retain the
+    // position of a recovered shared record for replacement only.
+    int locate(long key, long starts, long now, long remainder) {
         int a = (int) (starts >>> 32);
         int b = (int) starts;
         int slot = findSet(key, a, now, remainder);
@@ -92,9 +105,7 @@ final class LifecycleExactTier {
         }
         if (slot < 0 && segments != null) {
             int index = segments.lookup(key);
-            if (index >= 0 && live(keys.length + index, now, remainder)) {
-                return keys.length + index;
-            }
+            return index >= 0 ? keys.length + index : index;
         }
         return slot;
     }
@@ -103,26 +114,44 @@ final class LifecycleExactTier {
         return segments != null;
     }
 
-    /** Compaction can invalidate even a prepared hit. Always re-resolve under the owner lock. */
     boolean commitSegmented(long key, long starts, long next, int residue, long now, long remainder) {
+        return commitPrepared(key, starts, next, residue, now, remainder, version,
+                locate(key, starts, now, remainder));
+    }
+
+    boolean commitPrepared(long key, long starts, long next, int residue, long now, long remainder,
+                           long preparedVersion, int position) {
+        // Earlier targets may have moved the tail, changed a chain or
+        // refreshed an expired key. Reuse is limited to this transaction.
+        if (preparedVersion != version) {
+            position = locate(key, starts, now, remainder);
+        }
+        if (position >= 0) {
+            return put(position, key, next, residue);
+        }
         int a = (int) (starts >>> 32);
         int b = (int) starts;
-        int slot = findSet(key, a, now, remainder);
-        if (slot < 0 && a != b) {
-            slot = findSet(key, b, now, remainder);
+        int free = recovered(a, now, remainder);
+        if (free < 0 && a != b) {
+            free = recovered(b, now, remainder);
         }
-        if (slot >= 0) {
-            return put(slot, key, next, residue);
+        if (free >= 0) {
+            return put(free, key, next, residue);
         }
-        int index = segments.lookup(key);
-        if (index >= 0) {
-            return put(keys.length + index, key, next, residue);
+        // A failed append can still compact the prefix.
+        version++;
+        return segments.append(key, next, residue, now, remainder, ~position);
+    }
+
+    // Segmented private reserves consist entirely of full four-way sets.
+    private int recovered(int start, long now, long remainder) {
+        for (int slot = start; slot < start + 4; slot++) {
+            long deadline = deadlines[slot];
+            if (deadline < now || deadline == now && (residues == null || residues[slot] <= remainder)) {
+                return slot;
+            }
         }
-        slot = selectAbsent(starts, now, remainder);
-        if (!live(slot, now, remainder)) {
-            return put(slot, key, next, residue);
-        }
-        return segments.append(key, next, residue, now, remainder);
+        return -1;
     }
 
     int liveSharedSlots(long now, long remainder) {
@@ -252,6 +281,9 @@ final class LifecycleExactTier {
                 pages[page] = base;
             }
             int address = pages[page] + (offset & pool.pageMask);
+            if (segments != null) {
+                segments.written(deadline);
+            }
             pool.keys[address] = key;
             pool.deadlines[address] = deadline;
             pool.residues[address] = residue;
@@ -263,6 +295,7 @@ final class LifecycleExactTier {
     /** One logical page per check, at most 64 comparisons. Called under owner lock. */
     boolean reclaimOne(long now, long remainder) {
         if (segments != null) {
+            version++;
             return segments.sweep(now, remainder, pool.pageSlots);
         }
         if (pages == null) {
@@ -287,12 +320,15 @@ final class LifecycleExactTier {
     }
 
     boolean underPressure() {
-        return pool != null && pool.exhausted();
+        return segments != null ? segments.underPressure() : pool != null && pool.exhausted();
     }
 
     /** Translate both representations by the same virtual-clock origin. */
     void rebase(long now) {
         version++;
+        if (segments != null) {
+            segments.rebase(now);
+        }
         for (int i = 0; i < deadlines.length; i++) {
             if (deadlines[i] < now && residues != null) {
                 residues[i] = 0;

@@ -52,6 +52,7 @@ public final class RatebraidLimiter {
     private final boolean pinnedRejection;
     private final SharedExactMemory sharedExact;
     private final int reservedExactSlots;
+    private final boolean adaptiveSegments;
     private final AtomicReferenceArray<PoolOwner> poolOwners;
     private final AtomicInteger poolMaintenanceCursor;
     // An elided parent is a virtual envelope, not an independently spendable
@@ -92,6 +93,7 @@ public final class RatebraidLimiter {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
         reservedExactSlots = builder.reservedExactSlots;
+        adaptiveSegments = builder.adaptiveSegments;
         int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
         if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
                 || reservedExactSlots % (poolStripes * 4) != 0)) {
@@ -107,6 +109,9 @@ public final class RatebraidLimiter {
         sharedExact = builder.sharedExactSlots == 0 ? null
                 : new SharedExactMemory(builder.sharedExactSlots, builder.sharedExactPageSlots,
                         builder.segmented);
+        if (adaptiveSegments && capacity % sharedExact.pageSlots != 0) {
+            throw new IllegalArgumentException("adaptive policy capacity must align with page size");
+        }
         poolMaintenanceCursor = sharedExact == null ? null : new AtomicInteger();
         poolOwners = sharedExact == null ? null
                 : new AtomicReferenceArray<>(Math.multiplyExact(maxPolicies, poolStripes));
@@ -1229,14 +1234,20 @@ public final class RatebraidLimiter {
 
         private PermitLedger[] createShards() {
             PermitLedger[] result = new PermitLedger[stripeCount];
+            var pages = owner.adaptiveSegments
+                    ? new SharedExactMemory.PageBudget(owner.capacity / owner.sharedExact.pageSlots) : null;
             for (int i = 0; i < stripeCount; i++) {
                 int shardCapacity = owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
+                if (pages != null) {
+                    // The directory has headroom, the physical budget does not.
+                    shardCapacity = Math.min(Character.MAX_VALUE, Math.min(owner.capacity, 2 * shardCapacity));
+                }
                 int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
                 result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
                         owner.observationWindow, owner.conservationLedger,
                         fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
                         owner.lifecycleAwareLedger, owner.sharedExact,
-                        owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount);
+                        owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount, pages);
                 if (owner.sharedExact != null) {
                     owner.poolOwners.set(order * stripeCount + i, new PoolOwner(result[i], fixedStatic));
                 }
@@ -1554,6 +1565,7 @@ public final class RatebraidLimiter {
         private boolean pinnedRejection;
         private boolean lifecycleAwareLedger;
         private boolean segmented;
+        private boolean adaptiveSegments;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1630,6 +1642,7 @@ public final class RatebraidLimiter {
                 throw new IllegalArgumentException("shared and reserved slots must be positive");
             }
             segmented = false;
+            adaptiveSegments = false;
             sharedExactSlots = sharedSlots;
             reservedExactSlots = reservePerPolicy;
             sharedExactPageSlots = pageSlots;
@@ -1644,6 +1657,18 @@ public final class RatebraidLimiter {
         public Builder withSegmentedExactMemory(int sharedSlots, int reservePerPolicy, int pageSlots) {
             withSharedExactMemory(sharedSlots, reservePerPolicy, pageSlots);
             segmented = true;
+            return this;
+        }
+
+        /**
+         * Share the policy page budget across its stripes. A stripe can grow
+         * to twice its nominal size (up to 65535 slots) from unused headroom.
+         * Shard capacity is the policy-wide borrowed slot ceiling and must
+         * align with the page size. The arena and private reserves stay fixed.
+         */
+        public Builder withAdaptiveSegmentedExactMemory(int sharedSlots, int reservePerPolicy, int pageSlots) {
+            withSegmentedExactMemory(sharedSlots, reservePerPolicy, pageSlots);
+            adaptiveSegments = true;
             return this;
         }
 

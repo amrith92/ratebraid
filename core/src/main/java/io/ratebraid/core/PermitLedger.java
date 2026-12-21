@@ -63,11 +63,12 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware) {
-        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, null, capacity);
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, null, capacity, null);
     }
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
-                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve) {
+                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
+                 SharedExactMemory.PageBudget budget) {
         if (lifecycleAware && !fixed) {
             throw new IllegalArgumentException("lifecycle requires fixed-point accounting");
         }
@@ -75,7 +76,7 @@ final class PermitLedger {
         this.pinned = false;
         this.pinnedSpins = 0;
         this.hot = lifecycleAware ? null : new PrimitiveHotCache(capacity, fractional);
-        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve) : null;
+        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve, budget) : null;
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = fixed ? null : new long[depth][width];
@@ -418,8 +419,9 @@ final class PermitLedger {
                 probe.lifecycleVersion = lifecycle.version();
             }
             int slot = lifecycle == null ? hot.find(key)
-                    : lifecycle.find(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
-            if (slot >= 0) {
+                    : lifecycle.locate(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
+            if (slot >= 0 && (lifecycle == null || !lifecycle.segmented()
+                    || lifecycle.live(slot, fixedNow, fixedRemainder))) {
                 tat = lifecycle == null ? hot.fixedTat(slot) : lifecycle.deadline(slot);
                 residue = lifecycle == null ? hot.residue(slot) : lifecycle.residue(slot);
                 if (lifecycle == null) {
@@ -565,7 +567,8 @@ final class PermitLedger {
         long next = probe.fixedNextTat;
         int residue = probe.fixedNextResidue;
         if (lifecycle.segmented()) {
-            if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
+            if (!lifecycle.commitPrepared(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder,
+                    probe.lifecycleVersion, probe.slot)) {
                 spill(key, next, residue);
             }
             return;

@@ -1440,5 +1440,38 @@ theorem segmentedPairAbort (localCredit held donor spent issued : Nat)
 #print axioms segmentedPairCommit
 #print axioms segmentedPairAbort
 
+/-- Transfer one page to this stripe, keeping sibling stripes and other
+    policies fixed. The two serialized checks protect independent limits. -/
+theorem borrowAdaptivePage (stripe siblings others remaining free cap arena : Nat)
+    (policy : stripe + siblings + remaining = cap)
+    (pool : stripe + siblings + others + free = arena)
+    (available : 0 < free) (eligible : 0 < remaining) :
+    stripe + 1 + siblings + (remaining - 1) = cap ∧
+    stripe + 1 + siblings + others + (free - 1) = arena ∧
+    stripe + 1 + siblings ≤ cap := by omega
+
+theorem refundAdaptivePage (stripe siblings others remaining free cap arena : Nat)
+    (policy : stripe + siblings + remaining = cap)
+    (pool : stripe + siblings + others + free = arena)
+    (owned : 0 < stripe) :
+    stripe - 1 + siblings + (remaining + 1) = cap ∧
+    stripe - 1 + siblings + others + (free + 1) = arena := by omega
+
+/-- A lower bound on whole deadlines survives translation and saturation.
+    Strict inequality leaves the fractional equality case to the slow path. -/
+theorem noRecoveryBeforeFloor (floor deadline origin now : Nat)
+    (bound : floor ≤ deadline) (skip : now < floor - origin) :
+    now < deadline - origin := by omega
+
+/-- Compaction moves indices but adds no keys. A miss with room before
+    compaction still has room afterwards, without another chain walk. -/
+theorem preparedChainRoom (depth removed : Nat) (room : depth < 32) :
+    depth - removed + 1 ≤ 32 := by omega
+
+#print axioms borrowAdaptivePage
+#print axioms refundAdaptivePage
+#print axioms noRecoveryBeforeFloor
+#print axioms preparedChainRoom
+
 end Synchronization
 end RatebraidFormal

@@ -54,11 +54,39 @@ final class SharedExactMemory {
         return available;
     }
 
-    synchronized int borrow() {
-        return available == 0 ? -1 : free[--available];
+    // Shared by all stripes of one policy. Writes are serialized with the
+    // arena free list. A stale pressure hint can only defer an allocation.
+    static final class PageBudget {
+        private volatile int remaining;
+
+        PageBudget(int pages) {
+            remaining = pages;
+        }
+
+        boolean exhausted() {
+            return remaining == 0;
+        }
+    }
+
+    int borrow() {
+        return borrow(null);
+    }
+
+    synchronized int borrow(PageBudget budget) {
+        if (available == 0 || budget != null && budget.exhausted()) {
+            return -1;
+        }
+        if (budget != null) {
+            budget.remaining--;
+        }
+        return free[--available];
     }
 
     void release(int base) {
+        release(base, null);
+    }
+
+    void release(int base, PageBudget budget) {
         Arrays.fill(keys, base, base + pageSlots, 0L);
         Arrays.fill(deadlines, base, base + pageSlots, 0L);
         Arrays.fill(residues, base, base + pageSlots, 0);
@@ -67,6 +95,9 @@ final class SharedExactMemory {
         }
         synchronized (this) {
             free[available++] = base;
+            if (budget != null) {
+                budget.remaining++;
+            }
         }
     }
 }
