@@ -79,6 +79,25 @@ jobs:
           audited.update(re.findall(r"'Lifecycle\.(\w+)' does not depend on any axioms", log))
           assert audited == expected and expected, (expected-audited, audited-expected)
           PYTHON
+      - name: Check shared-memory proof and kernel axioms
+        working-directory: formal/lean
+        run: |
+          set -euo pipefail
+          if grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' ../pool/SharedMemory.lean; then exit 1; fi
+          lake env lean -DwarningAsError=true ../pool/SharedMemory.lean | tee ../evidence/SharedMemory.log
+          python3 - <<'PYTHON'
+          import pathlib, re
+          source = pathlib.Path("../pool/SharedMemory.lean").read_text()
+          log = pathlib.Path("../evidence/SharedMemory.log").read_text()
+          expected = set(re.findall(r"^theorem (\w+)", source, re.M))
+          audited = set()
+          approved = {"propext", "Classical.choice", "Quot.sound"}
+          for name, deps in re.findall(r"'SharedMemory\.(\w+)' depends on axioms: \[([^\]]*)\]", log):
+              audited.add(name)
+              assert {a.strip() for a in deps.split(",") if a.strip()} <= approved, (name, deps)
+          audited.update(re.findall(r"'SharedMemory\.(\w+)' does not depend on any axioms", log))
+          assert audited == expected and expected, (expected-audited, audited-expected)
+          PYTHON
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -110,6 +129,8 @@ jobs:
         run: bash formal/check-tlc.sh "$RUNNER_TEMP/tla2tools.jar"
       - name: Check lifecycle hybrid and broken spill mutation
         run: bash formal/hybrid/check-tlc.sh "$RUNNER_TEMP/tla2tools.jar"
+      - name: Check shared-memory conservation and isolation mutations
+        run: bash formal/pool/check.sh "$RUNNER_TEMP/tla2tools.jar"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

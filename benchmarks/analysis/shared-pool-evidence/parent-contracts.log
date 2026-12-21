@@ -1,0 +1,3 @@
+fractional/randomized attempts=1000000 grants=410348 unsafe=0
+concurrent attempts=40000 grants=41 unsafe=0
+Lifecycle hybrid migration, expiry, atomicity, rebase and configuration contracts passed

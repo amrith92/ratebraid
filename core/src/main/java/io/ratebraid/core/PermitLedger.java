@@ -51,6 +51,7 @@ final class PermitLedger {
     private long fixedRate;
     private long fixedCap;
     private long fixedRemainder;
+    private int poolChecks;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed, boolean fractional) {
         this(capacity, depth, width, observationWindow, fixed, fractional, false);
@@ -58,6 +59,11 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware) {
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, null, capacity);
+    }
+
+    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
+                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve) {
         if (lifecycleAware && !fixed) {
             throw new IllegalArgumentException("lifecycle requires fixed-point accounting");
         }
@@ -65,7 +71,7 @@ final class PermitLedger {
         this.pinned = false;
         this.pinnedSpins = 0;
         this.hot = lifecycleAware ? null : new PrimitiveHotCache(capacity, fractional);
-        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional) : null;
+        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve) : null;
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = new long[depth][width];
@@ -203,6 +209,10 @@ final class PermitLedger {
      * possible outstanding debt), and rebase before any addition can overflow.
      */
     void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt) {
+        advanceFixed(now, grant, coldStartDebt, true);
+    }
+
+    private void advanceFixed(long now, FixedPointQuota.Grant grant, long coldStartDebt, boolean autoReclaim) {
         if ((!initialized || previousGeneration != grant.generation()) && !pinned
                 && fixedResidues == null && grant.rate() % FixedPointQuota.ONE != 0) {
             throw new IllegalStateException("fractional grant requires residue storage");
@@ -277,6 +287,18 @@ final class PermitLedger {
         fixedRate = grant.rate();
         fixedCap = grant.cap();
         previousGeneration = grant.generation();
+        if (autoReclaim && lifecycle != null && lifecycle.underPressure() && (++poolChecks & 63) == 0) {
+            lifecycle.reclaimOne(fixedNow, fixedRemainder);
+        }
+    }
+
+    /** Explicit maintenance in the same monotonic time domain as admission. */
+    boolean reclaimSharedPage(long now, FixedPointQuota.Grant grant) {
+        if (!initialized || lifecycle == null) {
+            return false;
+        }
+        advanceFixed(effectiveNow(now), grant, 0L, false);
+        return lifecycle.reclaimOne(fixedNow, fixedRemainder);
     }
 
     private static boolean earlier(long time, int residue, long other, long otherResidue) {
@@ -462,7 +484,9 @@ final class PermitLedger {
         // Snapshot preparation may have seen an entry subsequently displaced by
         // another distinct target of this transaction. Its prepared deadline is
         // still a conservative upper bound on that key's true committed debt.
-        lifecycle.put(slot, key, next, residue);
+        if (!lifecycle.put(slot, key, next, residue)) {
+            spill(key, next, residue);
+        }
     }
 
     private void spill(long key, long next, int residue) {

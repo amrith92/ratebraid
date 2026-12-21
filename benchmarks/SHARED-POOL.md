@@ -1,0 +1,101 @@
+# Shared bounded exact memory (experimental)
+
+This opt-in is stacked on the lifecycle-aware fixed-point ledger:
+
+```java
+var limiter = RatebraidLimiter.builder()
+    .withPolicies(List.of())
+    .withSketch(4, 2048)
+    .withShardCapacity(65_536) // virtual shared address space per keyed policy
+    .withSharedExactMemory(81_920, 2_048, 16) // total arena slots, reserve/policy, page size
+    .build();
+```
+
+A physical arena is preallocated once. Each stripe gets a nonborrowable
+private tier and a bounded directory of *logical* shared pages. One
+candidate set is in its private reserve and the other is in its virtual
+shared address space. On a committed insertion, an unmapped page can
+borrow if the arena has space. Otherwise the ordinary conservative
+overflow path preserves debt. An exact hit does not enter the arena
+monitor. The free list uses a short monitor only for page borrow and
+release; no path acquires a policy lock while holding that monitor.
+There is no wait-free latency claim.
+
+Each policy retains its own sketch, counters, epochs, salt and quota.
+The pool always supports fractional residues; private reserves only
+allocate them for fractional rates. The current mode is static
+fixed-point only, and rejects leased quotas and escrow. The reserve
+must be a positive multiple of four slots times the stripe count.
+Actual effective exact occupancy depends on placement and collisions.
+The default page size is 64; smaller powers of two down to four allow
+a fragmentation/synchronization trade-off.
+
+For idle stripes, call periodically from a maintenance executor:
+
+```java
+int released = limiter.reclaimSharedExactMemory(System.nanoTime(), 1024);
+```
+
+Use **the same monotonic time domain** as the admission calls; replay
+drivers pass virtual time, never wall-clock time. This visits at most
+the supplied number of registry positions and skips contended owners;
+each successful lock checks one logical page, plus the existing
+clock-advance/rebase cost. Active stripes opportunistically check a
+page every 64 clock advances while the pool is exhausted. Only
+completely recovered pages are reissued. A scheduler can sweep fewer
+positions more often; no background thread is created by the limiter.
+Arena capacity never shrinks to the GC. Maintenance and rebase time
+must be included in production latency and resource budgets.
+
+The payload bound is 20 times total shared slots (8-byte key, 8-byte
+deadline, 4-byte fraction), plus 4 bytes per physical page in the free
+list, private payload of 16 or 20 bytes per slot, the bounded directory
+(4 bytes per logical page per stripe), and policy-local sketch arrays.
+Include object/array headers, owner registry, locks and metadata in
+actual graphs. The static max-policy count bounds all per-policy
+allocations. This does not bound other application or JVM memory.
+No live debt crosses policy namespaces, but borrowers can exhaust the
+surplus and induce conservative denials. Isolation is storage
+ownership and quota safety, not guaranteed goodput.
+
+## Benchmark
+
+`SharedPoolReplay` uses eight keyed policies and a scalar root. Each
+request enforces four independent constraints atomically: root, a
+route-specific long-recovery identity, a device and a tenant. Six
+routes have the same independent quota; a low-volume sixth route
+is measured as a protected cohort, not privileged to borrow. Three
+12-second phases at 10k offers/s are separated by 70 seconds with
+no admissions. Skew rotates the busy route; balanced distributes
+requests across five routes. Explicit maintenance uses the replay
+clock at phase boundaries. Two disjoint exact oracles respectively
+audit actual grants and independently admit all offers, avoiding
+attributing false denials to true capacity violations.
+
+The fixed hybrid uses 12,288 exact slots per policy, the pool uses
+81,920 global shared slots and 2,048 private slots per policy
+(98,304 total exact slots). Page directories and the pool's residue
+array mean **equal slot counts are not identical memory footprints**.
+The half-arena configuration uses half the borrowed slots. All
+hybrids keep width 2,048 per policy and four sketch rows. Bucket4j
+with Caffeine recovery-based expiry and a test-and-commit wrapper
+represents a practical Java composition; a dynamic primitive
+scan/shrink ledger is a research baseline.
+
+```sh
+./gradlew :benchmarks:jmhJar
+python3 benchmarks/shared-pool-matrix.py path/to/jmh.jar path/to/agent.jar results --seeds 82,83,84,85,86
+```
+
+The graph agent is `ArchetypeFootprintAgent`; build a premain JAR
+as described in ARCHETYPES.md. Each timing fork warms with an entire
+new workload, then constructs another gate. Graph and timing are
+separate JVMs. All timing includes admitted and denied calls.
+The new density metric is **live keyed obligations per MiB**:
+outstanding debts in the independently audited actual-grant history
+divided by reachable gate graph bytes in the same graph fork. It
+does not claim every obligation is represented exactly, and must be
+read alongside aggregate and protected-cohort utility. Lower
+utility makes a raw latency ranking misleading. Maintenance time is
+reported separately. These virtual-time single-owner results are
+not dedicated hardware or end-to-end HTTP latency.

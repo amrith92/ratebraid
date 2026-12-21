@@ -1,0 +1,27 @@
+Base source 68729abbe5b85d19a7822bafa9e92dd473141831 (PR #38)
+Shared host; CPU 2 taskset pin, Serial GC, OpenJDK 21, ECJ Java 17 source target
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+Final source hashes:
+f1c9054ce4b0dc71584d51fc99b0bed73a3ab10b8f2c179e1e905d6ab4fc34db  core/src/main/java/io/ratebraid/core/SharedExactMemory.java
+051ace28812cf440fac44b6e364e0e294ee8b29fac586a24496689f20d93d468  core/src/main/java/io/ratebraid/core/LifecycleExactTier.java
+a63e7c4d4e23b84b076c77140eebef01313f606177ca5c5612a2b26d0e5ac885  core/src/main/java/io/ratebraid/core/PermitLedger.java
+0ce506cdb938f32df0ff077e5f25830943701fde7d2fc7ab4ddcc16b0ab973d0  core/src/main/java/io/ratebraid/core/RatebraidLimiter.java
+d38356e23d272b083198e13b657ff5100fb514aa0ae26aac91840142d351947f  benchmarks/src/jmh/java/io/ratebraid/benchmarks/SharedPoolReplay.java
+56645fb3ff67e6e5d26eeaae604fd1ff7d85855edd7b3d7859b86f127ddc1db2  formal/pool/Pool.tla
+ff98b02727a4bab1640564cc3f536b4c7b0b4c0c04750c3dbecb33d7be936974  formal/pool/SharedMemory.lean
+Initial static 64-page source hashes (first pressure matrix):
+9565168b0c49162746c1d80f30bd06b479bb68fb15714cb918a1449c19a4e76f  LifecycleExactTier.java
+a63e7c4d4e23b84b076c77140eebef01313f606177ca5c5612a2b26d0e5ac885  PermitLedger.java
+923d5a97eed3e80a32f293058e08d387260df1c6ed259e6d5a97d4df43aac8a6  RatebraidLimiter.java
+663cfd5f5d179cd037e25e2dd5d8c6cca14d43ab5762c6f2cf1b0dd13e9813d0  SharedExactMemory.java
+17198ce166285aa2918b5ffd60774576f3e340098ff486053a8e346323fef1ff  SharedPoolReplay.java
+Dependency hashes:
+6cd5536842973be991f27cc5adcbcaf3bf94a8d542a4a7d28aa82ef6e9d7924e  deps/bucket4j_jdk17-core-8.14.0.jar
+c74a6c72221dfb76eb92f2bb40108ea561a7da2f315dc3b1e64afa8f077f210c  deps/caffeine-3.2.2.jar
+05cc22a24e7982970f63a405fc6c820bc80b806f27f3c5a6236fc475f8f7152b  deps/ecj-3.40.0.jar
+1467931448a0817696ae2805b7b8b20bfb082652bf9c4efaed528930dc49389b  deps/snakeyaml-2.2.jar
+f1ca151aa3feac2be49a9714cdf6289e7f8bfdb715b287c9669201dc515a6cee  footprint-agent.jar
+model name	: INTEL(R) XEON(R) PLATINUM 8573C
+Cpus_allowed_list:	0-8

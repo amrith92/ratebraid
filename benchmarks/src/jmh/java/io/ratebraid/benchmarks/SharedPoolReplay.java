@@ -1,0 +1,176 @@
+package io.ratebraid.benchmarks;
+
+import io.ratebraid.core.RatebraidLimiter;
+import io.ratebraid.core.policy.LimitPolicy;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.SplittableRandom;
+
+import static io.ratebraid.benchmarks.ArchetypeReplay.*;
+
+/** Variable policy cardinality with 4 independently enforced budgets per admission. */
+public final class SharedPoolReplay {
+    private static final long SECOND = 1_000_000_000L;
+    private static final int KEYED = 8;
+    private static final int WIDTH = 2048;
+    private static final int FIXED = 12288;
+    private static final int RESERVE = 2048;
+    private static final int SHARED = (FIXED - RESERVE) * KEYED;
+    private static final int LOGICAL = 65536;
+    private static final int RATE = 10_000;
+    private static final int COUNT = 120_000;
+
+
+    static Scenario scenario() {
+        Limit[] limits = new Limit[KEYED + 1];
+        limits[0] = p("root", RATE, RATE);
+        for (int i = 1; i <= 6; i++) {
+            limits[i] = new Limit("route-" + i, 64 * SECOND, 1, false);
+        }
+        limits[7] = k("device", 20, 40);
+        limits[8] = k("tenant", 100, 200);
+        return new Scenario("shared-pool", RATE, 1, limits);
+    }
+
+    static final class Hybrid implements Gate {
+        final RatebraidLimiter limiter;
+        final RatebraidLimiter.AdmissionBatch batch;
+        final RatebraidLimiter.Budget[] budgets;
+        final int maintenance;
+        Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots) {
+            maintenance = 32 * LOGICAL / pageSlots;
+            var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, WIDTH)
+                    .withShardCapacity(pooled ? LOGICAL : FIXED).withLifecycleAwareLedger();
+            if (pooled) {
+                builder.withSharedExactMemory(sharedSlots, RESERVE, pageSlots);
+            }
+            limiter = builder.build();
+            batch = limiter.newBatch();
+            budgets = new RatebraidLimiter.Budget[s.limits().length];
+            for (int i = 0; i < budgets.length; i++) {
+                Limit l = s.limits()[i];
+                var policy = new LimitPolicy(l.name(), l.rate(), l.burst(), 60);
+                budgets[i] = l.pinned() ? limiter.bindPinned(policy, 1) : limiter.bind(policy);
+            }
+        }
+        public boolean admit(Request r) {
+            for (int i = 0; i < r.keys.length; i++) {
+                if (r.keys[i] != 0) {
+                    batch.add(budgets[i], r.keys[i]);
+                }
+            }
+            return batch.checkNanos(r.time) == 0;
+        }
+        int maintain(long now) {
+            return limiter.reclaimSharedExactMemory(now, maintenance);
+        }
+        int free() {
+            return limiter.availableSharedExactPages();
+        }
+    }
+
+    static void run(String engine, String shape, long seed, boolean footprint, boolean emit) throws Exception {
+        Scenario s = scenario();
+        Gate gate = switch (engine) {
+            case "shared" -> new Hybrid(s, true, SHARED, 64);
+            case "shared-16" -> new Hybrid(s, true, SHARED, 16);
+            case "shared-4" -> new Hybrid(s, true, SHARED, 4);
+            case "shared-half" -> new Hybrid(s, true, SHARED / 2, 64);
+            case "isolated" -> new Hybrid(s, false, 0, 64);
+            case "bucket4j" -> new Buckets(s);
+            case "exact" -> new PrimitiveExact(s, false, 0, new Lifecycle(), true);
+            default -> throw new IllegalArgumentException(engine);
+        };
+        var actual = new Oracle(s, false);
+        var ideal = new Oracle(s, false);
+        var rng = new SplittableRandom(seed);
+        int count = shape.startsWith("nominal-") ? 24_000 : COUNT;
+        var r = new Request(KEYED + 1);
+        if (emit) {
+            System.out.println("engine,shape,seed,phase,offers,grants,oracle,protectedGrants,protectedOracle,"
+                    + "legalDenials,unsafe,admittedConstraints,oracleConstraints,reachableBytes,p99ns,p999ns,"
+                    + "maintenanceNs,releasedPages,freePages,liveDebts,idealLiveDebts");
+        }
+        for (int phase = 0; phase < 3; phase++) {
+            // The quiet gap is longer than every recovery horizon. There is no
+            // fake admission in the idle owners; maintenance uses the same clock.
+            long start = SECOND + phase * 82L * SECOND;
+            long m0 = System.nanoTime();
+            int released = gate instanceof Hybrid h ? h.maintain(start) : 0;
+            long maintenance = System.nanoTime() - m0;
+            long grants = 0, oracle = 0, protectedGrants = 0, protectedOracle = 0, denied = 0, unsafe = 0;
+            long[] nanos = footprint ? null : new long[count];
+            for (int i = 0; i < count; i++) {
+                Arrays.fill(r.keys, 0L);
+                r.keys[0] = 1;
+                r.time = start + i * SECOND / RATE;
+                boolean protectedRoute = rng.nextInt(20) == 0;
+                int route = protectedRoute ? 6 : shape.endsWith("balanced") ? 1 + rng.nextInt(5)
+                        : rng.nextInt(20) == 0 ? 1 + rng.nextInt(5) : 1 + phase;
+                // Same numeric identity appears in distinct policy namespaces;
+                // a few repeated requests exercise actual debt rejection.
+                long id = i > 0 && i % 20 == 0 ? i : i + 1L;
+                r.keys[route] = key(id);
+                r.keys[7] = key(1 + id % 4096);
+                r.keys[8] = key(1 + id % 512);
+                boolean legal = actual.eligible(r);
+                if (ideal.eligible(r)) {
+                    ideal.commit(r);
+                    oracle++;
+                    if (protectedRoute) {
+                        protectedOracle++;
+                    }
+                }
+                long t0 = footprint ? 0 : System.nanoTime();
+                boolean granted = gate.admit(r);
+                if (!footprint) {
+                    nanos[i] = System.nanoTime() - t0;
+                }
+                if (granted) {
+                    if (!legal) {
+                        unsafe++;
+                    } else {
+                        actual.commit(r);
+                    }
+                    grants++;
+                    if (protectedRoute) {
+                        protectedGrants++;
+                    }
+                } else if (legal) {
+                    denied++;
+                }
+            }
+            long bytes = 0;
+            long p99 = 0;
+            long p999 = 0;
+            if (footprint) {
+                var graph = new ArchetypeFootprint.Graph();
+                graph.walk(gate);
+                bytes = graph.bytes;
+            } else {
+                Arrays.sort(nanos);
+                p99 = DynamicCardinality.quantile(nanos, .99);
+                p999 = DynamicCardinality.quantile(nanos, .999);
+            }
+            int free = gate instanceof Hybrid h ? h.free() : -1;
+            if (emit) {
+                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                        engine, shape, seed, phase, count, grants, oracle, protectedGrants, protectedOracle,
+                        denied, unsafe, grants * 4, oracle * 4, bytes, p99, p999, maintenance, released, free,
+                        DynamicCardinality.indebted(actual, r.time), DynamicCardinality.indebted(ideal, r.time));
+            }
+            if (unsafe != 0) {
+                throw new AssertionError("unsafe grant " + engine + " " + unsafe);
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        boolean graph = args[3].equals("graph");
+        if (!graph) {
+            run(args[0], args[1], -1, false, false);
+        }
+        run(args[0], args[1], Long.parseLong(args[2]), graph, true);
+    }
+}
