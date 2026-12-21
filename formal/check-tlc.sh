@@ -53,3 +53,7 @@ run Exhaustion Exhaustion success
 run Exhaustion ExhaustionBrokenIncludeEnd Safe
 run Exhaustion ExhaustionBrokenSkipPeer Safe
 run Exhaustion ExhaustionBrokenDropResidue Safe
+run PairOwnership PairOwnership success
+run PairOwnership PairOwnershipBrokenEarlyRate Envelope
+run PairOwnership PairOwnershipBrokenCopyCredit Conservation
+run PairOwnership PairOwnershipBrokenDebitDenied Atomic

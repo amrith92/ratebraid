@@ -4,6 +4,7 @@ import io.ratebraid.core.policy.LimitPolicy;
 
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
@@ -18,6 +19,7 @@ public final class PairStudy {
     private final RatebraidLimiter.Budget route;
     private final RatebraidLimiter.Budget account;
     private final boolean shared;
+    private final boolean async;
     private final boolean skewed;
     private final boolean bursty;
     private final boolean attack;
@@ -33,8 +35,10 @@ public final class PairStudy {
         var b = RatebraidLimiter.builder().withConservationLedger().withPolicies(List.of())
                 .withEscrowClock(clock).withShardCapacity(65_536);
         shared = engine.equals("shared");
+        async = engine.equals("async");
         switch (engine) {
             case "shared" -> { }
+            case "async" -> b.withAsyncPairEscrow(N);
             case "generic" -> b.withIncrementalEscrow(N);
             case "certified" -> b.withCertifiedPairEscrow(N);
             case "pair" -> b.withIncrementalPairEscrow(N);
@@ -116,6 +120,13 @@ public final class PairStudy {
         var times = new long[N];
         var errors = new Throwable[N];
         var before = shared ? null : limiter.escrowStats();
+        var scheduler = async ? Executors.newSingleThreadScheduledExecutor(r -> {
+            var thread = new Thread(r, "ownership");
+            thread.setDaemon(true);
+            return thread;
+        }) : null;
+        var maintenance = async ? scheduler.scheduleWithFixedDelay(limiter::rebalancePairEscrow,
+                1, 1, TimeUnit.MILLISECONDS) : null;
         for (int i = 0; i < N; i++) {
             int w = i;
             threads[i] = new Thread(() -> {
@@ -168,6 +179,11 @@ public final class PairStudy {
             legitimate.merge(good[i]);
             elapsed = Math.max(elapsed, times[i]);
         }
+        if (async) {
+            scheduler.shutdown();
+            if (!scheduler.awaitTermination(10, TimeUnit.SECONDS)) throw new AssertionError("controller stuck");
+            if (!maintenance.isCancelled()) maintenance.get();
+        }
         if (!constrained && legitimate.grants != legitimate.calls) throw new AssertionError("unexpected denial");
         if (constrained && total.grants > BURST + RATE * elapsed / SECOND) throw new AssertionError("overspend");
         long visits = shared ? 0 : limiter.escrowWorkerVisits() - startVisits;
@@ -175,6 +191,7 @@ public final class PairStudy {
         long slow = -1;
         if (!shared) {
             var after = limiter.escrowStats();
+            if (async && (after.slowAllowed() != 0 || visits == 0)) throw new AssertionError("ownership path");
             cached = after.cachedDenied() - before.cachedDenied();
             slow = after.slowAllowed() - before.slowAllowed();
             if (slow + after.fastAllowed() - before.fastAllowed() != total.grants

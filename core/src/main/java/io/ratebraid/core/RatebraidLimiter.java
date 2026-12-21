@@ -55,6 +55,7 @@ public final class RatebraidLimiter {
     private final long minimumEscrowBurst;
     private final boolean incrementalPairs;
     private final boolean certifiedPairs;
+    private final LocalPermitEscrow.PairController pairController;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
 
     public RatebraidLimiter(Builder builder) {
@@ -85,6 +86,10 @@ public final class RatebraidLimiter {
                 builder.coalescedEscrow, builder.gatedEscrow, builder.incrementalEscrow, certifiedPairs, maxPolicies,
                 builder.escrowClock,
                 observationWindow.toNanos());
+        if (builder.asyncPairs && leasedQuota) {
+            throw new IllegalArgumentException("asynchronous pair ownership requires static quota");
+        }
+        pairController = builder.asyncPairs ? escrow.new PairController() : null;
         builder.policies.forEach(this::registerPolicy);
     }
 
@@ -195,6 +200,19 @@ public final class RatebraidLimiter {
             throw new IllegalStateException("local escrow is not enabled");
         }
         return escrow.stats();
+    }
+
+    /**
+     * Run one asynchronous ownership pass for static pairs. Schedule this
+     * on a caller-owned maintenance executor, for example every 1 ms.
+     * No task or thread is created by the limiter. Pausing maintenance
+     * preserves safety and each slot continues earning its assigned rate.
+     */
+    public void rebalancePairEscrow() {
+        if (pairController == null) {
+            throw new IllegalStateException("asynchronous pair ownership is disabled");
+        }
+        pairController.run();
     }
 
     long escrowWorkerVisits() {
@@ -566,6 +584,9 @@ public final class RatebraidLimiter {
                         ? escrow.prepareLocal(worker, index, now) : LocalPermitEscrow.NEED_GLOBAL;
                 advanceLedger(ledger, account.policyLedger, grant, now, 0);
                 long keyed = ledger.prepare(account.key, 0, 0, account.probe);
+                if (pairController != null && keyed == 0) {
+                    local = pairController.prepare(worker, index, local);
+                }
                 // A positive retry rejects even if the route still needs a donor.
                 retry = keyed > 0 ? Math.max(keyed, local) : local;
                 if (retry == 0) {
@@ -573,7 +594,7 @@ public final class RatebraidLimiter {
                     ledger.commit(account.key, account.probe);
                 }
                 if (retry != LocalPermitEscrow.NEED_GLOBAL) {
-                    escrow.record(worker, false, retry, local > 0);
+                    escrow.record(worker, false, retry, pairController == null && local > 0);
                 }
             } finally {
                 escrow.unlockWorker(worker);
@@ -1417,6 +1438,7 @@ public final class RatebraidLimiter {
         private boolean incrementalEscrow;
         private boolean incrementalPairs;
         private boolean certifiedPairs;
+        private boolean asyncPairs;
         private boolean conservationLedger;
         private boolean pinnedRejection;
         private long minimumBurstPerWorker = 8;
@@ -1493,6 +1515,18 @@ public final class RatebraidLimiter {
             return this;
         }
 
+        /**
+         * Opt in to locally owned static route and account pairs. A local
+         * shortage can reject even when another worker has spare credit.
+         * Schedule rebalancePairEscrow outside the request path to adapt
+         * ownership. Other compositions retain incremental reconciliation.
+         */
+        public Builder withAsyncPairEscrow(int workers) {
+            withIncrementalPairEscrow(workers);
+            asyncPairs = true;
+            return this;
+        }
+
         /** Experimental adaptive-16 with one writer gate instead of locking every worker. */
         public Builder withGatedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
@@ -1541,6 +1575,7 @@ public final class RatebraidLimiter {
             incrementalEscrow = false;
             incrementalPairs = false;
             certifiedPairs = false;
+            asyncPairs = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

@@ -176,3 +176,92 @@ divide certified by pair. Grant percentiles cover successful calls only.
 Cached counts also include denials served under a local lock. Visits per
 second and per grant help distinguish lower synchronization work from a
 larger denominator of cheap denials.
+
+## Asynchronous ownership for static pairs
+
+`withAsyncPairEscrow(8)` assigns independently refillable route shares to the
+eight slots. Use a separate reusable batch per caller, with a stable slot
+where possible. Only static, mandatory route plus keyed account pairs take
+the local-only path. Smaller pinned bursts retain the scalar fallback.
+Leased quota is incompatible with this mode. Other composition shapes and
+single-budget operations can still use incremental reconciliation.
+
+```java
+var limiter = RatebraidLimiter.builder().withAsyncPairEscrow(8).build();
+// The application owns the ScheduledExecutorService and task lifetime.
+var maintenance = scheduler.scheduleWithFixedDelay(
+        limiter::rebalancePairEscrow, 1, 1, TimeUnit.MILLISECONDS);
+// Cancel during teardown. Stop the executor only if it belongs to this component.
+maintenance.cancel(false);
+```
+
+A check locks the account stripe and its own slot in rank order. It
+refills from the limiter clock and commits both debits or neither. An
+eligible pair never waits for a donor or acquires the coordinator. Local
+credit can be exhausted while other workers have permits. In that case
+the call returns a positive retry estimate, capped at 20 ms for a local
+share awaiting maintenance. It can change when ownership changes. Slot
+and key contention remain possible. The limiter creates no threads.
+Monitor the scheduled future for failures. If passes stop, static rates
+continue to accrue in place, and unused capacity can remain elsewhere.
+
+### Controller and accounting
+
+Only account-eligible pair requests count toward the next allocation,
+including misses on the local route. Each pass clears bounded counters
+under one slot at a time. Four or more observations and at least one
+local shortage are needed to change the partition. Strong concentration
+means the largest share exceeds 1.5 times the mean and either represents
+at least half of demand or at most half of the slots are active.
+If the sets of above-average slots are disjoint on two successive moves,
+the controller restores equal shares. This avoids continuing to send the
+next interval's budget to the previous interval's owner. This heuristic
+cannot predict arbitrary shifts or protect one identity from another.
+
+A concentrated partition reserves approximately one burst permit per slot
+and divides the rest in proportion to observations. Cumulative rounded
+endpoints partition both burst and refill exactly. The writer first
+decreases caps and rates, holding any clipped whole nano-permits in
+transit. It then expands cells, moving at most the newly opened space into
+each. A concurrent refill under the smaller cap cannot fill that space.
+The last old-rate settlement on a shrinking cell fences the earliest rate
+increase. Each pass excludes other ownership writers but holds at most
+one worker slot at a time. It never acquires an account stripe.
+
+For N workers and R positive-rate routes, P completed passes cost at most
+3NRP slot visits, regardless of eligible pair volume. This excludes local
+mutex waits, unrelated compositions and monitoring. The extra counters
+and change history occupy O(NR) space at configured maximum cardinality.
+The Lean file Synchronization.lean covers the partition arithmetic,
+retirement, expansion, joint debit and visit bound. PairOwnership.tla
+models interleaved local spends, refills and ownership changes with an
+in-flight balance. The existing incremental pair model covers the two
+guarded debit writes. The mapping to Java is tested separately.
+
+### Convergence and reproduction
+
+Use a cadence short relative to the observed owner dwell time and burst
+horizon. A fixed delay is a minimum between completed passes. Scheduler
+stalls can increase it. A local-only decision trades pooling efficiency
+for bounded foreground coordination. Prefer the default shared ledger
+when routing is unstable, guaranteed pooling is important, or maintaining
+the controller is impractical. The experimental backend is opt-in.
+
+```sh
+./gradlew :benchmarks:jmhJar
+JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+python3 benchmarks/incremental-pair/run.py "$JAR" async-study 1,2,3,4,5,6,7,8 --async-pairs
+python3 benchmarks/incremental-pair/summarize.py async-study
+javac -proc:none -cp "$JAR" -d async-study/classes benchmarks/incremental-pair/OwnershipReplay.java
+java -ea -Xmx512m -cp "async-study/classes:$JAR" io.ratebraid.core.OwnershipReplay > async-study/replay.csv
+```
+
+The live driver compares shared, certified and asynchronous pairs in all
+six engine orders with a 1 ms maintenance delay. It requires zero funded
+denials and zero asynchronous slow grants. The visits counter includes
+maintenance. In the deterministic replay each millisecond brings 120
+attempts and 80 new permits. All engines receive a full initial burst.
+Dwell -1 is balanced and 0 means a single persistent hot owner. Positive
+dwell rotates one hot owner around eight slots. Period 0 freezes the
+initial partition. Each accepted request must also fit an independent
+pooled bucket. The driver checks for zero inline visits after every tick.

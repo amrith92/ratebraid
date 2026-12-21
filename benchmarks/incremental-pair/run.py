@@ -24,9 +24,15 @@ def main():
     parser.add_argument("cpus", help="eight distinct allowed CPUs, comma separated")
     parser.add_argument("--blocks", type=int, default=6)
     parser.add_argument("--overload", action="store_true", help="compare the pair with certified escrow")
+    parser.add_argument("--async-pairs", action="store_true", help="compare shared, certified and async pairs")
     args = parser.parse_args()
+    if args.async_pairs and args.overload:
+        parser.error("select one study")
     engines = ("pair", "certified") if args.overload else ENGINES
     cases = OVERLOAD if args.overload else CASES
+    if args.async_pairs:
+        engines = ("shared", "certified", "async")
+        cases = OVERLOAD[:-1]
     cpus = list(map(int, args.cpus.split(',')))
     if len(cpus) != 8 or len(set(cpus)) != 8 or not set(cpus) <= os.sched_getaffinity(0):
         parser.error("select eight distinct CPUs")
@@ -36,7 +42,7 @@ def main():
     classes = args.out / "classes"
     sp.run(["javac", "-proc:none", "-cp", str(args.jar), "-d", str(classes),
             str(HERE / "PairStudy.java")], check=True)
-    metadata = dict(cpus=cpus, blocks=args.blocks, sha256=hashlib.sha256(args.jar.read_bytes()).hexdigest(),
+    metadata = dict(cpus=cpus, blocks=args.blocks, engines=engines, sha256=hashlib.sha256(args.jar.read_bytes()).hexdigest(),
                     java=sp.check_output(["java", "-version"], stderr=sp.STDOUT, text=True))
     (args.out / "metadata.json").write_text(json.dumps(metadata, indent=2))
     orders = list(itertools.permutations(engines))

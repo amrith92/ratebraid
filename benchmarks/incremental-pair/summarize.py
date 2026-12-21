@@ -42,7 +42,10 @@ def read(path, mode, shape, engine):
                   goodSuccessPct=useful*100/good)
     if "grant99" in r:
         require(0 <= r["grant99"] <= r["grant999"] and 0 <= r["cached"] <= calls-grants, path)
-        require(0 <= r["visits"] <= (calls-r["cached"])*22, path)
+        if engine == "async":
+            require(r["visits"] > 0 and r["slow"] == 0, path)
+        else:
+            require(0 <= r["visits"] <= (calls-r["cached"])*22, path)
         result.update(grantP99us=r["grant99"]/1000, grantP999us=r["grant999"]/1000,
                       visitsPerSec=r["visits"]/seconds, visitsPerGrant=r["visits"]/grants,
                       cachedPct=r["cached"]*100/calls)
@@ -63,7 +66,11 @@ def report(directory):
     raw, rows, pairs = [], [], []
     overload = (directory/"scarce-balanced-0-certified.csv").exists()
     engines = ("pair", "certified") if overload else ENGINES
-    for mode, shape in (OVERLOAD if overload else CASES):
+    cases = OVERLOAD if overload else CASES
+    if "async" in json.loads((directory/"metadata.json").read_text()).get("engines", []):
+        cases = OVERLOAD[:-1]
+        engines = ("shared", "certified", "async")
+    for mode, shape in cases:
         samples = {}
         for engine in engines:
             trials = [read(directory/f"{mode}-{shape}-{b}-{engine}.csv", mode, shape, engine)

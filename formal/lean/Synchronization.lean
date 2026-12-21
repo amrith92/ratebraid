@@ -1234,5 +1234,94 @@ theorem saturatedWork (p c d k t q v : Nat) (positive : 0 < d)
 
 #print axioms saturatedWork
 
+/-! Asynchronous route ownership. These are induction steps for a scan
+    over any number of slots. A slot contributes integer balances and
+    locally carried fractional credit. The new and old partitions have
+    the same aggregate endpoints. -/
+
+/-- Cumulative rounding is monotone and telescopes exactly. -/
+theorem asyncPartition (amount lo hi scale : Nat) (mono : lo ≤ hi) (pos : 0 < scale) :
+    let a := amount * lo / scale
+    let b := amount * hi / scale
+    a + (b-a) = b ∧ (hi = scale → b = amount) := by
+  dsimp
+  have h : amount * lo / scale ≤ amount * hi / scale :=
+    (Nat.le_div_iff_mul_le pos).mpr (Nat.le_trans (Nat.div_mul_le_self _ _) (Nat.mul_le_mul_left amount mono))
+  constructor
+  · omega
+  · intro e
+    rw [e, Nat.mul_div_cancel _ pos]
+
+/-- The scan retires excess cap before publishing new cap. In-flight
+    balance never exceeds the cap already removed. -/
+theorem asyncRetire (credit cap target flight retired : Nat)
+    (valid : credit ≤ cap) (backed : flight ≤ retired) :
+    let moved := credit - target
+    let cut := cap - target
+    credit - moved ≤ min cap target ∧
+    flight + moved ≤ retired + cut ∧
+    (credit - moved) + (flight + moved) = credit + flight ∧
+    min cap target + (retired + cut) = cap + retired := by
+  dsimp
+  omega
+
+/-- The donor passes cannot remove more than the subsequent expansions.
+    The equality is maintained by summing this identity over workers. -/
+theorem asyncHeadroom (old new removed added : Nat)
+    (balance : old + added = new + removed) (a b : Nat) :
+    (old + a) + (added + (b-a)) = (new + b) + (removed + (a-b)) ∧
+    (old = new → added = removed) := by omega
+
+/-- The receiver can refill and spend arbitrarily at its smaller cap
+    before the visit. Credit in transit still fits in the new space. -/
+theorem asyncInstall (credit cap grow flight remaining : Nat)
+    (valid : credit ≤ cap) (backed : flight ≤ remaining) (room : grow ≤ remaining) :
+    let moved := min flight grow
+    credit + moved ≤ cap + grow ∧
+    flight - moved ≤ remaining - grow ∧
+    (credit + moved) + (flight - moved) = credit + flight ∧
+    (grow = remaining → flight - moved = 0) := by
+  dsimp
+  omega
+
+/-- At a common cutoff the partially installed rate never overshoots.
+    The dual argument for decreases follows by swapping old and new. -/
+theorem asyncPartialRate (rest current next available : Nat)
+    (target : rest + next ≤ available) :
+    rest + min current next ≤ available := by omega
+
+/-- Only the intersection of local route credit and keyed credit can
+    authorize a spend. Spare credit elsewhere is deliberately irrelevant. -/
+theorem asyncAtomic (route account peer unit : Nat) (pos : 0 < unit) :
+    let spend := if unit ≤ route ∧ unit ≤ account then unit else 0
+    route - spend + peer + spend = route + peer ∧
+    account - spend + spend = account ∧
+    (spend = 0 ↔ route < unit ∨ account < unit) := by
+  dsimp
+  split <;> omega
+
+/-- One sample and at most two ownership visits per active cell per pass.
+    Local decisions cannot add a writer visit regardless of offered load. -/
+inductive AsyncWork (cells : Nat) : Nat → Nat → Prop where
+  | init : AsyncWork cells 0 0
+  | admit {k v} : AsyncWork cells k v → AsyncWork cells k v
+  | pass {k v cut grow} : AsyncWork cells k v → cut ≤ cells → grow ≤ cells →
+      AsyncWork cells (k+1) (v+cells+cut+grow)
+
+theorem asyncWorkBound (cells k visits : Nat) (t : AsyncWork cells k visits) :
+    visits ≤ k * (3*cells) := by
+  induction t with
+  | init => simp
+  | admit _ ih => exact ih
+  | pass _ _ _ ih => rw [Nat.add_mul, Nat.one_mul]; omega
+
+#print axioms asyncPartition
+#print axioms asyncRetire
+#print axioms asyncHeadroom
+#print axioms asyncInstall
+#print axioms asyncPartialRate
+#print axioms asyncAtomic
+#print axioms asyncWorkBound
+
 end Synchronization
 end RatebraidFormal

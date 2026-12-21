@@ -53,6 +53,20 @@ final class EscrowGate {
         slots[worker].release(1);
     }
 
+    // Exclude other ownership writers, with no selected borrower.
+    void beginMaintenance() {
+        writer.acquire(1);
+    }
+
+    void maintenanceVisit(int worker) {
+        enter(worker);
+        visits++;
+    }
+
+    void endMaintenance() {
+        writer.release(1);
+    }
+
     // Only the coordinator updates the mask. The worker announces itself
     // before validation, just as in the pool-wide protocol. A worker that
     // races a visit waits only for its own bit to clear.

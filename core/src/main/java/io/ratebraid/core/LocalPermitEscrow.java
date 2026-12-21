@@ -1180,6 +1180,186 @@ public final class LocalPermitEscrow {
         return Long.MAX_VALUE - a < b ? Long.MAX_VALUE : a + b;
     }
 
+    /**
+     * Static pairs only. Each worker updates one row under its own slot.
+     * The maintenance writer never holds a slot while acquiring another.
+     * Credit refills lazily without waiting for a maintenance pass.
+     */
+    final class PairController {
+        private final long[][] demand = new long[shards.length][rates.length];
+        private final long[] previous = new long[rates.length];
+        private final boolean[] changed = new boolean[rates.length];
+        private final boolean[][] shortage = new boolean[shards.length][rates.length];
+
+        // Under the keyed stripe and local slot. Only account-eligible calls
+        // signal demand, including those rejected for lack of local credit.
+        long prepare(int worker, int b, long local) {
+            long[] row = demand[worker];
+            row[b] = Math.min(MAX_WEIGHT, row[b] + 1);
+            if (local != 0) {
+                shortage[worker][b] = true;
+            }
+            if (local != NEED_GLOBAL) {
+                return local;
+            }
+            Shard cell = shards[worker];
+            long rate = cell.rateWhole[b] * ONE + cell.rateFraction[b];
+            long gap = (ONE - cell.credit[b]) * ONE - cell.remainder[b];
+            // Reassignment can change this estimate. Allow another probe
+            // even for a cell rounded down to zero nano-permits per second.
+            return rate == 0 ? REBALANCE_NANOS : Math.min(REBALANCE_NANOS, 1 + (gap - 1) / rate);
+        }
+
+        void run() {
+            gate.beginMaintenance();
+            try {
+                long now = clock.getAsLong();
+                for (int b = 0; b < rates.length; b++) {
+                    if (rates[b] > 0 && shards.length > 1) {
+                        sample(b, now);
+                    }
+                }
+            } finally {
+                gate.endMaintenance();
+            }
+        }
+
+        private void sample(int b, long now) {
+            long total = 0;
+            long maximum = 0;
+            int active = 0;
+            boolean pressure = false;
+            for (int i = 0; i < shards.length; i++) {
+                gate.maintenanceVisit(i);
+                try {
+                    weights[i] = demand[i][b];
+                    demand[i][b] = 0;
+                    pressure |= shortage[i][b];
+                    shortage[i][b] = false;
+                } finally {
+                    gate.leave(i);
+                }
+                total += weights[i];
+                maximum = Math.max(maximum, weights[i]);
+                if (weights[i] != 0) {
+                    active++;
+                }
+            }
+            // Throughput variation alone does not demonstrate scarcity.
+            if (total < 4) {
+                previous[b] = 0;
+                changed[b] = false;
+                return;
+            }
+            if (!pressure) {
+                return;
+            }
+            // Keep equal shares under modest noise. A concentrated sample
+            // changes ownership in one pass, without stranding an idle floor
+            // larger than approximately one burst permit per worker.
+            boolean skew = 2 * maximum * shards.length > 3 * total
+                    && (2 * maximum >= total || 2 * active <= shards.length);
+            // A direction change is useful once. If above-average owners
+            // keep changing every pass, lagged allocation chases the last
+            // hot slot. Restore equal ownership until demand stabilizes.
+            long direction = 0;
+            if (skew) {
+                for (int i = 0; i < shards.length; i++) {
+                    if (weights[i] * shards.length > total) {
+                        direction |= 1L << i;
+                    }
+                }
+            }
+            boolean moved = previous[b] != 0 && direction != 0 && (previous[b] & direction) == 0;
+            skew &= !(moved && changed[b]);
+            previous[b] = direction;
+            changed[b] = moved;
+            if (!skew && !biased[b]) {
+                return;
+            }
+            long floor = 1 + (SHARE_SCALE * ONE - 1) / caps[b];
+            long flexible = SHARE_SCALE - floor * shards.length;
+            long cumulative = 0;
+            long rate = 0;
+            long cap = 0;
+            for (int i = 0; i < shards.length; i++) {
+                cumulative += weights[i];
+                long share = floor * (i + 1) + flexible * cumulative / total;
+                long nextRate = skew ? scaledShare(rates[b], share) - rate : equalShare(rates[b], i);
+                long nextCap = skew ? scaledShare(caps[b], share) - cap : equalShare(caps[b], i);
+                incremental.nextRates[i] = nextRate;
+                incremental.nextCaps[i] = nextCap;
+                rate += nextRate;
+                cap += nextCap;
+            }
+            biased[b] = skew;
+            lastRebalance[b] = now;
+            transfer(b, now);
+        }
+
+        private void transfer(int b, long now) {
+            long surplus = 0;
+            long cutoff = now;
+            long expand = 0;
+            // First retire old rights. Any balance above the new cap
+            // becomes in-flight credit backed by the retired burst space.
+            for (int i = 0; i < shards.length; i++) {
+                gate.maintenanceVisit(i);
+                try {
+                    Shard cell = shards[i];
+                    long rate = cell.rateWhole[b] * ONE + cell.rateFraction[b];
+                    long nextRate = incremental.nextRates[i];
+                    long nextCap = incremental.nextCaps[i];
+                    if (nextRate > rate || nextCap > cell.cap[b]) {
+                        expand |= 1L << i;
+                    }
+                    if (nextRate < rate || nextCap < cell.cap[b]) {
+                        refill(cell, b, now);
+                        if (cell.last[b] - cutoff > 0) {
+                            cutoff = cell.last[b];
+                        }
+                        long extra = Math.max(0, cell.credit[b] - nextCap);
+                        cell.credit[b] -= extra;
+                        surplus += extra;
+                        cell.cap[b] = Math.min(cell.cap[b], nextCap);
+                        if (cell.credit[b] == cell.cap[b]) {
+                            cell.remainder[b] = 0;
+                        }
+                        setRate(cell, b, Math.min(rate, nextRate));
+                    }
+                    if (i == 0) {
+                        cell.rebalances = saturatingAdd(cell.rebalances, 1);
+                    }
+                } finally {
+                    gate.leave(i);
+                }
+            }
+            // The old cap remains in force until this visit. Even a racing
+            // refill cannot occupy the expansion reserved for the transfer.
+            for (int i = 0; i < shards.length; i++) {
+                if ((expand & (1L << i)) != 0) {
+                    gate.maintenanceVisit(i);
+                    try {
+                        Shard cell = shards[i];
+                        refill(cell, b, cutoff);
+                        long moved = Math.min(surplus, incremental.nextCaps[i] - cell.cap[b]);
+                        cell.cap[b] = incremental.nextCaps[i];
+                        cell.credit[b] += moved;
+                        if (cell.credit[b] == cell.cap[b]) {
+                            cell.remainder[b] = 0;
+                        }
+                        surplus -= moved;
+                        cell.transferred = saturatingAdd(cell.transferred, moved);
+                        setRate(cell, b, incremental.nextRates[i]);
+                    } finally {
+                        gate.leave(i);
+                    }
+                }
+            }
+            assert surplus == 0;
+        }
+    }
+
     private static final class Shard {
         final ReentrantLock lock;
         final long[] cap;
