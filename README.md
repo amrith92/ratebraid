@@ -17,7 +17,7 @@ For simple exact buckets, fully pooled global counters, queueing or adaptive
 concurrency, other tools may be a better fit. See the
 [comparison and selection guide](docs/COMPARISON.md).
 
-![Ratebraid request flow: match independent route, account and source budgets; admit atomically only if every budget allows; state remains bounded and local](docs/assets/ratebraid-architecture.svg)
+![Ratebraid checkout admission: independent route, account and source budgets; rejection spends no permits. Bounded local state and optional traffic-lane and member capacity splits.](docs/assets/ratebraid-architecture.svg)
 
 Install version 1.0.0 from Maven Central:
 

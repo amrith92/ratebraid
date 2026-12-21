@@ -14,7 +14,7 @@ is reached, the request is denied without spending permits from the other.
 The library runs inside your application, can handle many changing identities
 with bounded memory, and can split a shared quota across application instances.
 
-![Ratebraid request admission flow and bounded budget state](assets/ratebraid-architecture.svg)
+![Ratebraid checkout admission: independent route, account and source budgets; rejection spends no permits. Bounded local state and optional traffic-lane and member capacity splits.](assets/ratebraid-architecture.svg)
 
 ## Where it fits
 
