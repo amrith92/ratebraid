@@ -35,3 +35,18 @@ for pair in 'SegmentsBrokenMove Conservation' 'SegmentsBrokenOwnership Isolation
     fi
     grep -F "Error: Invariant $invariant is violated." "$out/$config.log"
 done
+
+for model in Rotation RotationEarly RotationSkip; do
+    cmd=(java -Xmx512m -cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/$model" -config "$model.cfg" Rotation.tla)
+    if [[ "$model" = Rotation ]]; then
+        "${cmd[@]}" > "$out/$model.log" 2>&1
+        grep -F 'Model checking completed. No error has been found.' "$out/$model.log"
+        grep -F '0 states left on queue' "$out/$model.log"
+    else
+        if "${cmd[@]}" > "$out/$model.log" 2>&1; then
+            echo "$model unexpectedly passed" >&2
+            exit 1
+        fi
+        grep -F 'Error: Invariant Conservation is violated.' "$out/$model.log"
+    fi
+done
