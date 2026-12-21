@@ -1,0 +1,9 @@
+policies:
+  - id: checkout
+    limitPerSecond: 100
+    burst: 25
+    keyBy: [policy]
+  - id: source
+    limitPerSecond: 5
+    burst: 2
+    keyBy: [ip]

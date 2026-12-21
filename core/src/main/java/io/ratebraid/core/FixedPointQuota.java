@@ -14,10 +14,22 @@ final class FixedPointQuota {
     }
 
     static Grant grant(LimitPolicy policy, double share, long generation) {
+        return allocate(policy, share, generation, 1L);
+    }
+
+    // Escrow deliberately permits a disabled budget. Scalar APIs historically use a one-token minimum.
+    static Grant escrowGrant(LimitPolicy policy, double share, long generation) {
+        return allocate(policy, share, generation, 0L);
+    }
+
+    private static Grant allocate(LimitPolicy policy, double share, long generation, long minimum) {
+        if (!Double.isFinite(share) || share < 0 || share > 1) {
+            throw new IllegalArgumentException("share must be in [0, 1]");
+        }
         BigDecimal fraction = new BigDecimal(share);
         long rate = new BigDecimal(policy.limitPerSecond()).multiply(fraction).movePointRight(9)
                 .setScale(0, RoundingMode.DOWN).longValueExact();
-        long burst = BigDecimal.valueOf(Math.max(1L, (long) Math.floor(policy.burstTokens())))
+        long burst = BigDecimal.valueOf(Math.max(minimum, (long) policy.burstTokens()))
                 .multiply(fraction).setScale(0, RoundingMode.DOWN).longValueExact();
         return new Grant(rate, burst * ONE, generation);
     }
