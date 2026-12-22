@@ -10,7 +10,7 @@ vars == <<q,bank,debt,intact>>
 Init == /\ q = [p \in P |-> <<>>]
         /\ bank = [p \in P |-> 0]
         /\ debt = [i \in Id |-> 0]
-        /\ intact
+        /\ intact = TRUE
 Dec(n) == IF n > 0 THEN n-1 ELSE 0
 Tick(p) ==
   /\ q' = [q EXCEPT ![p] = [j \in DOMAIN q[p] |-> <<q[p][j][1],Dec(q[p][j][2])>>]]
