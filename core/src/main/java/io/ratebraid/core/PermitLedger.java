@@ -34,7 +34,7 @@ final class PermitLedger {
     private final PrimitiveHotCache hot;
     private final LifecycleExactTier lifecycle;
     private final RotatingOverflow rotating;
-    private final FineOverflow fine;
+    private final SpillQueue fine;
     private final long[][] counts;
     private final long[][] epochs;
     private final long observationNanos;
@@ -72,7 +72,7 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
-                 boolean rotate, FineOverflow.Arena arena) {
+                 boolean rotate, SpillQueue.Pool arena) {
         if (rotate && (!lifecycleAware || pool == null || pool.links == null)) {
             throw new IllegalArgumentException("rotating overflow requires segmented exact memory");
         }
@@ -88,7 +88,7 @@ final class PermitLedger {
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = new long[depth][width];
         this.epochs = arena == null ? new long[depth][width] : null;
-        this.fine = rotate && arena != null ? new FineOverflow(arena) : null;
+        this.fine = rotate && arena != null ? arena.stripe() : null;
         this.observationNanos = observationWindow.toNanos();
         this.debt = fixed ? null : new double[depth][width];
         this.rotating = rotate ? new RotatingOverflow(depth, width, fractional) : null;
