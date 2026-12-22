@@ -635,7 +635,7 @@ theorem split_publish (physical : Nat) :
 
 theorem latest_anchor (localNow rootNow tat cost : Nat) :
     max (max tat localNow) rootNow + cost = max tat (max localNow rootNow) + cost := by
-  rw [max_assoc]
+  omega
 
 #print axioms compact_exact
 #print axioms aligned_carry
