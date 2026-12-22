@@ -416,3 +416,108 @@ theorem fine_boundary (whole part now residue scale : Nat)
 #print axioms fine_grant
 #print axioms fine_boundary
 end SharedMemory
+
+namespace SharedMemory.Queue
+
+/- Entries are (owner-local fingerprint, absolute fixed-point deadline).
+   Flattening the nonempty lanes in FIFO order gives the logical queue.
+   Every covered key has either expired, an exact fallback bound, or
+   at least one witness in the queue. Tags need not be unique. -/
+abbrev Q := List (Nat × Nat)
+def Covers (q : Q) (tag bank debt : Nat → Nat) (now : Nat) : Prop :=
+  ∀ k, debt k ≤ now ∨ debt k ≤ bank k ∨ ∃ d, (tag k, d) ∈ q ∧ debt k ≤ d
+
+theorem append_cover (q : Q) (tag bank debt : Nat → Nat) (n k d : Nat)
+    (h : Covers q tag bank debt n) :
+    Covers (q ++ [(tag k,d)]) tag bank (bankRecord debt k d) n := by
+  intro j
+  by_cases e : j = k
+  · subst j
+    exact Or.inr (Or.inr ⟨d, by simp, by simp [bankRecord]⟩)
+  · simp only [bankRecord, if_neg e]
+    rcases h j with a | b | ⟨t, ht, le⟩
+    · exact Or.inl a
+    · exact Or.inr (Or.inl b)
+    · exact Or.inr (Or.inr ⟨t, List.mem_append_left _ ht, le⟩)
+
+theorem reclaim_prefix (xs ys : Q) (tag bank debt : Nat → Nat) (n : Nat)
+    (h : Covers (xs ++ ys) tag bank debt n)
+    (done : ∀ x ∈ xs, x.2 ≤ n) : Covers ys tag bank debt n := by
+  intro j
+  rcases h j with a | b | ⟨t, ht, le⟩
+  · exact Or.inl a
+  · exact Or.inr (Or.inl b)
+  · rcases List.mem_append.mp ht with old | live
+    · exact Or.inl (Nat.le_trans le (done _ old))
+    · exact Or.inr (Or.inr ⟨t, live, le⟩)
+
+theorem grant_safe (q : Q) (tag bank debt : Nat → Nat) (n k : Nat)
+    (h : Covers q tag bank debt n) (b : bank k ≤ n)
+    (cold : ∀ d, (tag k,d) ∈ q → d ≤ n) : debt k ≤ n := by
+  rcases h k with a | a | ⟨d, hd, le⟩
+  · exact a
+  · exact Nat.le_trans a b
+  · exact Nat.le_trans le (cold d hd)
+
+theorem fallback (q : Q) (tag bank debt next : Nat → Nat) (n k d : Nat)
+    (h : Covers q tag bank debt n) (hit : d ≤ next k)
+    (keep : ∀ j, bank j ≤ max n (next j)) :
+    Covers q tag next (bankRecord debt k d) n := by
+  intro j
+  by_cases e : j = k
+  · subst j
+    exact Or.inr (Or.inl (by simpa [bankRecord] using hit))
+  · simp only [bankRecord, if_neg e]
+    rcases h j with a | a | a
+    · exact Or.inl a
+    · have u := keep j
+      by_cases l : debt j ≤ n
+      · exact Or.inl l
+      · exact Or.inr (Or.inl (by omega))
+    · exact Or.inr (Or.inr a)
+
+theorem fifo_order (a b interval origin : Nat) (clock : a ≤ b) :
+    a + interval - origin ≤ b + interval - origin := by omega
+
+theorem whole_chunk (xs : Q) (last now : Nat)
+    (order : ∀ x ∈ xs, x.2 ≤ last) (expired : last ≤ now) :
+    ∀ x ∈ xs, x.2 ≤ now := by
+  intro x member
+  exact Nat.le_trans (order x member) expired
+
+/- All probes are read-only. Owners remain locked until the entire
+   transaction is published. Duplicate constraints are coalesced first. -/
+def publish (before after : Nat → Nat) (ready : Nat → Prop)
+    [Decidable (∀ i, ready i)] : Nat → Nat :=
+  if ∀ i, ready i then after else before
+
+theorem reject_atomic (before after : Nat → Nat) (ready : Nat → Prop)
+    [Decidable (∀ i, ready i)] (k : Nat) (blocked : ¬ ready k) :
+    publish before after ready = before := by
+  exact if_neg (fun h => blocked (h k))
+
+theorem commit_atomic (before after : Nat → Nat) (ready : Nat → Prop)
+    [Decidable (∀ i, ready i)] (all : ∀ i, ready i) :
+    publish before after ready = after := by
+  exact if_pos all
+
+/- The 64-bit group stores one link and three nonzero 16-bit tags. -/
+theorem unpack (link a b c : Nat) (l : link < 65536) (ha : a < 65536)
+    (hb : b < 65536) (hc : c < 65536) :
+    let w := link + 65536 * (a + 65536 * (b + 65536 * c))
+    w < 18446744073709551616 ∧ w % 65536 = link ∧
+    w / 65536 % 65536 = a ∧ w / 4294967296 % 65536 = b ∧
+    w / 281474976710656 = c := by
+  dsimp
+  omega
+
+#print axioms append_cover
+#print axioms reclaim_prefix
+#print axioms grant_safe
+#print axioms fallback
+#print axioms fifo_order
+#print axioms whole_chunk
+#print axioms reject_atomic
+#print axioms commit_atomic
+#print axioms unpack
+end SharedMemory.Queue
