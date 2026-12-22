@@ -733,3 +733,58 @@ theorem private_or_spill (exact spill debt : Nat → Nat) (now k d : Nat)
 #print axioms private_live_denies
 #print axioms private_or_spill
 end SharedMemory
+
+namespace SharedMemory
+
+/- Round an off-grid deadline forward. Comparison includes the
+   fractional carry even if the rounded residue crosses a whole unit. -/
+def roundTick (d : Nat) := (d + 3906249) / 3906250 * 3906250
+
+theorem ceiling_range (d : Nat) :
+    d ≤ roundTick d ∧ roundTick d ≤ d + 3906249 := by
+  unfold roundTick
+  omega
+
+theorem ceiling_carry (whole part : Nat) (h : part < 1000000000) :
+    let f := (part + 3906249) / 3906250
+    f ≤ 256 ∧
+    (whole + f / 256) * 1000000000 + f % 256 * 3906250 =
+      roundTick (whole * 1000000000 + part) := by
+  dsimp [roundTick]
+  omega
+
+theorem ceiling_fifo (a b : Nat) (h : a ≤ b) : roundTick a ≤ roundTick b := by
+  unfold roundTick
+  omega
+
+theorem ceiling_cover (q : Q) (tag bank debt : Nat → Nat) (n k d : Nat)
+    (h : Covers q tag bank debt n) :
+    Covers (q ++ [(tag k,roundTick d)]) tag bank (bankRecord debt k d) n := by
+  intro j
+  by_cases e : j = k
+  · subst j
+    exact Or.inr (Or.inr ⟨roundTick d, by simp, by simpa [bankRecord] using (ceiling_range d).1⟩)
+  · simp only [bankRecord, if_neg e]
+    rcases h j with a | b | ⟨t, ht, le⟩
+    · exact Or.inl a
+    · exact Or.inr (Or.inl b)
+    · exact Or.inr (Or.inr ⟨t, List.mem_append_left _ ht, le⟩)
+
+theorem ceiling_boundary (due before after : Nat)
+    (early : before < due) (slack : due + 3906249 ≤ after) :
+    before < roundTick due ∧ roundTick due ≤ after := by
+  have bounds := ceiling_range due
+  omega
+
+theorem minute_frontier (start : Nat) :
+    start + 60000002400 * 16666666 < roundTick (start + 1000000000000000000) ∧
+    roundTick (start + 1000000000000000000) ≤ start + 60000002401 * 16666666 := by
+  apply ceiling_boundary <;> omega
+
+#print axioms ceiling_range
+#print axioms ceiling_carry
+#print axioms ceiling_fifo
+#print axioms ceiling_cover
+#print axioms ceiling_boundary
+#print axioms minute_frontier
+end SharedMemory
