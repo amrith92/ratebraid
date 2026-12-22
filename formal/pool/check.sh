@@ -99,3 +99,21 @@ for model in Blocks BlocksEarly BlocksPartial BlocksSkip BlocksAlias; do
         grep -F "Error: Invariant $invariant is violated." "$out/$model.log" || { tail -50 "$out/$model.log"; exit 1; }
     fi
 done
+
+for model in Staged StagedEarly StagedPartial StagedStale; do
+    cmd=(java -Xmx512m -cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/$model" -config "$model.cfg" Staged.tla)
+    if [[ "$model" = Staged ]]; then
+        "${cmd[@]}" > "$out/$model.log" 2>&1 || { tail -60 "$out/$model.log"; exit 1; }
+        grep -F 'Model checking completed. No error has been found.' "$out/$model.log"
+        grep -F '0 states left on queue' "$out/$model.log"
+    else
+        if "${cmd[@]}" > "$out/$model.log" 2>&1; then
+            echo "$model unexpectedly passed" >&2
+            exit 1
+        fi
+        invariant=Conservation
+        if [[ "$model" = StagedPartial ]]; then invariant=Atomicity; fi
+        if [[ "$model" = StagedEarly ]]; then invariant=Visible; fi
+        grep -F "Error: Invariant $invariant is violated." "$out/$model.log" || { tail -50 "$out/$model.log"; exit 1; }
+    fi
+done

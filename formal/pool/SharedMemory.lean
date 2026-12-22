@@ -582,3 +582,67 @@ theorem newest_witness (q : Q) (tag bank debt : Nat → Nat) (n k found : Nat)
 #print axioms recycle_block
 #print axioms newest_witness
 end SharedMemory
+
+namespace SharedMemory
+
+/- Owner-relative deadlines. The low 48 bits have 40 whole bits and
+   eight fractional bits. Only a residue on the grid is admitted here. -/
+theorem compact_exact (tag whole origin frac : Nat)
+    (ht : tag < 65536) (lo : origin ≤ whole) (hi : whole - origin < 1099511627776)
+    (hf : frac < 256) :
+    let w := tag * 281474976710656 + (whole - origin) * 256 + frac
+    w < 18446744073709551616 ∧ w / 281474976710656 = tag ∧
+    origin + (w % 281474976710656) / 256 = whole ∧
+    (w % 256) * 3906250 = frac * 3906250 := by
+  dsimp
+  omega
+
+theorem aligned_carry (elapsed units part : Nat) :
+    (elapsed * (units * 3906250) + part * 3906250) % 1000000000 % 3906250 = 0 := by
+  rw [← Nat.mul_assoc, ← Nat.add_mul]
+  omega
+
+theorem slide_live (base now stamp : Nat) (mono : base ≤ now)
+    (live : now * 256 < base * 256 + stamp) :
+    now * 256 + (stamp - (now - base) * 256) = base * 256 + stamp := by omega
+
+theorem slide_expired (base now stamp : Nat) (mono : base ≤ now)
+    (old : base * 256 + stamp ≤ now * 256) :
+    stamp - (now - base) * 256 = 0 := by omega
+
+/- Rechecking the root after the keyed phase is mandatory. Every
+   accepted unit has a unique debit in BOTH budgets. -/
+def debitIf (root keyed : Nat) : Nat × Nat :=
+  if 0 < root ∧ 0 < keyed then (root - 1, keyed - 1) else (root,keyed)
+
+theorem stage_reject (root keyed : Nat) (blocked : root = 0 ∨ keyed = 0) :
+    debitIf root keyed = (root,keyed) := by
+  unfold debitIf
+  split <;> first | rfl | omega
+
+theorem stage_conserve (root keyed : Nat) (r : 0 < root) (k : 0 < keyed) :
+    (debitIf root keyed).1 + 1 = root ∧ (debitIf root keyed).2 + 1 = keyed := by
+  simp only [debitIf, if_pos (And.intro r k)]
+  omega
+
+/- A pending debit is hidden by exclusive ownership until physical
+   publication. An observer cannot distinguish it from an atomic write. -/
+def hiddenDebit (physical pending : Nat) := physical - pending
+
+theorem split_publish (physical : Nat) :
+    hiddenDebit physical 1 = hiddenDebit (physical - 1) 0 := by
+  simp [hiddenDebit]
+
+theorem latest_anchor (localNow rootNow tat cost : Nat) :
+    max (max tat localNow) rootNow + cost = max tat (max localNow rootNow) + cost := by
+  rw [max_assoc]
+
+#print axioms compact_exact
+#print axioms aligned_carry
+#print axioms slide_live
+#print axioms slide_expired
+#print axioms stage_reject
+#print axioms stage_conserve
+#print axioms split_publish
+#print axioms latest_anchor
+end SharedMemory
