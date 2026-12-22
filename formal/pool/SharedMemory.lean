@@ -417,7 +417,7 @@ theorem fine_boundary (whole part now residue scale : Nat)
 #print axioms fine_boundary
 end SharedMemory
 
-namespace SharedMemory.Queue
+namespace SharedMemory
 
 /- Entries are (owner-local fingerprint, absolute fixed-point deadline).
    Flattening the nonempty lanes in FIFO order gives the logical queue.
@@ -520,4 +520,4 @@ theorem unpack (link a b c : Nat) (l : link < 65536) (ha : a < 65536)
 #print axioms reject_atomic
 #print axioms commit_atomic
 #print axioms unpack
-end SharedMemory.Queue
+end SharedMemory
