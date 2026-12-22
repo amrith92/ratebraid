@@ -73,6 +73,16 @@ final class PermitLedger {
     PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
                  boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
                  boolean rotate, SpillQueue.Pool arena) {
+        this(capacity, depth, width, observationWindow, fixed, fractional, lifecycleAware, pool, reserve,
+                rotate, arena, false);
+    }
+
+    PermitLedger(int capacity, int depth, int width, Duration observationWindow, boolean fixed,
+                 boolean fractional, boolean lifecycleAware, SharedExactMemory pool, int reserve,
+                 boolean rotate, SpillQueue.Pool arena, boolean direct) {
+        if (direct && (!rotate || !(arena instanceof IndexedOverflow.Arena))) {
+            throw new IllegalArgumentException("direct spill requires indexed one-permit storage");
+        }
         if (rotate && (!lifecycleAware || pool == null || pool.links == null)) {
             throw new IllegalArgumentException("rotating overflow requires segmented exact memory");
         }
@@ -83,7 +93,8 @@ final class PermitLedger {
         this.pinned = false;
         this.pinnedSpins = 0;
         this.hot = lifecycleAware ? null : new PrimitiveHotCache(capacity, fractional);
-        this.lifecycle = lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve) : null;
+        this.lifecycle = direct ? new LifecycleExactTier(reserve, fractional)
+                : lifecycleAware ? new LifecycleExactTier(capacity, fractional, pool, reserve) : null;
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
         this.counts = new long[depth][width];
@@ -520,8 +531,11 @@ final class PermitLedger {
     private void commitLifecycle(long key, Probe probe) {
         long next = probe.fixedNextTat;
         int residue = probe.fixedNextResidue;
-        if (lifecycle.segmented()) {
-            if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
+        if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
+            boolean stored = lifecycle.segmented()
+                    ? lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)
+                    : lifecycle.insertPrivate(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder);
+            if (!stored) {
                 if (rotating != null) {
                     if (fine == null || !fine.append(probe.slot < 0 ? (int) probe.versionOrFingerprint
                             : fine.fingerprint(key), next, residue, fixedNow, fixedRemainder)) {

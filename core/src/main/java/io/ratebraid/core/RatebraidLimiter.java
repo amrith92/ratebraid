@@ -96,7 +96,8 @@ public final class RatebraidLimiter {
         if (staged && (!builder.segmented || builder.escrowWorkers != 0)) {
             throw new IllegalArgumentException("staging requires static segmented storage without escrow");
         }
-        fineArena = builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
+        fineArena = builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct)
+                : builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
                 : builder.fineSlots == 0 ? null : builder.blocked
                 ? new BlockOverflow.Arena(builder.fineSlots)
                 : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
@@ -1132,7 +1133,10 @@ public final class RatebraidLimiter {
                         fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0),
                         owner.lifecycleAwareLedger, owner.sharedExact,
                         owner.sharedExact == null ? shardCapacity : owner.reservedExactSlots / stripeCount,
-                        owner.rotatingOverflow && fixedStatic.cap() == FixedPointQuota.ONE, owner.fineArena);
+                        owner.rotatingOverflow && fixedStatic.cap() == FixedPointQuota.ONE, owner.fineArena,
+                        owner.fineArena instanceof IndexedOverflow.Arena indexed && indexed.direct
+                                && fixedStatic.cap() == FixedPointQuota.ONE
+                                && fixedStatic.rate() % IndexedOverflow.QUANTUM == 0);
                 if (owner.sharedExact != null) {
                     owner.poolOwners.set(order * stripeCount + i, new PoolOwner(result[i], fixedStatic));
                 }
@@ -1451,6 +1455,8 @@ public final class RatebraidLimiter {
         private boolean grouped;
         private boolean blocked;
         private boolean compact;
+        private boolean indexed;
+        private boolean direct;
         private boolean staged;
         private boolean constrained;
         private int sharedExactSlots;
@@ -1556,6 +1562,7 @@ public final class RatebraidLimiter {
             }
             grouped = false;
             blocked = false;
+            indexed = false;
             compact = false;
             fineSlots = slots;
             return withRotatingOverflow();
@@ -1591,7 +1598,26 @@ public final class RatebraidLimiter {
          */
         public Builder withCompactOverflow(int slots) {
             CompactOverflow.Arena.validate(slots);
+            indexed = false;
             compact = true;
+            grouped = false;
+            blocked = false;
+            fineSlots = slots;
+            return withRotatingOverflow();
+        }
+
+        /**
+         * Experimental indexed single-permit spill with packed tags and exact
+         * relative deadlines on the compact grid. Slots must align to 16.
+         * With direct enabled, static single-permit policies whose allocated
+         * rate lies on the grid use private exact slots then the indexed FIFO.
+         * Other policies retain access to the shared exact pool.
+         */
+        public Builder withIndexedOverflow(int slots, boolean direct) {
+            IndexedOverflow.Arena.validate(slots);
+            indexed = true;
+            this.direct = direct;
+            compact = false;
             grouped = false;
             blocked = false;
             fineSlots = slots;

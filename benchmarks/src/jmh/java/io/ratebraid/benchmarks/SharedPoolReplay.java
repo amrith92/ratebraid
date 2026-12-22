@@ -34,6 +34,8 @@ public final class SharedPoolReplay {
     }
 
     static final class Hybrid implements Gate {
+        enum Spill { DEFAULT, INDEXED, DIRECT }
+
         final RatebraidLimiter limiter;
         final RatebraidLimiter.AdmissionBatch batch;
         final RatebraidLimiter.Budget[] budgets;
@@ -62,6 +64,13 @@ public final class SharedPoolReplay {
 
         Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
                boolean rotating, int fineSlots, boolean grouped, boolean blocks, boolean staged) {
+            this(s, pooled, sharedSlots, pageSlots, segmented, ceiling, rotating, fineSlots, grouped,
+                    blocks, staged, Spill.DEFAULT);
+        }
+
+        Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
+               boolean rotating, int fineSlots, boolean grouped, boolean blocks, boolean staged,
+               Spill spill) {
             maintenance = 32 * (staged ? LOGICAL : ceiling) / pageSlots;
             arenaSlots = sharedSlots;
             pageSize = pageSlots;
@@ -75,7 +84,9 @@ public final class SharedPoolReplay {
             if (rotating) {
                 builder.withRotatingOverflow();
             }
-            if (staged) {
+            if (spill != Spill.DEFAULT) {
+                builder.withIndexedOverflow(fineSlots, spill == Spill.DIRECT).withStagedAdmission(2, 1200);
+            } else if (staged) {
                 builder.withCompactOverflow(fineSlots).withStagedAdmission(2, 1200);
             } else if (blocks) {
                 builder.withBlockOverflow(fineSlots);
@@ -114,6 +125,11 @@ public final class SharedPoolReplay {
         Gate gate = switch (engine) {
             case "fine-16" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true, 31000);
             case "equal-grouped" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 37998, true);
+            case "split" -> new Hybrid(s, true, 4096, 64, true, 16384, true, 278528, false, false, true);
+            case "direct" -> new Hybrid(s, true, 1024, 64, true, 16384, true, 292864,
+                    false, false, true, Hybrid.Spill.DIRECT);
+            case "indexed", "bypass" -> new Hybrid(s, true, 4096, 64, true, 16384, true, 278528,
+                    false, false, true, engine.equals("bypass") ? Hybrid.Spill.DIRECT : Hybrid.Spill.INDEXED);
             case "renewal" -> new Hybrid(s, true, 73728, 64, true, 81920, true, 94208, false, false, true);
             case "staged" -> new Hybrid(s, true, SHARED, 64, true, 98304, true, 72000, false, false, true);
             case "blocks" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 42912, false, true, false);
@@ -146,10 +162,10 @@ public final class SharedPoolReplay {
                     + "oracleHits,protectedHits,legalDeniedWhileFree,grantP99ns,grantP999ns,"
                     + "denyP99ns,denyP999ns");
         }
-        for (int phase = 0; phase < 3; phase++) {
+        for (int phase = 0; phase < (shape.equals("churn") ? 12 : 3); phase++) {
             // Repeat the first trace at the exact expiry frontier, or after a full drain.
             boolean revisit = shape.startsWith("frontier") || shape.equals("drained") || shape.equals("lag");
-            boolean sustained = shape.equals("sustained");
+            boolean sustained = shape.equals("sustained") || shape.equals("churn");
             long offset = shape.equals("overlap") || sustained || revisit ? phase * 30L : phase * 82L;
             if (revisit && phase == 2) {
                 rng = new SplittableRandom(seed);
