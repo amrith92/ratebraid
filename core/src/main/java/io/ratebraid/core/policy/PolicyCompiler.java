@@ -86,7 +86,9 @@ public final class PolicyCompiler {
         }
         Object partitionNode = policyMap.get("partition");
         if (!(partitionNode instanceof Map<?, ?> partition)
-                || !partition.keySet().equals(Set.of("attribute", "shares", "fallback"))) {
+                || !(partition.keySet().equals(Set.of("attribute", "shares", "fallback"))
+                || partition.keySet().equals(Set.of("attribute", "shares", "fallback", "reclaim"))
+                && partition.get("reclaim") instanceof Boolean)) {
             throw new IllegalArgumentException("partition requires attribute, shares and fallback");
         }
         if (!(partition.get("attribute") instanceof String attribute) || attribute.isBlank()
@@ -125,7 +127,11 @@ public final class PolicyCompiler {
         LimitPolicy base = parsePolicy(baseMap);
         BigDecimal totalBurst = BigDecimal.valueOf(Math.max(1d, Math.floor(base.burstTokens())));
         List<LimitPolicy> result = new ArrayList<>();
-        var coverage = selector == null ? null : new BudgetElimination.Coverage(selector, shares.size());
+        boolean reclaim = Boolean.TRUE.equals(partition.get("reclaim"));
+        if (reclaim && (selector == null || shares.size() != 2)) {
+            throw new IllegalArgumentException("reclaim requires two aggregate-only classes");
+        }
+        var coverage = selector == null ? null : new BudgetElimination.Coverage(selector, shares.size(), reclaim);
         for (var entry : shares.entrySet()) {
             String name = entry.getKey();
             BigDecimal share = entry.getValue();

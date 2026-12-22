@@ -133,14 +133,38 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             this.limiter = limiter;
             this.hasher = hasher;
             this.entries = new Entry[policies.size()];
+            ReclaimEntry first = null;
+            BudgetElimination.Coverage group = null;
+            PolicyMatcher groupMatcher = null;
             for (int i = 0; i < entries.length; i++) {
-                Entry entry = new Entry(policies.get(i), hasher);
+                LimitPolicy policy = policies.get(i);
+                if (policy.matcher() instanceof ScopedPolicyMatcher matcher
+                        && matcher.coverage() != null && matcher.coverage().reclaim) {
+                    var entry = new ReclaimEntry(policy, hasher);
+                    entries[i] = entry;
+                    if (first == null) {
+                        first = entry;
+                        group = matcher.coverage();
+                        groupMatcher = policy.matcher();
+                    } else if (group != matcher.coverage() || first.refill != null
+                            || groupMatcher == policy.matcher()) {
+                        throw new IllegalArgumentException("expected one complete reclaiming partition");
+                    } else {
+                        first.refill = new RefillPair(first, entry, limiter);
+                        entry.refill = new RefillPair(entry, first, limiter);
+                    }
+                    continue;
+                }
+                Entry entry = new Entry(policy, hasher);
                 entries[i] = entry;
                 // Establish the canonical aggregate before generic callers can
                 // create an incompatible ledger. Unseen dynamic keys remain keyed.
                 if (limiter.localEscrowEnabled() && (entry.aggregateScope || entry.scopes == null)) {
                     entry.budget = limiter.bindPinned(entry.policy, entry.aggregate);
                 }
+            }
+            if (first != null && first.refill == null) {
+                throw new IllegalArgumentException("missing reclaiming sibling");
             }
         }
 
@@ -161,7 +185,33 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
         }
     }
 
-    private static final class Entry {
+    /** Only the compiler can pair two mutually exclusive aggregate lanes. */
+    public static final class RefillPair {
+        public final RatebraidLimiter.Budget selected;
+        public final RatebraidLimiter.Budget sibling;
+        public final long key;
+        public final long siblingKey;
+
+        private RefillPair(Entry lane, Entry other, RatebraidLimiter limiter) {
+            selected = lane.budget(limiter);
+            sibling = other.budget(limiter);
+            key = lane.aggregate;
+            siblingKey = other.aggregate;
+            if (!selected.canReclaim(lane.policy, key) || !sibling.canReclaim(other.policy, siblingKey)) {
+                throw new IllegalArgumentException("reclaim requires pinned, static, whole-rate conservation budgets");
+            }
+        }
+    }
+
+    private static final class ReclaimEntry extends Entry {
+        private RefillPair refill;
+
+        ReclaimEntry(LimitPolicy policy, KeyHasher hasher) {
+            super(policy, hasher);
+        }
+    }
+
+    private static class Entry {
         private final LimitPolicy policy;
         private final ScopeHash[] scopes;
         private final long aggregate;
@@ -172,6 +222,14 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
         Entry(LimitPolicy policy, KeyHasher hasher) {
             this.policy = policy;
             this.aggregate = KeyBuilder.of().policy(policy.id()).buildHash(hasher.newSession());
+            // Reclaiming entries always use the precomputed aggregate key.
+            // They need neither a dynamic hashing prefix nor a scope array.
+            if (this instanceof ReclaimEntry) {
+                aggregateScope = true;
+                scopes = null;
+                policyPair = null;
+                return;
+            }
             this.policyPair = ScopeHash.pair("policy:", policy.id());
             if (policy.matcher() instanceof ScopedPolicyMatcher matcher) {
                 aggregateScope = matcher.dimensions().stream().anyMatch(d -> d.type() == KeyDimensionType.POLICY);
@@ -246,8 +304,16 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             }
             busy = true;
             try {
+                RefillPair pair = null;
                 for (Entry entry : plan.entries) {
-                    if (entry.scopes != null) {
+                    if (entry instanceof ReclaimEntry lane) {
+                        if (entry.policy.matcher().matches(context)) {
+                            if (pair != null) {
+                                throw new IllegalStateException("multiple selected classes");
+                            }
+                            pair = lane.refill;
+                        }
+                    } else if (entry.scopes != null) {
                         if (!entry.policy.matcher().matches(context)) {
                             continue;
                         }
@@ -275,7 +341,7 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
                         }
                     }
                 }
-                return batch.checkNanos(nowNanos);
+                return pair == null ? batch.checkNanos(nowNanos) : batch.checkReclaiming(pair, nowNanos);
             } catch (RuntimeException | Error e) {
                 hasher.reset();
                 throw e;
