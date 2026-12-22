@@ -294,3 +294,35 @@ worker parks between offers and uses blocking composite locks. The
 budget is supplied at construction. The limiter neither configures
 nor monitors the cgroup. Skip the wait for ordinary on-demand calls.
 See [the shared-VM study](analysis/staged-admission/) for the trade-offs.
+
+### Indexed expiry for concentrated churn
+
+The [indexed study](analysis/indexed-expiry/) trades most shared exact
+pages for fine expiry records. Use this opt-in profile only when the
+load is predominantly single-permit. Recheck all bound policies,
+especially overlapping budgets with larger bursts.
+
+```java
+var limiter = RatebraidLimiter.builder()
+        .withPolicies(List.of())
+        .withSketch(4, 2048)
+        .withShardCapacity(16384)
+        .withSegmentedExactMemory(1024, 2048, 64)
+        .withIndexedOverflow(292864, true)
+        .withStagedAdmission(2, 1200)
+        .build();
+```
+
+The boolean selects direct spill for static single-permit routes whose
+allocated rates are multiples of 1/256 permit per second. Each keeps
+its private exact reserve. A full private set sends the debit straight
+to the indexed arena. Pass false to let these routes borrow shared exact
+pages too. Other rates still try the shared exact pool. The indexed
+arena rounds their deadlines up by less than 1/256 nano-permit. At a
+positive allocated rate of R nano-permits per second this adds at most
+ceil(3,906,249 / R) nanoseconds to an isolated stored deadline. Collisions
+or fallback to rotating banks can delay a grant longer.
+
+Keep enough exact pages for larger bursts, which cannot use the indexed
+arena. The two memory settings are independent. Simply enabling the new
+directory with an unchanged slot count can increase retained memory.
