@@ -1,0 +1,12 @@
+496d2e78551f7ef737f320847910533d37459551
+openjdk version "21.0.13.1" 2026-11-17 LTS
+OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)
+OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)
+Linux 7.0.0-1018-aws
+CPU(s):                                  2
+On-line CPU(s) list:                     0,1
+Model name:                              Intel(R) Xeon(R) 6975P-C
+Thread(s) per core:                      2
+Hypervisor vendor:                       KVM
+NUMA node0 CPU(s):                       0,1
+cpuset cpu io memory hugetlb pids rdma misc dmem

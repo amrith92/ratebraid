@@ -130,3 +130,26 @@ arithmetic and publication under those locks. It does not verify JVM
 execution, progress under starvation, or the distribution of collisions.
 The Java tests and [differential probe](../../benchmarks/analysis/ordered-expiry/QueueAudit.java)
 exercise the circular representation and reuse of the actual arena.
+
+## Directories of packed blocks
+
+Eight additional Lean results cover unpacking four 16-bit lanes, the
+carry bound and zero test in each XOR lane, XOR equality, circular
+directory uniqueness, disjoint block addresses, bounds, expired block
+recycling and safety when the newest matching witness is used. These
+reuse the coverage, monotonicity and atomic publication results above.
+
+Blocks.tla models two owners, two physical blocks, two lanes per block,
+two tags per owner, independent clock ticks and conservative fallback.
+TLC explores 15,403 distinct states. Four mutations permit premature
+reclamation, skip a lane, alias a block across owners or debit a subset
+on rejection. Each triggers an invariant violation. This verifies safe
+reuse under atomic ownership transfer. Eventual reclamation still
+requires maintenance and clock progress.
+
+The model assumes exclusive locking and abstracts the Java free list,
+word loads, duplicate tag lookup and retry sequence. It is a safety
+model. The [Java audit](../../benchmarks/block-study/BlockAudit.java)
+checks the directory against a per-tag deadline table during partial
+fills, clock rebases, releases and reuse. It tracks successful appends
+only. Separate admission replays include the fallback.
