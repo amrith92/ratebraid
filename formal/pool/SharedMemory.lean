@@ -705,3 +705,31 @@ theorem indexed_atomic (before after : Nat → Nat) (ready : Nat → Prop)
 #print axioms indexed_safe
 #print axioms indexed_atomic
 end SharedMemory
+
+namespace SharedMemory
+
+/- A private one-permit entry can only reject while live. On a
+   miss, expired entries may be reused, otherwise the FIFO or bank
+   carries the debit without displacing the live entry. -/
+theorem private_live_denies (now due unit : Nat) (live : now < due) :
+    now + unit < max now due + unit := by omega
+
+theorem private_or_spill (exact spill debt : Nat → Nat) (now k d : Nat)
+    (covered : ∀ i, debt i ≤ max now (max (exact i) (spill i)))
+    (exact' spill' : Nat → Nat)
+    (preserve : ∀ i, exact i ≤ max now (exact' i) ∧ spill i ≤ max now (spill' i))
+    (record : d ≤ exact' k ∨ d ≤ spill' k) :
+    ∀ i, bankRecord debt k d i ≤ max now (max (exact' i) (spill' i)) := by
+  intro i
+  have old := covered i
+  have keep := preserve i
+  unfold bankRecord
+  by_cases e : i = k
+  · rw [if_pos e, e]
+    omega
+  · rw [if_neg e]
+    omega
+
+#print axioms private_live_denies
+#print axioms private_or_spill
+end SharedMemory
