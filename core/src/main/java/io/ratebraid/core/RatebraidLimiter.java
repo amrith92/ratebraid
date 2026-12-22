@@ -311,6 +311,42 @@ public final class RatebraidLimiter {
     }
 
     /**
+     * Bind a new static, full-start, burst-one exact policy. Zero gridNanos
+     * keeps arbitrary nanosecond timestamps using an additional int per slot.
+     * A positive grid admits writes only at grid instants in the monotonic
+     * clock domain. Off-grid callers receive a positive retry. The grid must
+     * divide the refill interval into at most 16000 ticks. No live eviction.
+     * Capacity is divided across stripes and rounded down to a prime per
+     * stripe. Placement failure refuses the entire transaction.
+     */
+    public Budget bindQuotient(LimitPolicy policy, int slots, int gridNanos) {
+        if (!staged || leasedQuota || emptyOnStart || !conservationLedger || gridNanos < 0) {
+            throw new IllegalArgumentException("quotient storage requires static full-start staging");
+        }
+        synchronized (policies) {
+            if (ledgers.containsKey(policy.id()) || closedChildren.containsKey(policy.id())
+                    || virtualParents.contains(policy.id())) {
+                throw new IllegalArgumentException("quotient policy must be bound before use");
+            }
+            var grant = FixedPointQuota.grant(policy, allocation.ceiling(), -1L);
+            if (grant.cap() != FixedPointQuota.ONE || grant.rate() <= 0) {
+                throw new IllegalArgumentException("quotient storage needs one allocated burst permit");
+            }
+            long period = (FixedPointQuota.MAX - 1) / grant.rate() + 1;
+            int stripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
+            int size = QuotientLedger.capacity(slots, stripes);
+            PermitLedger[] prepared = new PermitLedger[stripes];
+            for (int i = 0; i < stripes; i++) {
+                prepared[i] = new QuotientLedger(observationWindow, stripes, size, period, gridNanos);
+            }
+            registerPolicy(policy);
+            var ledger = new PolicyLedger(this, policy, ledgers.size(), null, false, prepared);
+            ledgers.put(policy.id(), ledger);
+            return new Budget(ledger);
+        }
+    }
+
+    /**
      * Construction-time optimization for one known canonical aggregate key per policy.
      * If the policy already has an active ledger (or another pinned key), reuse it unchanged.
      * Both bound and generic paths always resolve to the same authoritative state.
@@ -571,7 +607,7 @@ public final class RatebraidLimiter {
                 if (t.ledger != lane.pinned && (i == 0 || t.ledger != targets[i - 1].ledger)) {
                     advanceLedger(t.ledger, policy, grant, now, policy.staticRate);
                 }
-                long wait = t.ledger.prepare(t.key, policy.staticRate, policy.staticBurst, t.probe);
+                long wait = prepareTarget(targets, i, policy.staticRate, policy.staticBurst);
                 retry = Math.max(retry, t.ledger == lane.pinned ? lane.pinned.jointRetry(wait, peer.pinned) : wait);
             }
             if (retry == 0) {
@@ -657,7 +693,7 @@ public final class RatebraidLimiter {
                     advanceLedger(target.ledger, target.policyLedger, grant, effectiveNow, rate);
                     previous = target.ledger;
                 }
-                long targetRetry = target.ledger.prepare(target.key, rate, burst, target.probe);
+                long targetRetry = prepareTarget(targets, i, rate, burst);
                 if (target.role == 0) {
                     retry = Math.max(retry, targetRetry);
                 } else if (target.role == 1) {
@@ -736,6 +772,31 @@ public final class RatebraidLimiter {
         return retry;
     }
 
+    // A second write to one physical location must be caught before
+    // publishing the root. Targets are sorted by policy, stripe and key.
+    private static long prepareTarget(Target[] targets, int i, double rate, double burst) {
+        Target t = targets[i];
+        if (i > 0 && targets[i - 1].ledger == t.ledger && t.ledger instanceof QuotientLedger q) {
+            return q.prepareDistinct(t.key, t.probe, targets, i);
+        }
+        return t.ledger.prepare(t.key, rate, burst, t.probe);
+    }
+
+    // A displaced key may skip a virgin cell only if its earlier writer
+    // is mandatory. A non-selected alternative would leave a search hole.
+    static int reservation(Target[] targets, int i, int slot) {
+        for (int j = i - 1; j >= 0 && targets[j].ledger == targets[i].ledger; j--) {
+            Target prev = targets[j];
+            if (j > 0 && prev.sameKey(targets[j - 1])) {
+                continue;
+            }
+            if (prev.probe.slot == slot) {
+                return prev.role == 0 ? 1 : 2;
+            }
+        }
+        return 0;
+    }
+
     private long prepareKeys(Target[] targets, int n, long now, QuotaAllocation.Snapshot grant) {
         long retry = 0L;
         for (int i = 0; i < n; i++) {
@@ -747,7 +808,7 @@ public final class RatebraidLimiter {
             if (i == 0 || t.ledger != targets[i - 1].ledger) {
                 advanceLedger(t.ledger, policy, grant, now, policy.staticRate);
             }
-            retry = Math.max(retry, t.ledger.prepare(t.key, policy.staticRate, policy.staticBurst, t.probe));
+            retry = Math.max(retry, prepareTarget(targets, i, policy.staticRate, policy.staticBurst));
         }
         return retry;
     }
@@ -1106,7 +1167,7 @@ public final class RatebraidLimiter {
         }
     }
 
-    private static final class Target {
+    static final class Target {
         private PolicyLedger policyLedger;
         private int stripe;
         private int escrowIndex;
@@ -1165,6 +1226,11 @@ public final class RatebraidLimiter {
         private volatile FixedPointQuota.Grant fixedRecent;
 
         PolicyLedger(RatebraidLimiter owner, LimitPolicy policy, int order, Long pinnedKey, boolean closedChild) {
+            this(owner, policy, order, pinnedKey, closedChild, null);
+        }
+
+        PolicyLedger(RatebraidLimiter owner, LimitPolicy policy, int order, Long pinnedKey,
+                     boolean closedChild, PermitLedger[] prepared) {
             this.owner = owner;
             this.policy = policy;
             this.order = order;
@@ -1187,7 +1253,7 @@ public final class RatebraidLimiter {
             // A pure aggregate never allocates sketch arrays. If a caller later
             // uses another key in this policy, create the ordinary stripes once.
             if (!hasPinned) {
-                shards = createShards();
+                shards = prepared != null ? prepared : createShards();
             } else if (escrowIndex >= 0) {
                 owner.escrow.enterGlobal();
                 try {

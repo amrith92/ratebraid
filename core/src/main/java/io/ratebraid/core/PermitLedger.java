@@ -12,7 +12,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * spill. A cold key uses the minimum of its cells; collisions increase debt.
  * All accesses (including diagnostics) must hold lock.
  */
-final class PermitLedger {
+class PermitLedger {
 
     private static final double REBASE_AT = 1_000_000_000d;
     private static final boolean MULTICORE = Runtime.getRuntime().availableProcessors() > 1;
@@ -661,9 +661,9 @@ final class PermitLedger {
     }
 
     static final class Probe {
-        private int slot;
+        int slot;
         private long lifecycleStarts;
-        private long versionOrFingerprint;
+        long versionOrFingerprint;
         private double nextTat;
         private long fixedNextTat;
         private int fixedNextResidue;
