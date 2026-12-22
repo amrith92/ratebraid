@@ -1,0 +1,92 @@
+# Compacting tag index verification
+
+Run the following at the repository root with JDK 21, Python 3.10+ and Z3
+(command or shared library). These checks target the class files produced
+by the build. Use a clean build when comparing revisions.
+
+```sh
+bash gradlew :core:classes :core:test --tests '*CompactingTagIndexTest' --tests '*IndexedExpiryCertificateTest'
+python3 formal/compacting/check.py
+python3 formal/quotient/interleave.py
+python3 formal/compacting/packed_bytecode.py core/build/classes/java/main
+python3 formal/compacting/staged_bytecode.py core/build/classes/java/main
+```
+
+## Safety argument
+
+Fix a stripe, a key and an instant on its monotone virtual clock. A grant
+incurs one permit of debt. While that debt is live, the exact tier or the
+spill path must give this key a deadline no earlier than its real due time.
+The key need not be recoverable from a tag. Multiple keys may depend on a
+single witness. This invariant allows a safe refusal of an eligible key.
+
+* A miss checks the tag and the rotating bank and uses the later deadline.
+  A full directory or unavailable block routes a committed debit to the
+  existing rotating bank. Its live bits must remain set until expiry, and
+  a subsequent spill cannot shorten the bank deadline.
+* A second lookup at commit handles an alias introduced by another member
+  of the same transaction. Taking the maximum of two deadlines retains
+  both debts. Fractional rounding is towards the future. Translation
+  preserves remaining whole and fractional credit for a live lane.
+* A renewed head can expire after its tail. Retirement tests every occupied
+  lane in the compacting mode. Inside the filter, after consuming x lanes,
+  y surviving lanes occupy the prefix and y ≤ x. Choose any still-live
+  witness. Its position is either in the packed prefix or in the unread
+  suffix. The next copy preserves its tag and a sufficient deadline in
+  one of those regions. The base case has x = y = 0. At x = n the
+  suffix is empty. The cleared partial tail and released whole blocks
+  are disjoint from every survivor.
+* The caller holds the target stripe locks. The directory is private to
+  one stripe. The arena monitor serializes transfer of whole blocks.
+  The free-list head outside the monitor is only a hint. A failed borrow
+  results in fallback. No pointer returned by lookup is kept across a
+  compaction. Lookup returns a one-based handle, storage uses zero-based
+  indexes.
+* At the joined time each mandatory permit is prepared, including the
+  pinned root. A refusal leaves every debit unspent. Time advancement and
+  reclaiming expired entries are permitted on refusal. Success linearizes
+  at root commit. Although the root can unlock first, all affected keyed
+  stripes remain locked through publication. The keys are prepared again
+  if the root advances the common clock. The ledger deduplicates equal
+  adjacent targets after sorting.
+
+## What is checked
+
+1. `check.py` searches for counterexamples to arithmetic, bit-vector,
+   array, reclamation and publication obligations. It checks the inductive
+   witness step for arbitrary input arrays. It also expects counterexamples
+   to truncating a block ID, rounding down, relying on the tail, moving to
+   the wrong position and charging on rejection.
+2. The unchanged schedule checker in `formal/quotient` checks four transactions
+   on two keyed resources and two roots. It explores 3,107 states and 5,460
+   transitions across sixteen initial configurations in the correct model.
+   Its negative controls exercise reversed locks, replay, partial spend and
+   premature unlock. This model abstracts storage behind the witness invariant.
+3. `packed_bytecode.py` reads the actual compiled instructions of
+   `store`, `ticks`, `deadline`, `residue`, `replaceTag` and
+   `BlockOverflow.matches`. For symbolic in-range positions, arbitrary
+   input words and arrays, Z3 checks the stored halves, reconstructed
+   deadline, four destination lanes and four match bits. Equality of the
+   whole output array checks neighbouring tags. A no-op replacement is a
+   negative control.
+4. `staged_bytecode.py` executes the normal control flow of the compiled
+   `stagedBatch` and `prepareKeys` methods in a small interpreter.
+   It checks 2,816 scenarios with one to four keyed entries, adjacent
+   duplicates, common or separate stripes, a stationary or advancing
+   root clock and ready or blocked probes. It compares the returned retry,
+   protected writes and their order with one atomic decision. It assumes
+   sorted inputs, abstracts calls including locking, probe responses and
+   storage commits, and rejects unsupported instructions on explored paths.
+5. Java tests exercise the real classes. Cases include all 65,536 live
+   subsets of a 16-lane block, moving across a wrapped directory, wide
+   IDs, fractional deadlines, origin translation, neighbour reclamation,
+   fallback, concurrent callers and two 200,000-transaction histories
+   through signed clock wrap with independent due times.
+
+The argument assumes valid static grants, exclusive stripe ownership,
+monotone effective time, stable hashing, functioning exact and rotating
+tiers, and normal completion of the commit operations. The checkers trust
+the disassembler, their instruction translations, the solver and the
+stated call contracts. They do not cover arbitrary Java executions,
+exceptions during publication, every JVM interleaving, process loss,
+distributed ownership or a bound on false denials and latency.

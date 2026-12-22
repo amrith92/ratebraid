@@ -1,0 +1,154 @@
+# Compacting tag index
+
+For a source build with a hard memory budget, try the compacting tag
+index when a burst-one account ledger has too many outstanding debts
+to retain full identities. The default is unchanged. Prefer exact keys
+when they fit, or consider [quotient storage](QUOTIENT_STORAGE.md) when
+identities must be recoverable. A tag collision can delay an eligible
+request. This option is unsuitable if every eligible request must pass.
+
+## Configure once, before admission
+
+```java
+var limiter = RatebraidLimiter.builder()
+        .withPolicies(List.of())
+        .withSketch(4, 512)
+        .withShardCapacity(16_384)
+        .withSegmentedExactMemory(1_024, 1_024, 64)
+        .withStagedAdmission(2, 1_200)
+        .withCompactingTagIndex(1_143_920, true)
+        .build();
+var account = limiter.bind(new LimitPolicy("account", 1.0 / 64, 1, 60));
+var service = limiter.bindPinned(new LimitPolicy("root", 10_000_000, 2_000_000, 60), 1);
+var batch = limiter.newBatch();  // keep one per calling thread
+batch.add(account, accountId);
+batch.add(service, 1);
+long retryNanos = batch.checkNanos(System.nanoTime());
+```
+
+Zero means the batch was admitted. A refusal spends no permits.
+Use the same monotonic time domain for the entire limiter. This example
+uses a static allocation with a single owner. Multiple replicas need
+consistent ownership of each identity and conserved shares of the root.
+A restart or a change of backend must respect outstanding debts. There
+is no automatic conversion or recovery of a live ledger.
+
+The setting selects spill storage across the limiter. It requires staged
+admission, segmented exact storage and static fixed-point allocation.
+It applies to ordinary keyed budgets whose allocated burst is one.
+Pinned roots, larger bursts and explicit quotient bindings retain their
+own storage. Choose one spill option. Calling another spill selector
+such as `withIndexedOverflow` replaces the selection. Existing FIFO
+callers keep their original limit and behaviour.
+
+* With `direct=true`, eligible rates divisible by 3,906,250 nano-permits
+  per second use their private exact reserve and then the tag index.
+  Other rates and `direct=false` retain shared exact placement first.
+* The example earns four deadline quanta per nanosecond. It accepts
+  arbitrary nanosecond arrivals without clock rounding at that rate.
+  Other rates can round debt upwards by less than 1/256 nano-permit.
+  Aliases and conservative fallback can delay service further.
+
+## Budgeting
+
+The first argument is a count of slots, a multiple of 16 from 16 through
+536,870,912. The shared arena consumes eight payload bytes per slot.
+Each eligible policy also needs a directory in each keyed stripe.
+For S slots, start with B = 32 buckets and double B while S exceeds
+64 × 112 × B, up to B = 65,536. Directory payload is 36 × B bytes
+per stripe per eligible policy. Add Java object and array headers,
+private reserves, shared exact storage, observation counters, rotating
+banks and transaction workspaces. The example measured 9,888,856
+reachable bytes with one caller. Measure again after binding every
+policy in your own application.
+
+One bucket can reach at most eight blocks of sixteen entries. Fewer
+stripes, skew, a small number of busy buckets, multiple policies and
+partially occupied blocks reduce usable capacity. The slot count alone
+does not determine how many identities can be admitted.
+
+## Publication and reclamation
+
+The staged protocol still locks the keyed stripes before the root,
+rechecks at the joined timestamp when necessary and publishes the root
+only if all mandatory probes succeed. The keyed locks protect pending
+commits while the root becomes available to another transaction.
+
+An in-place renewal retains the later deadline. If another entry in the
+same batch has already claimed the same tag, commit rechecks it under
+the lock. Every occupied lane is tested before retiring an entire head
+block. Under block pressure the stripe packs live entries towards the
+front, clears the unused tail and returns whole empty blocks. When the
+pool is empty it can inspect up to sixteen other buckets in the same
+stripe. A failed placement uses the existing rotating fallback. The
+arena monitor protects block transfer. A long-idle origin shift may
+translate the whole stripe under its lock.
+
+## Measurements
+
+### Individual nanosecond arrivals, full live population
+
+Each position was offered at 137 + 500i ns, then again at intervals
+of 64 seconds. A separate fresh account was tried after each refusal
+until that position had an outstanding debt. These attempts are excluded
+from the scored population. Each wave ended with exactly N live debts.
+The cap at each size was the smaller of the two earlier measured
+quotient footprints.
+
+| Debts targeted | Wave | Bytes | Scored grants | Served % | p99 µs | p99.9 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1M | Initial | 9,888,856 | 999,533 | 99.953300 | 1.402 | 28.514 |
+| 1M | Refill | 9,888,856 | 1,000,000 | 100.000000 | 1.643 | 34.685 |
+| 1M | Replace | 9,888,856 | 998,825 | 99.882500 | 16.130 | 69.500 |
+| 10M | Initial | 99,881,048 | 9,994,154 | 99.941540 | 1.823 | 36.479 |
+| 10M | Refill | 99,881,048 | 9,999,999 | 99.999990 | 2.054 | 48.962 |
+| 10M | Replace | 99,881,048 | 9,988,436 | 99.884360 | 5.119 | 71.945 |
+| 100M | Initial | 962,125,400 | 99,927,136 | 99.927136 | 2.976 | 101.000 |
+| 100M | Refill | 962,125,400 | 99,997,772 | 99.997772 | 2.986 | 66.244 |
+| 100M | Replace | 962,125,400 | 99,854,634 | 99.854634 | 8.295 | 183.000 |
+
+At 100M the first wave required 72,935 additional attempts.
+All 100 million winners were tested at the exact refill boundary.
+2,228 were refused then. Replacing every account
+required 145,604 extra attempts to restore the full population.
+The graph stayed within the 962,125,416-byte ceiling. The three loops
+took 289.9, 248.4 and 360.6
+wall-clock seconds. Maintaining 100M outstanding grants on this policy
+in real time would require 1,562,500 successful admissions per second.
+
+### Original every-four-millisecond groups
+
+This trace retains the previous tag index's slot counts and memory
+ceiling. It replays all original offers at refill, including previously
+refused names. The last wave changes every identity. Additional offers
+to reach N live debts occur only after scoring that last wave.
+
+| Debts targeted | Wave | Bytes | Scored grants | Served % | p99 µs | p99.9 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1M | Initial | 9,991,256 | 999,543 | 99.954300 | 1.674 | 154.000 |
+| 1M | Refill | 9,991,256 | 999,543 | 99.954300 | 2.154 | 262.000 |
+| 1M | Replace | 9,991,256 | 999,107 | 99.910700 | 12.283 | 505.000 |
+| 10M | Initial | 99,991,256 | 9,994,169 | 99.941690 | 2.064 | 169.000 |
+| 10M | Refill | 99,991,256 | 9,994,168 | 99.941680 | 2.134 | 147.000 |
+| 10M | Replace | 99,991,256 | 9,988,384 | 99.883840 | 5.851 | 167.000 |
+| 100M | Initial | 962,242,520 | 99,926,994 | 99.926994 | 4.087 | 295.000 |
+| 100M | Refill | 962,242,520 | 99,925,121 | 99.925121 | 4.429 | 156.000 |
+| 100M | Replace | 962,242,520 | 99,855,278 | 99.855278 | 10.310 | 119.000 |
+
+The 100M grouped run renewed 99,925,121 of 99,926,994
+previous winners. Across the two series no forbidden grant was seen
+in 22,537,695 sampled early, duplicate and still-live probes.
+These samples complement the model checks and Java tests.
+
+All figures are from synthetic, single-caller replays with supplied
+timestamps on a shared VM. One run per size and schedule. The two
+series overlapped. The measured graph excludes the external oracle,
+measurement buffers, VM overhead and transient allocations. It is
+not an RSS ceiling. Percentiles include all scored decisions and exclude
+guard requests and extra offers. Wall times include driver overhead.
+The schedules do not demonstrate a sustained wall-clock arrival rate,
+production tail latency, or a universal bound on false denials.
+
+See the [driver and measurement protocol](https://github.com/amrith92/ratebraid/tree/main/benchmarks/compacting-tags),
+[recorded measurements](https://github.com/amrith92/ratebraid/blob/main/benchmarks/compacting-tags/summary.csv)
+and [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting).

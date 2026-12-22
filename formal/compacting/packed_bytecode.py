@@ -1,0 +1,128 @@
+"""Translate the compiled packing primitives into bit-vector and array terms.
+
+Run on JDK 17+ with core/build/classes/java/main as the argument. Only the
+straight-line subset used here is supported. Every array and the input word
+are symbolic. Java array lengths and in-bounds indexes are separate obligations
+in check.py. This does not model exceptions or racy array access.
+"""
+import re
+import subprocess
+import sys
+
+from solver import solve
+
+if not __debug__:
+    raise SystemExit("assertions required")
+text = subprocess.check_output([
+    "java", "-XX:TieredStopAtLevel=1", "-XX:ActiveProcessorCount=1", "-m",
+    "jdk.jdeps/com.sun.tools.javap.Main", "-c", "-p", "-classpath", sys.argv[1],
+    "io.ratebraid.core.IndexedOverflow", "io.ratebraid.core.BlockOverflow"
+], text=True)
+prelude = """(set-logic QF_AUFBV)
+(declare-const i (_ BitVec 32))
+(declare-const v (_ BitVec 64))
+(declare-const origin (_ BitVec 64))
+(declare-const high (Array (_ BitVec 32) (_ BitVec 32)))
+(declare-const low (Array (_ BitVec 32) (_ BitVec 16)))
+(declare-const tags (Array (_ BitVec 32) (_ BitVec 64)))
+(assert (bvult i #x20000000))
+"""
+arrays = {k: k for k in ("high", "low", "tags")}
+
+
+def constant(value, bits=32):
+    return f"(_ bv{int(value) % (1 << bits)} {bits})"
+
+
+def translate(name, frame):
+    body = text.split(" " + name + "(", 1)[1].split("Code:", 1)[1].split("\n\n", 1)[0]
+    stack = []
+    pop = stack.pop
+    push = stack.append
+    for line in body.strip().splitlines():
+        main, _, note = line.partition("//")
+        _, op, *args = main.split()
+        if op.startswith(("iload", "lload", "aload")):
+            push(frame[int(args[0] if args else op[-1])])
+        elif op.startswith("istore"):
+            frame[int(args[0] if args else op[-1])] = pop()
+        elif op == "getfield":
+            field = note.split(":")[0].split()[-1].split(".")[-1]
+            assert pop() == ("self" if field in ("arena", "origin") else "arena")
+            assert field in (*arrays, "arena", "origin")
+            push(field)
+        elif op in ("caload", "iaload", "laload"):
+            idx, arr = pop(), pop()
+            value = f"(select {arrays[arr]} {idx})"
+            push(f"((_ zero_extend 16) {value})" if op == "caload" else value)
+        elif op in ("castore", "iastore", "lastore"):
+            value, idx, arr = pop(), pop(), pop()
+            if op == "castore":
+                value = f"((_ extract 15 0) {value})"
+            arrays[arr] = f"(store {arrays[arr]} {idx} {value})"
+        elif op in ("ldc2_w", "ldc", "ldc_w"):
+            push(constant(note.split()[-1].rstrip("lL"), 64 if op == "ldc2_w" else 32))
+        elif op.startswith("iconst_"):
+            push(constant(op[-1]))
+        elif op in ("bipush", "sipush"):
+            push(constant(args[0]))
+        elif op in ("lshl", "lushr", "iushr"):
+            shift, value = pop(), pop()
+            width = 32 if op == "iushr" else 64
+            amount = f"(bvand {shift} {constant(width-1)})"
+            if width == 64:
+                amount = f"((_ zero_extend 32) {amount})"
+            operation = "bvshl" if op == "lshl" else "bvlshr"
+            push(f"({operation} {value} {amount})")
+        elif op in ("land", "lor", "lxor", "ladd", "iand", "imul", "isub"):
+            b, a = pop(), pop()
+            push(f"(bv{op[1:]} {a} {b})")
+        elif op == "i2l":
+            push(f"((_ sign_extend 32) {pop()})")
+        elif op == "l2i":
+            push(f"((_ extract 31 0) {pop()})")
+        elif op == "i2c":
+            push(f"(bvand {pop()} #x0000ffff)")
+        elif op == "invokestatic" and "java/lang/Integer.toUnsignedLong:(I)J" in note:
+            push(f"((_ zero_extend 32) {pop()})")
+        elif op == "invokevirtual" and "Method ticks:(I)J" in note:
+            i, obj = pop(), pop()
+            push(translate("ticks", {0: obj, 1: i}))
+        elif op in ("ireturn", "lreturn", "return"):
+            result = None if op == "return" else pop()
+            assert not stack
+            return result
+        else:
+            raise AssertionError((name, line))
+    raise AssertionError(name)
+
+
+def prove(label, claim, expected="unsat"):
+    result = solve(prelude + f"(assert (not {claim}))\n(check-sat)\n")
+    print(label, result)
+    assert result == expected
+
+
+original = arrays.copy()
+translate("store", {0: "self", 1: "i", 2: "v"})
+slot = {0: "self", 1: "i"}
+handle = {0: "self", 1: "(bvadd i #x00000001)"}
+prove("write", f"""(and (= {arrays['high']} (store high i ((_ extract 47 16) v)))
+ (= {arrays['low']} (store low i ((_ extract 15 0) v))) (= {arrays['tags']} tags))""")
+prove("read", f"(= {translate('ticks', slot)} (bvand v #x0000ffffffffffff))")
+prove("deadline", f"(= {translate('deadline', handle)} (bvadd origin ((_ zero_extend 24) ((_ extract 47 8) v))))")
+prove("residue", f"(= {translate('residue', handle)} (bvmul ((_ zero_extend 24) ((_ extract 7 0) v)) {constant(3906250)}))")
+arrays = original.copy()
+translate("replaceTag", {0: "self", 1: "i", 2: "v"})
+assert arrays["low"] == "low" and arrays["high"] == "high"
+word = "(bvlshr i #x00000002)"
+mask = translate("matches", {0: "v"})
+for lane in range(4):
+    shift = lane * 16
+    keep = constant(~(65535 << shift), 64)
+    new = f"(bvshl (bvand v #x000000000000ffff) {constant(shift,64)})"
+    expected = f"(store tags {word} (bvor (bvand (select tags {word}) {keep}) {new}))"
+    prove("tag_" + str(lane), f"(=> (= ((_ extract 1 0) i) #b{lane:02b}) (= {arrays['tags']} {expected}))")
+    prove("match_" + str(lane), f"""(= (= ((_ extract {shift+15} {shift}) v) #x0000)
+        (= ((_ extract {shift+15} {shift+15}) {mask}) #b1))""")
+prove("bad_noop", f"(= {arrays['tags']} tags)", "sat")

@@ -96,7 +96,11 @@ public final class RatebraidLimiter {
         if (staged && (!builder.segmented || builder.escrowWorkers != 0)) {
             throw new IllegalArgumentException("staging requires static segmented storage without escrow");
         }
-        fineArena = builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct)
+        if (builder.indexed && builder.compactingTags && !staged) {
+            throw new IllegalArgumentException("compacting tags require staged admission");
+        }
+        fineArena = builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
+                builder.compactingTags)
                 : builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
                 : builder.fineSlots == 0 ? null : builder.blocked
                 ? new BlockOverflow.Arena(builder.fineSlots)
@@ -1620,6 +1624,7 @@ public final class RatebraidLimiter {
         private boolean blocked;
         private boolean compact;
         private boolean indexed;
+        private boolean compactingTags;
         private boolean direct;
         private boolean staged;
         private boolean constrained;
@@ -1779,8 +1784,25 @@ public final class RatebraidLimiter {
          * Other policies retain access to the shared exact pool.
          */
         public Builder withIndexedOverflow(int slots, boolean direct) {
-            IndexedOverflow.Arena.validate(slots);
+            return indexedOverflow(slots, direct, false);
+        }
+
+        /**
+         * Opt in to compacting 16-bit tags for static burst-one spill. Requires
+         * staged admission and segmented exact memory. The arena is shared, but
+         * each eligible policy pays for its own stripe directories. Allocate
+         * 16..536870912 slots in multiples of 16. A tag collision can postpone
+         * admission. The configured slot count is not a guarantee of service.
+         * Direct placement follows the same rate rule as withIndexedOverflow.
+         */
+        public Builder withCompactingTagIndex(int slots, boolean direct) {
+            return indexedOverflow(slots, direct, true);
+        }
+
+        private Builder indexedOverflow(int slots, boolean direct, boolean compacting) {
+            IndexedOverflow.Arena.validate(slots, compacting);
             indexed = true;
+            compactingTags = compacting;
             this.direct = direct;
             compact = false;
             grouped = false;
