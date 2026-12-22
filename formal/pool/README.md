@@ -103,3 +103,30 @@ deadline per owner abstracts the bank. Early release and forgetting the
 fallback must each violate conservation. Run the existing pool commands
 to check all models. Java tests cover chain reuse, observation reset,
 concurrent pressure, fractional expiry and non-debit on rejection.
+
+## Ordered single-permit queues
+
+The nine additional lemmas in SharedMemory.lean use a list of (fingerprint,
+deadline) pairs. For each key, its debt has expired or has a witness at
+least as late in the queue or the conservative fallback. This permits
+duplicate fingerprints. Dropping any fully expired prefix preserves
+coverage. For a static one-permit stripe, adding one interval to the
+monotone clock and saturating both timestamps on rebase preserve order.
+Testing the last occupied lane therefore suffices to reclaim a group.
+The unpack lemma checks all four unsigned fields of a 64-bit metadata
+word, including the link. The publication lemmas model one all-ready
+decision for the complete batch under exclusive ownership.
+
+Ordered.tla explores two independent clocks, three keys per owner, a
+collision, two shared logical slots and a fallback bound. Each step can
+drop a recovered prefix, advance a clock or attempt a one- or two-owner
+batch. The model visits 2,585 distinct states. Early release, skipping a
+lane and discarding prior records violate conservation. Committing the
+eligible subset on rejection violates atomicity.
+
+The model flattens physical nodes into their occupied lanes. It assumes
+owner locks, a correctly transferred free list, monotonic fixed-point
+arithmetic and publication under those locks. It does not verify JVM
+execution, progress under starvation, or the distribution of collisions.
+The Java tests and [differential probe](../../benchmarks/analysis/ordered-expiry/QueueAudit.java)
+exercise the circular representation and reuse of the actual arena.
