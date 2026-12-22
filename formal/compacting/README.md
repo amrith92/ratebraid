@@ -7,6 +7,8 @@ by the build. Use a clean build when comparing revisions.
 ```sh
 bash gradlew :core:classes :core:test --tests '*CompactingTagIndexTest' --tests '*IndexedExpiryCertificateTest'
 python3 formal/compacting/check.py
+python3 formal/compacting/reserve.py
+python3 formal/compacting/side_bytecode.py core/build/classes/java/main
 python3 formal/quotient/interleave.py
 python3 formal/compacting/packed_bytecode.py core/build/classes/java/main
 python3 formal/compacting/staged_bytecode.py core/build/classes/java/main
@@ -90,3 +92,16 @@ the disassembler, their instruction translations, the solver and the
 stated call contracts. They do not cover arbitrary Java executions,
 exceptions during publication, every JVM interleaving, process loss,
 distributed ownership or a bound on false denials and latency.
+
+## Retry-aware reserve
+
+The reserve check models per-key coverage and joint debits. It includes
+counterexamples for premature promotion, partial debit and live eviction.
+The side-table checker symbolically unrolls the compiled eight-way scans for
+one set. It checks expiry, owner lookup, hint-only marking and successful
+publication to a single expired position. Exact ownership is unique initially
+and preserved by commit. Removing uniqueness gives the duplicate-owner
+counterexample. The packing checker verifies both 40-bit and 34-bit whole
+fields, with eight fractional bits in each. These checks assume valid static
+configuration, exclusive stripe locks, normal return and conservative coverage
+on the ordinary spill path. They do not establish a minimum recovery rate.

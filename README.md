@@ -81,6 +81,7 @@ for the mapping and differences in semantics (not Ratebraid deployments).
 | [Resilience4j integration](docs/RESILIENCE4J.md) | Real 2.x decorators, retries, circuit breakers and async handling |
 | [Tuning](docs/TUNING_GUIDE.md) | Resource budgets, precision and admission overhead trade-offs |
 | [Compacting tag index](docs/COMPACTING_TAG_INDEX.md) | Optional staged storage for burst-one limits, with measured capacity, recovery and latency |
+| [Retry-aware exact reserve](docs/COMPACTING_TAG_INDEX.md#retry-aware-exact-reserve) | Opt-in collision handling for accounts repeatedly refused under the same short tag |
 | [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Capacity envelope, atomic composition, bounded state and quota ownership |
 | [Benchmark visualizations](docs/BENCHMARKS.md) | Evidence against the four design principles, including adverse results |
 | [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |

@@ -18,6 +18,13 @@ text = subprocess.check_output([
     "jdk.jdeps/com.sun.tools.javap.Main", "-c", "-p", "-classpath", sys.argv[1],
     "io.ratebraid.core.IndexedOverflow", "io.ratebraid.core.BlockOverflow"
 ], text=True)
+retry = subprocess.check_output([
+    "java", "-XX:TieredStopAtLevel=1", "-XX:ActiveProcessorCount=1", "-m",
+    "jdk.jdeps/com.sun.tools.javap.Main", "-c", "-p", "-classpath", sys.argv[1],
+    "io.ratebraid.core.IndexedOverflow$RetryStripe"
+], text=True)
+for dump, width in ((text, 40), (retry, 34)):
+    assert re.search(r"int timeBits\(\);\s+Code:\s+0:\s+bipush\s+" + str(width) + r"\s+2:\s+ireturn", dump)
 prelude = """(set-logic QF_AUFBV)
 (declare-const i (_ BitVec 32))
 (declare-const v (_ BitVec 64))
@@ -62,6 +69,8 @@ def translate(name, frame):
             arrays[arr] = f"(store {arrays[arr]} {idx} {value})"
         elif op in ("ldc2_w", "ldc", "ldc_w"):
             push(constant(note.split()[-1].rstrip("lL"), 64 if op == "ldc2_w" else 32))
+        elif op in ("lconst_0", "lconst_1"):
+            push(constant(op[-1],64))
         elif op.startswith("iconst_"):
             push(constant(op[-1]))
         elif op in ("bipush", "sipush"):
@@ -74,7 +83,7 @@ def translate(name, frame):
                 amount = f"((_ zero_extend 32) {amount})"
             operation = "bvshl" if op == "lshl" else "bvlshr"
             push(f"({operation} {value} {amount})")
-        elif op in ("land", "lor", "lxor", "ladd", "iand", "imul", "isub"):
+        elif op in ("land", "lor", "lxor", "ladd", "lsub", "iadd", "iand", "imul", "isub"):
             b, a = pop(), pop()
             push(f"(bv{op[1:]} {a} {b})")
         elif op == "i2l":
@@ -85,6 +94,14 @@ def translate(name, frame):
             push(f"(bvand {pop()} #x0000ffff)")
         elif op == "invokestatic" and "java/lang/Integer.toUnsignedLong:(I)J" in note:
             push(f"((_ zero_extend 32) {pop()})")
+        elif op == "invokevirtual" and "Method timeBits:()I" in note:
+            assert pop() == "self"
+            push(constant(bits))
+        elif op == "invokevirtual" and "Method timeMask:()J" in note:
+            push(translate("timeMask",{0: pop()}))
+        elif op == "invokevirtual" and "Method packed:(I)J" in note:
+            i, obj = pop(), pop()
+            push(translate("packed",{0:obj,1:i}))
         elif op == "invokevirtual" and "Method ticks:(I)J" in note:
             i, obj = pop(), pop()
             push(translate("ticks", {0: obj, 1: i}))
@@ -109,8 +126,11 @@ slot = {0: "self", 1: "i"}
 handle = {0: "self", 1: "(bvadd i #x00000001)"}
 prove("write", f"""(and (= {arrays['high']} (store high i ((_ extract 47 16) v)))
  (= {arrays['low']} (store low i ((_ extract 15 0) v))) (= {arrays['tags']} tags))""")
-prove("read", f"(= {translate('ticks', slot)} (bvand v #x0000ffffffffffff))")
-prove("deadline", f"(= {translate('deadline', handle)} (bvadd origin ((_ zero_extend 24) ((_ extract 47 8) v))))")
+prove("raw", f"(= {translate('packed', slot)} (bvand v #x0000ffffffffffff))")
+for bits in (34,40):
+    mask=constant((1<<(bits+8))-1,64)
+    prove("ticks"+str(bits),f"(= {translate('ticks', slot)} (bvand v {mask}))")
+    prove("deadline"+str(bits),f"(= {translate('deadline',handle)} (bvadd origin (bvlshr (bvand v {mask}) {constant(8,64)})))")
 prove("residue", f"(= {translate('residue', handle)} (bvmul ((_ zero_extend 24) ((_ extract 7 0) v)) {constant(3906250)}))")
 arrays = original.copy()
 translate("replaceTag", {0: "self", 1: "i", 2: "v"})

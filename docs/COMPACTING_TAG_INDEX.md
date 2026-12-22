@@ -49,6 +49,47 @@ callers keep their original limit and behaviour.
   Other rates can round debt upwards by less than 1/256 nano-permit.
   Aliases and conservative fallback can delay service further.
 
+## Retry-aware exact reserve
+
+Use this option when the same eligible accounts repeatedly lose to earlier
+arrivals under the same tag. In the builder above, replace the final storage
+call with `.withRetryAwareTagIndex(1_142_384, 64)`. Keep staged admission
+and segmented exact memory enabled. Use one setting for the lifetime of the
+ledger. Existing configurations keep their original memory layout.
+
+The first argument counts positions in the **shared tag arena**. The second
+counts **additional exact positions per eligible stripe per policy**. Supply
+a power of two from 8 to 1,048,576. The builder uses direct placement where
+the allocated rate permits it. Budget 24 payload bytes per exact slot plus
+array and object headers. The builder does not subtract those bytes for you.
+Here are the paired configurations for a single 64-stripe account policy
+and a pinned service. Remeasure if the policy count, JVM or shard count changes.
+
+| Live debts | Ordinary compacting slots | Retry-aware slots | Exact positions per stripe |
+| --- | ---: | ---: | ---: |
+| 1M | 1,156,720 | 1,142,384 | 64 |
+| 10M | 11,813,824 | 11,713,472 | 512 |
+| 100M | 114,237,664 | 113,449,184 | 4,096 |
+
+A refusal alone tells us little. Six extra bits of the granting key's hash
+distinguish some collisions from a retry of the same key. A mismatch marks a
+group for future placement. It cannot admit a request. On a later authorised
+grant, a free exact slot may hold the full key and its deadline. The previous
+winner can then renew there, leaving the tag available to another account.
+An unexpired owner cannot be displaced. A matching six-bit value, a full
+set or pressure on the fallback can still cause repeat refusals.
+
+These bits shorten the relative time field from 40 to 34 whole nano-permit
+bits, retaining all eight fractional bits. The range falls from about 1,100 to
+17.18 permits. A translation scans a stripe. Measure that cost at the intended
+rate, especially on fast-refilling keys. Prefer exact storage when it fits.
+
+In the [paired replay](https://github.com/amrith92/ratebraid/tree/main/benchmarks/retry-reserve), 71,988 of
+73,194 initial misses recovered at 100M. Return refusals fell from 75,303
+to 3,315. Decision p99 rose from 3.807 to 4.628 µs and p99.9 from 138 to
+261 µs. These were supplied-time trials on a shared VM. The ordinary backend
+figures below use separate traces.
+
 ## Budgeting
 
 The first argument is a count of slots, a multiple of 16 from 16 through

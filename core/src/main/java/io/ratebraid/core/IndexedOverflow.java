@@ -6,13 +6,13 @@ import static io.ratebraid.core.LifecycleExactTier.less;
 
 /**
  * Single-permit FIFO or compacting index with four packed tag words per 16-slot block.
- * Each lookup scans at most 32 tag words. The 48-bit deadline uses two unsigned parts
- * in parallel arrays and is read only on a match, expiry check or translation.
+ * Each lookup scans at most 32 tag words. The 48-bit lane payload uses two unsigned parts
+ * in parallel arrays. Retry stripes keep six witness bits and a 42-bit deadline.
  * Round only toward a later deadline. The maximum excess is strictly
  * below 1/256 nano-permit. Aligned rates retain exact timestamps.
  * All owner operations run under the stripe lock.
  */
-final class IndexedOverflow extends SpillQueue {
+class IndexedOverflow extends SpillQueue {
     private static final int LANES = 16;
     private static final int MIN_BUCKETS = 32;
     // A fingerprint has 16 routing bits and a 16-bit nonzero tag.
@@ -30,7 +30,7 @@ final class IndexedOverflow extends SpillQueue {
     private long origin;
     private int cursor;
 
-    static final class Arena extends Pool {
+    static class Arena extends Pool {
         private final long[] tags;
         private final int[] high;
         private final char[] low;
@@ -88,6 +88,48 @@ final class IndexedOverflow extends SpillQueue {
                 first = id;
             }
         }
+    }
+
+    // Keep the original arena and stripe layouts when the reserve is off.
+    static final class RetryArena extends Arena {
+        private final int slotsPerStripe;
+
+        RetryArena(int slots, int slotsPerStripe) {
+            super(slots, true, true);
+            this.slotsPerStripe = slotsPerStripe;
+        }
+
+        @Override
+        IndexedOverflow stripe() {
+            return new RetryStripe(this);
+        }
+    }
+
+    private static final class RetryStripe extends IndexedOverflow {
+        private final CollisionReserve side;
+
+        RetryStripe(RetryArena arena) {
+            super(arena);
+            side = new CollisionReserve(arena.slotsPerStripe, super.buckets());
+        }
+
+        @Override
+        CollisionReserve reserve() {
+            return side;
+        }
+
+        @Override
+        int timeBits() {
+            return 34;
+        }
+    }
+
+    CollisionReserve reserve() {
+        return null;
+    }
+
+    int timeBits() {
+        return 40;
     }
 
     private IndexedOverflow(Arena arena) {
@@ -161,7 +203,26 @@ final class IndexedOverflow extends SpillQueue {
         return 0;
     }
 
+    // Six high bits distinguish some aliases. A match proves nothing.
+    private long witness(long key) {
+        return PrimitiveHotCache.mix(key ^ salt) >>> 58;
+    }
+
+    void observe(int index, int code, long key, long now, long part) {
+        if (reserve() != null && (packed(index - 1) >>> 42) != witness(key)) {
+            reserve().mark(code, now, part);
+        }
+    }
+
+    private long timeMask() {
+        return (1L << (timeBits() + 8)) - 1;
+    }
+
     private long ticks(int slot) {
+        return packed(slot) & timeMask();
+    }
+
+    private long packed(int slot) {
         return (Integer.toUnsignedLong(arena.high[slot]) << 16) | arena.low[slot];
     }
 
@@ -219,7 +280,7 @@ final class IndexedOverflow extends SpillQueue {
                 if (live != i) {
                     int to = lane(b, head, live);
                     replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
-                    store(to, ticks(from));
+                    store(to, packed(from));
                 }
                 live++;
             }
@@ -240,24 +301,31 @@ final class IndexedOverflow extends SpillQueue {
 
     @Override
     boolean append(int code, long deadline, int residue, long now, long part) {
-        // The virtual clock is bounded by FixedPointQuota.MAX plus a grant.
-        // Carry before checking the 40-bit range, including at an origin slide.
+        return appendKey(0, code, deadline, residue, now, part);
+    }
+
+    boolean appendKey(long key, int code, long deadline, int residue, long now, long part) {
+        // Preserve the sub-permit resolution. The shorter horizon slides
+        // more often. The witness never participates in time comparisons.
         int fraction = (residue + QUANTUM - 1) / QUANTUM;
         deadline += fraction >>> 8;
-        if (deadline < now || deadline - now >= (1L << 40)) {
+        if (deadline < now || deadline - now >= (1L << timeBits())) {
             return false;
         }
-        if (deadline - origin >= (1L << 40)) {
+        if (deadline - origin >= (1L << timeBits())) {
             translate(now);
             origin = now;
         }
         long value = ((deadline - origin) << 8) | (fraction & 255);
+        long mark = reserve() == null ? 0L : witness(key) << 42;
         if (arena.compacting) {
             // A second probe under the owner lock handles other commits in
             // this batch. A live alias must cover the later of both debts.
             int hit = lookup(code);
             if (hit != 0) {
-                store(hit - 1, Math.max(ticks(hit - 1), value));
+                if (value >= ticks(hit - 1)) {
+                    store(hit - 1, mark | value);
+                }
                 return true;
             }
         }
@@ -299,7 +367,7 @@ final class IndexedOverflow extends SpillQueue {
             write(address(b, head + n / LANES), id);
         }
         int at = base(b, head + n / LANES) + n % LANES;
-        store(at, value);
+        store(at, mark | value);
         arena.tags[at >>> 2] |= (long) (char) code << ((at & 3) * 16);
         write(b, (head << 8) | (n + 1));
         return true;
@@ -323,7 +391,7 @@ final class IndexedOverflow extends SpillQueue {
 
     private void translate(long now) {
         // Clamp before scaling to handle an arbitrarily long idle interval.
-        long shift = Math.min(now - origin, 1L << 40) << 8;
+        long shift = Math.min(now - origin, 1L << timeBits()) << 8;
         for (int b = 0; b < buckets(); b++) {
             int head = read(b) >>> 8;
             int n = read(b) & 255;
@@ -331,7 +399,8 @@ final class IndexedOverflow extends SpillQueue {
                 int at = base(b, head + j / LANES);
                 int end = at + Math.min(n - j, LANES);
                 for (int i = at; i < end; i++) {
-                    store(i, Math.max(0L, ticks(i) - shift));
+                    long word = packed(i);
+                    store(i, (word & ~timeMask()) | Math.max(0L, (word & timeMask()) - shift));
                 }
             }
         }
@@ -341,5 +410,8 @@ final class IndexedOverflow extends SpillQueue {
     void rebase(long now) {
         translate(now);
         origin = 0;
+        if (reserve() != null) {
+            reserve().rebase(now);
+        }
     }
 }

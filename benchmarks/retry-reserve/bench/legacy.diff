@@ -1,0 +1,149 @@
+--- legacy/IndexedOverflow.java
++++ legacy/IndexedOverflow.java
+@@ -26,8 +26,36 @@
+     // A single reference keeps the original FIFO stripe footprint. Its directory
+     // is char[32 * 9]. Compacting stripes always use int[] block IDs.
+     private final Object directory;
+-    private final long salt = ThreadLocalRandom.current().nextLong();
++    private final long salt = Trace.salts.nextLong();
+     private long origin;
++    private final int[] hints = new int[128];
++    private final long[] keys = new long[128], until = new long[128];
++
++    // This driver uses exactly 1/64 permit/s. Its fractional ticks are exact.
++    private long ticksAt(long time, long residue) {
++        if (buckets() != 256 || time < 0 || time >= (1L << 40)
++                || residue % QUANTUM != 0) throw new AssertionError();
++        return 256 * time + residue / QUANTUM;
++    }
++    void remember(int code) {
++        hints[code & 127] = code & 0xffffff;
++    }
++    boolean owns(long key) {
++        int slot = fingerprint(key) & 127;
++        return until[slot] != 0 && keys[slot] == key;
++    }
++    boolean owes(long key, int code, long now, long part) {
++        int slot = code & 127;
++        return keys[slot] == key && until[slot] > ticksAt(now, part);
++    }
++    boolean reserve(long key, int code, long deadline, int residue, long now, long part) {
++        int slot = code & 127;
++        if ((!owns(key) && hints[slot] != (code & 0xffffff)) || until[slot] > ticksAt(now, part)) return false;
++        until[slot] = ticksAt(deadline, residue);
++        keys[slot] = key;
++        Trace.promotions++;
++        return true;
++    }
+     private int cursor;
+ 
+     static final class Arena extends Pool {
+@@ -286,7 +314,7 @@
+                 head = (head + 1) & 7;
+                 n -= LANES;
+             } else {
+-                if (n == 8 * LANES || arena.first == 0) {
++                if (n == 8 * LANES || arena.first == 0) { if (n == 8 * LANES) Trace.full++; else Trace.pool++;
+                     return false;
+                 }
+                 id = arena.borrow();
+--- legacy/LifecycleExactTier.java
++++ legacy/LifecycleExactTier.java
+@@ -23,8 +23,8 @@
+     private final SegmentedExactTier segments;
+     private int reclaimCursor;
+     private long version;
+-    private final long firstSalt = ThreadLocalRandom.current().nextLong();
+-    private final long secondSalt = ThreadLocalRandom.current().nextLong();
++    private final long firstSalt = Trace.salts.nextLong();
++    private final long secondSalt = Trace.salts.nextLong();
+ 
+     LifecycleExactTier(int capacity, boolean fractional) {
+         this(capacity, fractional, null, capacity);
+--- legacy/PermitLedger.java
++++ legacy/PermitLedger.java
+@@ -299,7 +299,7 @@
+         if (pinned && fixedPinnedTat <= fixedNow) {
+             fixedRemainder = 0;
+         }
+-        if (fixedNow >= FixedPointQuota.MAX) {
++        if (fixedNow >= FixedPointQuota.MAX) { if (fine != null) throw new IllegalStateException("outside experiment");
+             if (pinned) {
+                 fixedPinnedTat = Math.max(0L, fixedPinnedTat - fixedNow);
+             } else {
+@@ -399,6 +399,14 @@
+         if (fixedRate == 0 || fixedCap < FixedPointQuota.ONE) {
+             return Long.MAX_VALUE;
+         }
++        if (fine instanceof IndexedOverflow side && side.owns(key)) {
++            if (fixedInitialDebt != 0 || fixedCap != FixedPointQuota.ONE) throw new AssertionError();
++            if (side.owes(key, side.fingerprint(key), fixedNow, fixedRemainder)) return Long.MAX_VALUE;
++            probe.fixedNextTat = fixedNow + FixedPointQuota.ONE;
++            probe.fixedNextResidue = (int) fixedRemainder;
++            probe.slot = -1;
++            return 0;
++        }
+         long tat;
+         int residue = 0;
+         if (pinned) {
+@@ -430,9 +438,19 @@
+                 if (fine != null) {
+                     // Segmented storage always rechecks exact placement at commit.
+                     // Reuse its version word for the stable, owner-local fingerprint.
+-                    int code = fine.fingerprint(key);
++                    long window = fixedNow / FixedPointQuota.ONE;
++                    int code = fine.fingerprint(Trace.adjust(key, window));
+                     probe.versionOrFingerprint = code;
++                    var side = (IndexedOverflow) fine;
++                    if (side.owes(key, code, fixedNow, fixedRemainder)) return Long.MAX_VALUE;
+                     int i = fine.lookup(code);
++                    if (Trace.ROLL && window > 0) {
++                        int j = fine.lookup(fine.fingerprint(Trace.adjust(key, window - 1)));
++                        if (j != 0 && (i == 0 || earlier(fine.deadline(i), fine.residue(i),
++                                fine.deadline(j), fine.residue(j)))) i = j;
++                    }
++                    if (i != 0 && earlier(fixedNow, (int) fixedRemainder, fine.deadline(i), fine.residue(i))) { Trace.reason |= 1; side.remember(code); }
++                    if (bank != null && earlier(fixedNow, (int) fixedRemainder, bank.deadline(), bank.residue())) Trace.reason |= 2;
+                     if (i != 0 && earlier(tat, residue, fine.deadline(i), fine.residue(i))) {
+                         tat = fine.deadline(i);
+                         residue = fine.residue(i);
+@@ -567,15 +585,22 @@
+     private void commitLifecycle(long key, Probe probe) {
+         long next = probe.fixedNextTat;
+         int residue = probe.fixedNextResidue;
++        if (fine instanceof IndexedOverflow side && side.owns(key)) {
++            if (!side.reserve(key, side.fingerprint(key), next, residue, fixedNow, fixedRemainder))
++                throw new AssertionError();
++            return;
++        }
+         if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
+             boolean stored = lifecycle.segmented()
+                     ? lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)
+                     : lifecycle.insertPrivate(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder);
+             if (!stored) {
+                 if (rotating != null) {
++                    if (fine instanceof IndexedOverflow side && side.reserve(key, side.fingerprint(key),
++                            next, residue, fixedNow, fixedRemainder)) return;
+                     if (fine == null || !fine.append(probe.slot < 0 ? (int) probe.versionOrFingerprint
+-                            : fine.fingerprint(key), next, residue, fixedNow, fixedRemainder)) {
+-                        rotating.spill(key, fixedNow, fixedRemainder);
++                            : fine.fingerprint(Trace.adjust(key, fixedNow / FixedPointQuota.ONE)), next, residue, fixedNow, fixedRemainder)) {
++                        Trace.spills++; rotating.spill(key, fixedNow, fixedRemainder);
+                     }
+                 } else {
+                     spill(key, next, residue);
+--- legacy/Trace.java
++++ legacy/Trace.java
+@@ -0,0 +1,12 @@
++package io.ratebraid.core;
++
++/** Diagnostic only. One caller, one account policy, constant burst of one. */
++public final class Trace {
++    public static final boolean ROLL = Boolean.getBoolean("roll");
++    static final java.util.Random salts = new java.util.Random(Long.getLong("saltSeed", 17L));
++    public static int reason;
++    public static long promotions, spills, full, pool;
++    static long adjust(long key, long window) {
++        return ROLL ? key ^ (window * 0x9e3779b97f4a7c15L) : key;
++    }
++}
