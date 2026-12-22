@@ -632,6 +632,7 @@ theorem reclaimAtomic (a b x y k cost : Nat) :
   dsimp [jointCharge]
   split
   · left
+    dsimp only
     exact ⟨by omega, by omega, by omega, rfl, by omega, by omega⟩
   · right
     exact ⟨by omega, rfl⟩
