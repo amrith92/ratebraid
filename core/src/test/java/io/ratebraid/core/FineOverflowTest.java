@@ -90,6 +90,7 @@ class FineOverflowTest {
         runConcurrent(builder(31).build());
         runConcurrent(builder(30).withGroupedOverflow(30).build());
         runConcurrent(builder(32).withBlockOverflow(32).build());
+        runConcurrent(builder(32).withCompactOverflow(32).build());
     }
 
     private void runConcurrent(RatebraidLimiter limiter) throws Exception {
@@ -262,5 +263,112 @@ class FineOverflowTest {
         assertEquals(0, second.checkNanos(33, 4 * ONE));
         assertEquals(0, first.checkNanos(9, 4 * ONE + 1));
         assertTrue(first.checkNanos(9, 4 * ONE + 1) > 0);
+    }
+
+    @Test
+    void packedDeadlinesSlideExactlyAndReuseOnlyExpiredBlocks() {
+        int tick = 3_906_250;
+        var pool = new CompactOverflow.Arena(64);
+        var a = pool.stripe();
+        var b = pool.stripe();
+        long edge = 1L << 40;
+        assertTrue(!a.append(1, ONE, tick - 1, 0, 0));
+        for (int i = 0; i < 32; i++) {
+            assertTrue(a.append(i, edge - 1, tick * i, edge - 1 - ONE, 0));
+        }
+        assertTrue(a.append(65535, edge, tick * 255, edge - ONE, 0));
+        assertEquals(edge - 1, a.deadline(a.lookup(0)));
+        assertEquals(tick * 31, a.residue(a.lookup(31)));
+        assertEquals(tick * 255, a.residue(a.lookup(65535)));
+        a.sweep(edge - 1, tick * 30);
+        assertTrue(!b.append(32, ONE, 0, 0, 0));
+        for (int i = 0; i < 8; i++) {
+            a.sweep(edge - 1, tick * 31);
+        }
+        assertTrue(b.append(32, ONE, 0, 0, 0));
+        assertEquals(0, b.lookup(31));
+        assertEquals(0, a.lookup(0));
+        a.rebase(edge);
+        assertEquals(0, a.deadline(a.lookup(65535)));
+        assertEquals(tick * 255, a.residue(a.lookup(65535)));
+        assertTrue(a.append(65535, ONE, 0, 0, 0));
+        assertEquals(ONE, a.deadline(a.lookup(65535)));
+        assertThrows(IllegalArgumentException.class, () -> builder(1).withCompactOverflow(31));
+        assertThrows(IllegalArgumentException.class, () -> builder(1).withStagedAdmission(0, 1000));
+        assertThrows(IllegalArgumentException.class, () -> RatebraidLimiter.builder()
+                .withStagedAdmission(1, 500).build());
+    }
+
+    @Test
+    void stagedDecisionJoinsClockAndRejectsWithoutTouchingOtherBudgets() {
+        var limiter = builder(32).withCompactOverflow(32).withStagedAdmission(2, 1200).build();
+        var root = limiter.bindPinned(new LimitPolicy("aggregate", 1, 2, 60), 1);
+        var child = limiter.bind(new LimitPolicy("account", 1, 1, 60));
+        var batch = limiter.newBatch();
+        assertEquals(0, root.checkNanos(1, 9 * ONE));
+        batch.add(root, 1);
+        batch.add(child, 3);
+        batch.add(child, 3);
+        assertEquals(0, batch.checkNanos(ONE));
+        assertEquals(1, child.checkNanos(3, 10 * ONE - 1));
+        batch.add(root, 1);
+        batch.add(child, 4);
+        assertTrue(batch.checkNanos(9 * ONE) > 0);
+        assertEquals(0, child.checkNanos(4, 9 * ONE));
+        assertEquals(0, child.checkNanos(3, 10 * ONE));
+        batch.add(root, 1);
+        batch.add(child, 3);
+        assertTrue(batch.checkNanos(10 * ONE) > 0);
+        assertEquals(0, root.checkNanos(1, 10 * ONE));
+        assertTrue(root.checkNanos(1, 10 * ONE) > 0);
+    }
+
+    @Test
+    void stagedRootAndKeyObserversAgreeUnderContention() throws Exception {
+        for (int budget : new int[]{1200, 4000}) {
+            var limiter = RatebraidLimiter.builder().withPolicies(List.of()).withShardCapacity(8192)
+                    .withSketch(4, 1024).withSegmentedExactMemory(8192, 2048, 64)
+                    .withCompactOverflow(4096).withStagedAdmission(4, budget).build();
+            var root = limiter.bindPinned(new LimitPolicy("aggregate", 1, 1500, 60), 1);
+            var child = limiter.bind(new LimitPolicy("key", .015625, 1, 60));
+            var executor = Executors.newFixedThreadPool(4);
+            var barrier = new java.util.concurrent.CyclicBarrier(4);
+            var results = new ArrayList<Future<List<Long>>>();
+            try {
+                for (int w = 0; w < 4; w++) {
+                    int worker = w;
+                    results.add(executor.submit(() -> {
+                        var granted = new ArrayList<Long>();
+                        var tx = limiter.newBatch();
+                        barrier.await();
+                        for (int i = 0; i < 3000; i++) {
+                            long key = 1 + (i + worker * 517) % 3000;
+                            tx.add(root, 1);
+                            tx.add(child, key);
+                            if ((i & 1) == 1) {
+                                tx.add(root, 1);
+                            }
+                            if (tx.checkNanos(1) == 0) {
+                                granted.add(key);
+                            }
+                        }
+                        return granted;
+                    }));
+                }
+                var seen = new java.util.HashSet<Long>();
+                for (var f : results) {
+                    for (long key : f.get(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                        assertTrue(seen.add(key));
+                    }
+                }
+                assertEquals(1500, seen.size());
+                assertTrue(root.checkNanos(1, 1) > 0);
+                for (long key = 1; key <= 3000; key++) {
+                    assertTrue((child.checkNanos(key, 1) > 0) == seen.contains(key));
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+        }
     }
 }

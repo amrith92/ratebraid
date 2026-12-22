@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 
 /**
@@ -48,6 +49,8 @@ public final class RatebraidLimiter {
     private final boolean lifecycleAwareLedger;
     private final boolean rotatingOverflow;
     private final SpillQueue.Pool fineArena;
+    private final boolean staged;
+    private final boolean constrained;
     private final boolean leasedQuota;
     private final SharedExactMemory sharedExact;
     private final int reservedExactSlots;
@@ -88,7 +91,13 @@ public final class RatebraidLimiter {
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
-        fineArena = builder.fineSlots == 0 ? null : builder.blocked
+        staged = builder.staged;
+        constrained = builder.constrained;
+        if (staged && (!builder.segmented || builder.escrowWorkers != 0)) {
+            throw new IllegalArgumentException("staging requires static segmented storage without escrow");
+        }
+        fineArena = builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
+                : builder.fineSlots == 0 ? null : builder.blocked
                 ? new BlockOverflow.Arena(builder.fineSlots)
                 : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
         reservedExactSlots = builder.reservedExactSlots;
@@ -353,6 +362,26 @@ public final class RatebraidLimiter {
             workspace = new Workspace(worker);
         }
 
+        /**
+         * Optional wait for a scheduled worker, outside admission and all locks.
+         * Use System.nanoTime deadlines. Returns false on interruption and leaves
+         * the interrupt flag and batch intact. Ordinary arrivals need no wait.
+         */
+        public boolean awaitArrival(long dueNanos) {
+            long left;
+            while ((left = dueNanos - System.nanoTime()) > 0) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return false;
+                }
+                if (constrained || left > 50_000L) {
+                    LockSupport.parkNanos(left);
+                } else {
+                    Thread.onSpinWait();
+                }
+            }
+            return !Thread.currentThread().isInterrupted();
+        }
+
         public void add(Budget budget, long keyHash) {
             if (workspace.inUse) {
                 throw new IllegalStateException("batch is executing");
@@ -497,6 +526,10 @@ public final class RatebraidLimiter {
         if (workspace.hasEscrow) {
             return checkEscrowWorkspace(workspace);
         }
+        if (staged && !workspace.alternative && targets[count - 1].stripe < 0
+                && targets[count - 2].stripe >= 0) {
+            return stagedBatch(targets, count - 1, nowNanos);
+        }
         acquireTargets(targets, count);
         PermitLedger previous;
         long effectiveNow = escrow == null ? nowNanos : escrow.now();
@@ -555,6 +588,77 @@ public final class RatebraidLimiter {
         }
         record(retry, estimator.recordLocalPermits(1L, effectiveNow));
         return retry;
+    }
+
+    // All keyed locks precede every pinned lock in this limiter, including on
+    // the generic path. No request can enter a keyed owner before publication.
+    private long stagedBatch(Target[] targets, int n, long now) {
+        Target root = targets[n];
+        acquireTargets(targets, n);
+        long retry;
+        try {
+            for (int i = 0; i < n; i++) {
+                now = targets[i].ledger.effectiveNow(now);
+            }
+            var grant = allocation.snapshot(now);
+            retry = prepareKeys(targets, n, now, grant);
+            acquireStage(root.ledger);
+            try {
+                long joined = root.ledger.effectiveNow(now);
+                if (joined != now) {
+                    // The root may have advanced after the keyed probes. Rebuild
+                    // every candidate at the common timestamp, including residues.
+                    now = joined;
+                    retry = prepareKeys(targets, n, now, grant);
+                }
+                PolicyLedger policy = root.policyLedger;
+                advanceLedger(root.ledger, policy, grant, now, policy.staticRate);
+                retry = Math.max(retry, root.ledger.prepare(root.key, policy.staticRate,
+                        policy.staticBurst, root.probe));
+                if (retry == 0) {
+                    // Linearization point. Every pending key is still exclusive.
+                    root.ledger.commit(root.key, root.probe);
+                }
+            } finally {
+                root.ledger.lock.unlock();
+            }
+            if (retry == 0) {
+                for (int i = 0; i < n; i++) {
+                    Target t = targets[i];
+                    if (i == 0 || !t.sameKey(targets[i - 1])) {
+                        t.ledger.commit(t.key, t.probe);
+                    }
+                }
+            }
+        } finally {
+            releaseTargets(targets, n);
+        }
+        record(retry, estimator.recordLocalPermits(1L, now));
+        return retry;
+    }
+
+    private long prepareKeys(Target[] targets, int n, long now, QuotaAllocation.Snapshot grant) {
+        long retry = 0L;
+        for (int i = 0; i < n; i++) {
+            Target t = targets[i];
+            if (i > 0 && t.sameKey(targets[i - 1])) {
+                continue;
+            }
+            PolicyLedger policy = t.policyLedger;
+            if (i == 0 || t.ledger != targets[i - 1].ledger) {
+                advanceLedger(t.ledger, policy, grant, now, policy.staticRate);
+            }
+            retry = Math.max(retry, t.ledger.prepare(t.key, policy.staticRate, policy.staticBurst, t.probe));
+        }
+        return retry;
+    }
+
+    private void acquireStage(PermitLedger ledger) {
+        if (constrained) {
+            ledger.lock.lock();
+        } else {
+            ledger.acquireComposite();
+        }
     }
 
     private int workerFor(Workspace workspace) {
@@ -760,6 +864,15 @@ public final class RatebraidLimiter {
     }
 
     private static void acquireTargets(Target[] targets, int count) {
+        RatebraidLimiter owner = targets[0].policyLedger.owner;
+        if (owner.staged) {
+            for (int i = 0; i < count; i++) {
+                if (i == 0 || targets[i].ledger != targets[i - 1].ledger) {
+                    owner.acquireStage(targets[i].ledger);
+                }
+            }
+            return;
+        }
         // The first lock may wait without holding anything. If a later stripe is
         // busy, release the acquired prefix instead of convoying a shared root.
         // Two retries at most; ordered blocking guarantees progress without a
@@ -806,12 +919,15 @@ public final class RatebraidLimiter {
         }
     }
 
-    // Immutable numeric lock ranks: pinned aggregates first, then ordinary stripes.
-    // This avoids holding a private identity stripe while waiting for a shared aggregate.
+    // One immutable rank order per limiter. Staged transactions take their
+    // pinned root last. The generic path must follow the same order.
     private static final Comparator<Target> TARGET_ORDER = RatebraidLimiter::compareTargets;
 
     private static int compareTargets(Target left, Target right) {
         int result = Boolean.compare(left.stripe >= 0, right.stripe >= 0);
+        if (result != 0 && left.policyLedger.owner.staged) {
+            return -result;
+        }
         if (result == 0) {
             result = Integer.compare(left.policyLedger.order, right.policyLedger.order);
         }
@@ -1334,6 +1450,9 @@ public final class RatebraidLimiter {
         private int fineSlots;
         private boolean grouped;
         private boolean blocked;
+        private boolean compact;
+        private boolean staged;
+        private boolean constrained;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1437,6 +1556,7 @@ public final class RatebraidLimiter {
             }
             grouped = false;
             blocked = false;
+            compact = false;
             fineSlots = slots;
             return withRotatingOverflow();
         }
@@ -1461,6 +1581,35 @@ public final class RatebraidLimiter {
             }
             withFineGrainedOverflow(slots);
             blocked = true;
+            return this;
+        }
+
+        /**
+         * Experimental single-permit spill. One word per slot, in blocks of 32.
+         * Exact for static rates divisible by 1/256 permit per second. Off-grid
+         * deadlines fall back to the conservative rotating bank.
+         */
+        public Builder withCompactOverflow(int slots) {
+            CompactOverflow.Arena.validate(slots);
+            compact = true;
+            grouped = false;
+            blocked = false;
+            fineSlots = slots;
+            return withRotatingOverflow();
+        }
+
+        /**
+         * Experimental keyed-first composition for static segmented ledgers.
+         * Supply the runnable admission worker count and the available CPU budget
+         * in millicores. Below one CPU per worker, avoid speculative lock spins
+         * and park between scheduled offers. This does not set an OS quota.
+         */
+        public Builder withStagedAdmission(int workers, int cpuMillis) {
+            if (workers < 1 || cpuMillis < 1) {
+                throw new IllegalArgumentException("positive worker count and CPU budget required");
+            }
+            staged = true;
+            constrained = cpuMillis < workers * 1000L;
             return this;
         }
 
