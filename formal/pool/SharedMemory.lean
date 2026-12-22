@@ -788,3 +788,77 @@ theorem minute_frontier (start : Nat) :
 #print axioms ceiling_boundary
 #print axioms minute_frontier
 end SharedMemory
+
+namespace SharedMemory
+
+/-- Upper bounds count indexed tag words, not reads by the entire transaction. -/
+theorem tag_scan_max (n : Nat) (h : n ≤ 128) :
+    4 * ((n + 15) / 16) ≤ 32 := by omega
+
+theorem stripe_slots_max (buckets : Nat) (h : buckets ≤ 32) :
+    buckets * (8 * 16) ≤ 4096 := by omega
+
+theorem policy_slots_max (stripes live arena : Nat) (h : stripes ≤ 64)
+    (per : live ≤ stripes * 4096) (pool : live ≤ arena) :
+    live ≤ min arena 262144 := by omega
+
+/-- At each accepted unit the next debt is conservatively represented.
+    Rejections do not change the accepted count. -/
+inductive History (period : Nat) : Nat → Nat → Prop where
+  | empty : History period 0 0
+  | charge {accepted due now next : Nat} :
+      History period accepted due → due ≤ now → now + period ≤ next →
+      History period (accepted + 1) next
+  | deny {accepted due : Nat} : History period accepted due →
+      History period accepted due
+
+theorem history_bound (period accepted due : Nat)
+    (h : History period accepted due) : accepted * period ≤ due := by
+  induction h with
+  | empty => simp
+  | charge _ ready next ih => rw [Nat.succ_mul]; omega
+  | deny _ ih => exact ih
+
+theorem through_last_grant (period prior due last : Nat)
+    (h : History period prior due) (ready : due ≤ last) :
+    prior * period ≤ last := Nat.le_trans (history_bound period prior due h) ready
+
+/-- No extra delay beyond this many nanoseconds for rounding alone.
+    Rate is in nano-permits per second and positive. -/
+theorem rounding_wait (due rate : Nat) (r : 0 < rate) :
+    roundTick due ≤ due + ((3906249 + rate - 1) / rate) * rate := by
+  have d := Nat.div_add_mod (3906249 + rate - 1) rate
+  have m := Nat.mod_lt (3906249 + rate - 1) r
+  have c := ceiling_range due
+  rw [Nat.mul_comm rate] at d
+  omega
+
+/-- Recovery with one distinct, live, unaliased deadline per eligible
+    key, no higher fallback, and enough slack to cover upward rounding. -/
+theorem isolated_ready (due bank now : Nat)
+    (slack : due + 3906249 ≤ now) (free : bank ≤ now) :
+    max bank (roundTick due) ≤ now := by
+  have c := ceiling_range due
+  omega
+
+/-- Two identities with the same observation are indistinguishable to
+    the spill lookup. If one is live, safety rules out admitting the other
+    on this observation alone, even if it is free. -/
+theorem alias_denial (observe : Nat → Nat) (admit : Nat → Bool)
+    (due : Nat → Nat) (a b now : Nat) (same : observe a = observe b)
+    (busy : now < due a) (safe : ∀ k, admit (observe k) = true → due k ≤ now) :
+    admit (observe b) = false := by
+  rw [← same]
+  cases h : admit (observe a) with
+  | false => rfl
+  | true => exact False.elim (Nat.not_le_of_lt busy (safe a h))
+
+#print axioms tag_scan_max
+#print axioms stripe_slots_max
+#print axioms policy_slots_max
+#print axioms history_bound
+#print axioms through_last_grant
+#print axioms rounding_wait
+#print axioms isolated_ready
+#print axioms alias_denial
+end SharedMemory
