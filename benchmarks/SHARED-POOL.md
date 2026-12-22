@@ -231,3 +231,23 @@ and measured limitations. Use `prior-fine` with the pinned #42 JAR to
 compare against the previous unordered implementation. Here `fine`
 denotes scalar FIFO, `equal-grouped` uses 37,998 lanes, and `grouped`
 uses the savings for 41,400 lanes.
+
+### Direct block lookup
+
+The opt-in `withBlockOverflow(42912)` replaces the grouped call in
+the eight-policy replay. Choose a positive multiple of 16 up to 65,520
+slots. Each stripe has eight FIFO directories with eight block IDs each.
+A block holds 16 tags in four consecutive longs. A lookup reads up to
+eight IDs and 32 metadata words. No tag word supplies the next address.
+Blocks can be scattered and Java arrays need not be cache-line aligned.
+On a match the newest matching lane supplies the full-precision deadline.
+
+Every lane expires independently. A block can be reissued only when
+its last occupied lane has expired. Appends can recycle a recovered
+head, and a sweep transfers a whole eligible prefix under one arena
+monitor. On exhaustion the conservative fallback can delay recovery.
+The larger directory and partially filled tails make policy count and
+traffic skew important. Check reachable bytes for your configuration.
+
+See [the block study](analysis/block-expiry/) for the measured budget,
+recovery limitations and shared-VM latency controls.
