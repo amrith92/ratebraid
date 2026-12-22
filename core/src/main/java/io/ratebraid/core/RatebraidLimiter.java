@@ -99,8 +99,10 @@ public final class RatebraidLimiter {
         if (builder.indexed && builder.compactingTags && !staged) {
             throw new IllegalArgumentException("compacting tags require staged admission");
         }
-        fineArena = builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
-                builder.compactingTags)
+        fineArena = builder.indexed && builder.collisionSlots > 0
+                ? new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots)
+                : builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
+                        builder.compactingTags)
                 : builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
                 : builder.fineSlots == 0 ? null : builder.blocked
                 ? new BlockOverflow.Arena(builder.fineSlots)
@@ -1625,6 +1627,7 @@ public final class RatebraidLimiter {
         private boolean compact;
         private boolean indexed;
         private boolean compactingTags;
+        private int collisionSlots;
         private boolean direct;
         private boolean staged;
         private boolean constrained;
@@ -1799,10 +1802,27 @@ public final class RatebraidLimiter {
             return indexedOverflow(slots, direct, true);
         }
 
+        /**
+         * Experimental direct compacting backend with exact collision owners.
+         * Each eligible stripe adds 24 payload bytes per reserve position plus
+         * headers. Reduce the main arena accordingly. The reserve must be a
+         * power of two in [8, 1048576]. Static staged burst-one policies only.
+         */
+        public Builder withRetryAwareTagIndex(int slots, int reservePerStripe) {
+            if (reservePerStripe < 8 || reservePerStripe > (1 << 20)
+                    || Integer.bitCount(reservePerStripe) != 1) {
+                throw new IllegalArgumentException("invalid collision reserve per stripe");
+            }
+            indexedOverflow(slots, true, true);
+            collisionSlots = reservePerStripe;
+            return this;
+        }
+
         private Builder indexedOverflow(int slots, boolean direct, boolean compacting) {
             IndexedOverflow.Arena.validate(slots, compacting);
             indexed = true;
             compactingTags = compacting;
+            collisionSlots = 0;
             this.direct = direct;
             compact = false;
             grouped = false;

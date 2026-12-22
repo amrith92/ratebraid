@@ -432,7 +432,30 @@ class PermitLedger {
                     // Reuse its version word for the stable, owner-local fingerprint.
                     int code = fine.fingerprint(key);
                     probe.versionOrFingerprint = code;
+                    if (fine instanceof IndexedOverflow index && index.reserve() != null) {
+                        CollisionReserve side = index.reserve();
+                        int owner = side.owner(key, code);
+                        if (owner >= 0) {
+                            // Only a successful commit installs a full owner. A
+                            // hint alone never makes a tag safe to disregard.
+                            probe.slot = slot;
+                            long due = side.due[owner];
+                            int fraction = side.residues[owner];
+                            if (earlier(due, fraction, fixedNow, fixedRemainder)) {
+                                due = fixedNow;
+                                fraction = (int) fixedRemainder;
+                            }
+                            probe.fixedNextTat = due + FixedPointQuota.ONE;
+                            probe.fixedNextResidue = fraction;
+                            return FixedPointQuota.retryPermit(due - fixedNow,
+                                    fraction - fixedRemainder, fixedRate);
+                        }
+                    }
                     int i = fine.lookup(code);
+                    if (i != 0 && fine instanceof IndexedOverflow index && index.reserve() != null
+                            && earlier(fixedNow, (int) fixedRemainder, fine.deadline(i), fine.residue(i))) {
+                        index.observe(i, code, key, fixedNow, fixedRemainder);
+                    }
                     if (i != 0 && earlier(tat, residue, fine.deadline(i), fine.residue(i))) {
                         tat = fine.deadline(i);
                         residue = fine.residue(i);
@@ -568,13 +591,23 @@ class PermitLedger {
         long next = probe.fixedNextTat;
         int residue = probe.fixedNextResidue;
         if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
+            if (fine instanceof IndexedOverflow index && index.reserve() != null) {
+                int code = probe.slot < 0 ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
+                if (index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
+                    return;
+                }
+            }
             boolean stored = lifecycle.segmented()
                     ? lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)
                     : lifecycle.insertPrivate(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder);
             if (!stored) {
                 if (rotating != null) {
-                    if (fine == null || !fine.append(probe.slot < 0 ? (int) probe.versionOrFingerprint
-                            : fine.fingerprint(key), next, residue, fixedNow, fixedRemainder)) {
+                    int code = fine == null ? 0 : probe.slot < 0
+                            ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
+                    boolean saved = fine instanceof IndexedOverflow index
+                            ? index.appendKey(key, code, next, residue, fixedNow, fixedRemainder)
+                            : fine != null && fine.append(code, next, residue, fixedNow, fixedRemainder);
+                    if (!saved) {
                         rotating.spill(key, fixedNow, fixedRemainder);
                     }
                 } else {
