@@ -22,6 +22,7 @@ def main():
     p.add_argument("agent")
     p.add_argument("output")
     p.add_argument("--seeds", default="82,83,84,85,86")
+    p.add_argument("--prior-jar", help="Pinned #42 JAR for the prior-fine engine")
     p.add_argument("--cpu", type=int)
     p.add_argument("--engines", default=",".join(ENGINES))
     p.add_argument("--shapes", default=",".join(SHAPES))
@@ -31,6 +32,8 @@ def main():
     seed = [int(s) for s in args.seeds.split(",")]
     engines = args.engines.split(",")
     shapes = args.shapes.split(",")
+    if "prior-fine" in engines and not args.prior_jar:
+        p.error("prior-fine requires --prior-jar")
     jobs = [("time", e, s, i) for e, s, i in itertools.product(engines, shapes, seed)]
     jobs += [("graph", e, s, seed[0]) for e, s in itertools.product(engines, shapes)]
     random.Random(20261221).shuffle(jobs)
@@ -42,8 +45,9 @@ def main():
         if mode == "graph":
             cmd += [f"-javaagent:{args.agent}"]
             cmd += [f"--add-opens=java.base/{module}=ALL-UNNAMED" for module in MODULES]
-        cmd += ["-cp", args.classpath, "io.ratebraid.benchmarks.SharedPoolReplay",
-                engine, shape, str(i), mode]
+        prior = engine == "prior-fine"
+        cmd += ["-cp", args.prior_jar if prior else args.classpath, "io.ratebraid.benchmarks.SharedPoolReplay",
+                "fine" if prior else engine, shape, str(i), mode]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         stem = f"{mode}-{engine}-{shape}-{i}"
         (out / (stem + ".log")).write_text(proc.stdout + "\n" + proc.stderr)
@@ -51,6 +55,11 @@ def main():
             raise RuntimeError(f"{stem} failed; see logs")
         rs = list(csv.DictReader(proc.stdout.splitlines()))
         assert len(rs) == 3 and all(int(r["unsafe"]) == 0 for r in rs)
+        if prior:
+            for r in rs:
+                if r["engine"] != "fine":
+                    raise RuntimeError("unexpected baseline")
+                r["engine"] = engine
         rows[mode].extend(rs)
         with (out / f"{mode}.csv").open("w") as f:
             w = csv.DictWriter(f, fieldnames=list(rs[0]))

@@ -5,15 +5,16 @@ import java.util.concurrent.ThreadLocalRandom;
 import static io.ratebraid.core.LifecycleExactTier.less;
 
 /**
- * A stripe owns its chains under the ledger lock. Tags can cause denials,
- * never admissions. The last resort on a full chain or arena is the existing
- * rotating filter. Index zero terminates each list.
+ * Single-permit spill records in owner-locked circular FIFOs. A grant always
+ * expires one permit after the clamped owner clock. Whole groups therefore
+ * expire in insertion order, including after saturating rebase.
  */
 final class FineOverflow {
-    private static final int BUCKETS = 64;
-    private static final int MAX_CHAIN = 32;
+    private static final int BUCKETS = 32;
+    private static final int MAX_RECORDS = 64;
     private final Arena arena;
-    private final char[] heads = new char[BUCKETS];
+    // High half is the node count. Low half is the newest node, pointing to the oldest.
+    private final int[] tails = new int[BUCKETS];
     private final long salt = ThreadLocalRandom.current().nextLong();
     private int cursor;
 
@@ -24,55 +25,109 @@ final class FineOverflow {
     static final class Arena {
         private final long[] deadlines;
         private final int[] residues;
-        private final char[] tags;
-        private final char[] links;
-        private volatile char free;
+        // Exactly one array is allocated. The low 16 bits always hold the link.
+        private final int[] singles;
+        private final long[] groups;
+        private volatile int free;
 
         Arena(int slots) {
-            if (slots < 1 || slots > Character.MAX_VALUE) {
-                throw new IllegalArgumentException("fine overflow needs 1..65535 slots");
+            this(slots, false);
+        }
+
+        Arena(int slots, boolean grouped) {
+            if (slots < 1 || slots > Character.MAX_VALUE || grouped && slots % 3 != 0) {
+                throw new IllegalArgumentException("invalid overflow geometry");
             }
             deadlines = new long[slots + 1];
             residues = new int[slots + 1];
-            tags = new char[slots + 1];
-            links = new char[slots + 1];
-            for (int i = 1; i < slots; i++) {
-                links[i] = (char) (i + 1);
+            singles = grouped ? null : new int[slots + 1];
+            groups = grouped ? new long[slots / 3 + 1] : null;
+            int nodes = grouped ? slots / 3 : slots;
+            for (int i = 1; i < nodes; i++) {
+                write(i, i + 1);
             }
             free = 1;
         }
 
-        private synchronized char borrow() {
-            char index = free;
-            if (index != 0) {
-                free = links[index];
+        private long read(int node) {
+            return groups == null ? Integer.toUnsignedLong(singles[node]) : groups[node];
+        }
+
+        private void write(int node, long word) {
+            if (groups == null) {
+                singles[node] = (int) word;
+            } else {
+                groups[node] = word;
             }
-            return index;
         }
 
-        private synchronized void release(char index) {
-            tags[index] = 0;
-            deadlines[index] = 0;
-            residues[index] = 0;
-            links[index] = free;
-            free = index;
+        private void link(int node, int next) {
+            write(node, (read(node) & ~0xffffL) | next);
+        }
+
+        private synchronized int borrow() {
+            int node = free;
+            if (node != 0) {
+                free = (char) read(node);
+            }
+            return node;
+        }
+
+        // Only a detached prefix is transferred. The borrower overwrites
+        // all tags before publishing and initializes payloads lane by lane.
+        private synchronized void release(int first, int last) {
+            write(last, free);
+            free = first;
         }
     }
 
-    private static int bucket(long hash) {
-        return (int) (hash >>> 32) & (BUCKETS - 1);
-    }
-
-    // Each chain contains at most one entry per tag. All matches are
-    // checked alongside the fallback filter, including after a failed insert.
-    int find(long key) {
+    int fingerprint(long key) {
         long hash = PrimitiveHotCache.mix(key ^ salt);
-        for (char i = heads[bucket(hash)]; i != 0; i = arena.links[i]) {
-            if (arena.tags[i] == (char) hash) {
-                return i;
-            }
+        int tag = (char) hash;
+        return ((int) (hash >>> 32) << 16) | (tag == 0 ? 1 : tag);
+    }
+
+    private int start(int node) {
+        return arena.groups == null ? node : 3 * node - 2;
+    }
+
+    private static int lastLane(long word) {
+        return word >>> 32 == 0 ? 0 : word >>> 48 == 0 ? 1 : 2;
+    }
+
+    int find(long key) {
+        return lookup(fingerprint(key));
+    }
+
+    int lookup(int code) {
+        int tail = (char) tails[(code >>> 16) & (BUCKETS - 1)];
+        if (tail == 0) {
+            return 0;
         }
-        return 0;
+        int tag = (char) code;
+        // Check the newest node first. An older expired duplicate must
+        // never hide a newer matching lane. No deadline reads on a miss.
+        int hit = 0;
+        int node = tail;
+        do {
+            long word = arena.read(node);
+            if ((char) (word >>> 16) == tag) {
+                hit = start(node);
+            }
+            if (arena.groups != null) {
+                if ((char) (word >>> 32) == tag) {
+                    hit = start(node) + 1;
+                }
+                if ((char) (word >>> 48) == tag) {
+                    hit = start(node) + 2;
+                }
+            }
+            if (node == tail && hit != 0) {
+                return hit;
+            }
+            node = (char) word;
+        } while (node != tail);
+        return hit;
     }
 
     long deadline(int index) {
@@ -83,71 +138,115 @@ final class FineOverflow {
         return arena.residues[index];
     }
 
+    private boolean expired(int node, long word, long now, long part) {
+        int last = start(node) + lastLane(word);
+        return !less(now, part, deadline(last), residue(last));
+    }
+
     boolean store(long key, long deadline, int residue, long now, long part) {
-        long hash = PrimitiveHotCache.mix(key ^ salt);
-        int b = bucket(hash);
-        char slot = 0;
-        int length = 0;
-        for (char i = heads[b]; i != 0; i = arena.links[i]) {
-            length++;
-            if (arena.tags[i] == (char) hash) {
-                // Two different keys in one atomic batch may have the same tag.
-                // Their single-permit deadlines coincide. Keep the max anyway.
-                if (!less(deadline(i), residue(i), deadline, residue)) {
-                    return true;
+        return append(fingerprint(key), deadline, residue, now, part);
+    }
+
+    // Re-read endpoints under the owner lock. Other members of the same
+    // transaction may already have appended to this bucket.
+    boolean append(int code, long deadline, int residue, long now, long part) {
+        int b = (code >>> 16) & (BUCKETS - 1);
+        int tail = (char) tails[b];
+        int count = tails[b] >>> 16;
+        int tag = (char) code;
+        long word = arena.read(tail);
+        int head = (char) word;
+        int node;
+        if (tail != 0) {
+            int lane = lastLane(word);
+            int at = start(tail) + lane;
+            if ((char) (word >>> (16 + lane * 16)) == tag) {
+                if (less(deadline(at), residue(at), deadline, residue)) {
+                    set(at, deadline, residue);
                 }
-                slot = i;
-                break;
+                return true;
             }
-            if (!less(now, part, deadline(i), residue(i))) {
-                slot = i;
+            if (arena.groups != null && lane < 2 && !expired(tail, word, now, part)) {
+                set(at + 1, deadline, residue);
+                arena.write(tail, word | ((long) tag << (32 + lane * 16)));
+                return true;
             }
         }
-        if (slot == 0) {
-            if (length == MAX_CHAIN || arena.free == 0) {
+        if (head != 0 && expired(head, arena.read(head), now, part)) {
+            // Rotate the oldest node directly to the tail, keeping the ring intact.
+            node = head;
+            head = (char) arena.read(node);
+        } else {
+            int bound = arena.groups == null ? MAX_RECORDS : MAX_RECORDS / 3;
+            if (count == bound || arena.free == 0) {
                 return false;
             }
-            slot = arena.borrow();
-            if (slot == 0) {
+            node = arena.borrow();
+            if (node == 0) {
                 return false;
             }
-            arena.links[slot] = heads[b];
-            heads[b] = slot;
+            if (tail == 0) {
+                head = node;
+            } else {
+                arena.link(tail, node);
+            }
+            count++;
         }
-        arena.tags[slot] = (char) hash;
-        arena.deadlines[slot] = deadline;
-        arena.residues[slot] = residue;
+        set(start(node), deadline, residue);
+        arena.write(node, ((long) tag << 16) | head);
+        tails[b] = (count << 16) | node;
         return true;
     }
 
-    // One bounded chain. Unlink under the owner lock before publishing a slot.
+    private void set(int at, long deadline, int residue) {
+        arena.deadlines[at] = deadline;
+        arena.residues[at] = residue;
+    }
+
     void sweep(long now, long part) {
         int b = cursor++ & (BUCKETS - 1);
-        char before = 0;
-        char i = heads[b];
-        while (i != 0) {
-            char next = arena.links[i];
-            if (!less(now, part, deadline(i), residue(i))) {
-                if (before == 0) {
-                    heads[b] = next;
-                } else {
-                    arena.links[before] = next;
-                }
-                arena.release(i);
-            } else {
-                before = i;
+        int tail = (char) tails[b];
+        if (tail == 0) {
+            return;
+        }
+        int first = (char) arena.read(tail);
+        int node = first;
+        int last = 0;
+        int remaining = tails[b] >>> 16;
+        do {
+            long word = arena.read(node);
+            if (!expired(node, word, now, part)) {
+                break;
             }
-            i = next;
+            remaining--;
+            last = node;
+            node = (char) word;
+        } while (remaining != 0);
+        if (last != 0) {
+            if (remaining == 0) {
+                tails[b] = 0;
+            } else {
+                arena.link(tail, node);
+                tails[b] = (remaining << 16) | tail;
+            }
+            arena.release(first, last);
         }
     }
 
     void rebase(long origin) {
-        for (char head : heads) {
-            for (char i = head; i != 0; i = arena.links[i]) {
-                if (deadline(i) < origin) {
-                    arena.residues[i] = 0;
+        for (int bucket : tails) {
+            int node = (char) bucket;
+            for (int n = bucket >>> 16; n > 0; n--) {
+                long word = arena.read(node);
+                int first = start(node);
+                int last = first + lastLane(word);
+                for (int i = first; i <= last; i++) {
+                    if (deadline(i) < origin) {
+                        arena.residues[i] = 0;
+                    }
+                    arena.deadlines[i] = Math.max(0, deadline(i) - origin);
                 }
-                arena.deadlines[i] = Math.max(0, deadline(i) - origin);
+                node = (char) word;
             }
         }
     }

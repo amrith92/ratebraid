@@ -363,7 +363,7 @@ final class PermitLedger {
                     // did not precompute them outside the lock.
                     probe.lifecycleStarts = lifecycle.starts(key);
                 }
-                probe.lifecycleVersion = lifecycle.version();
+                probe.versionOrFingerprint = lifecycle.version();
             }
             int slot = lifecycle == null ? hot.find(key)
                     : lifecycle.find(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
@@ -381,7 +381,11 @@ final class PermitLedger {
                     residue = bank.residue();
                 }
                 if (fine != null) {
-                    int i = fine.find(key);
+                    // Segmented storage always rechecks exact placement at commit.
+                    // Reuse its version word for the stable, owner-local fingerprint.
+                    int code = fine.fingerprint(key);
+                    probe.versionOrFingerprint = code;
+                    int i = fine.lookup(code);
                     if (i != 0 && earlier(tat, residue, fine.deadline(i), fine.residue(i))) {
                         tat = fine.deadline(i);
                         residue = fine.residue(i);
@@ -519,7 +523,8 @@ final class PermitLedger {
         if (lifecycle.segmented()) {
             if (!lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)) {
                 if (rotating != null) {
-                    if (fine == null || !fine.store(key, next, residue, fixedNow, fixedRemainder)) {
+                    if (fine == null || !fine.append(probe.slot < 0 ? (int) probe.versionOrFingerprint
+                            : fine.fingerprint(key), next, residue, fixedNow, fixedRemainder)) {
                         rotating.spill(key, fixedNow, fixedRemainder);
                     }
                 } else {
@@ -535,7 +540,7 @@ final class PermitLedger {
         }
         // Another selected target may have relocated/displaced this key. Revalidate
         // the miss snapshot by version, otherwise search all legal positions again.
-        slot = slot < 0 && probe.lifecycleVersion == lifecycle.version()
+        slot = slot < 0 && probe.versionOrFingerprint == lifecycle.version()
                 ? lifecycle.selectAbsent(probe.lifecycleStarts, fixedNow, fixedRemainder)
                 : lifecycle.select(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
         if (lifecycle.live(slot, fixedNow, fixedRemainder) && lifecycle.key(slot) != key) {
@@ -608,7 +613,7 @@ final class PermitLedger {
     static final class Probe {
         private int slot;
         private long lifecycleStarts;
-        private long lifecycleVersion;
+        private long versionOrFingerprint;
         private double nextTat;
         private long fixedNextTat;
         private int fixedNextResidue;
