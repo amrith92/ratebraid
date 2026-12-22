@@ -646,3 +646,62 @@ theorem latest_anchor (localNow rootNow tat cost : Nat) :
 #print axioms split_publish
 #print axioms latest_anchor
 end SharedMemory
+
+namespace SharedMemory
+
+/- Indexed queues store 16 tags in four words. The zero tag is
+   reserved for the unoccupied suffix. Deadlines use a separate
+   unsigned 32-bit high part and 16-bit low part. -/
+theorem indexed_parts (ticks : Nat) (h : ticks < 281474976710656) :
+    ticks / 65536 < 4294967296 ∧
+    ticks / 65536 * 65536 + ticks % 65536 = ticks := by omega
+
+theorem indexed_tag (t : Nat) (h : t < 65536) :
+    0 < (if t = 0 then 1 else t) ∧ (if t = 0 then 1 else t) < 65536 := by
+  split <;> omega
+
+theorem indexed_directory (b head block : Nat) (hb : b < 32) :
+    32 ≤ 32 + 8 * b + (head + block) % 8 ∧
+    32 + 8 * b + (head + block) % 8 < 288 ∧
+    (32 + 8 * b + (head + block) % 8 - 32) / 8 = b := by omega
+
+theorem indexed_lane (id i : Nat) (pos : 0 < id) (fit : id ≤ 65535) (lane : i < 16) :
+    let slot := 16 * (id - 1) + i
+    slot / 4 = 4 * (id - 1) + i / 4 ∧ slot % 4 = i % 4 ∧
+    (slot / 4 + 1) * 4 - (3 - slot % 4) = slot + 1 ∧
+    slot < 1048560 := by
+  dsimp
+  omega
+
+/- Reverse traversal can skip only the already inspected
+   newer blocks with no matches. The first match in a sorted FIFO
+   dominates all older matches, even for remapped tags. -/
+theorem indexed_safe (xs ys : Q) (tag bank debt : Nat → Nat) (n k d : Nat)
+    (cover : Covers (xs ++ ((tag k,d) :: ys)) tag bank debt n)
+    (order : ∀ e ∈ xs, e.2 ≤ d)
+    (skip : ∀ e ∈ ys, e.1 ≠ tag k)
+    (ready : max (bank k) d ≤ n) : debt k ≤ n := by
+  apply newest_witness _ tag bank debt n k d cover _ ready
+  intro t mem
+  rcases List.mem_append.mp mem with old | newer
+  · exact order (tag k,t) old
+  · rcases List.mem_cons.mp newer with eq | tail
+    · exact Nat.le_of_eq (congrArg Prod.snd eq)
+    · exact False.elim (skip (tag k,t) tail rfl)
+
+theorem indexed_atomic (before after : Nat → Nat) (ready : Nat → Prop)
+    [Decidable (∀ i, ready i)] :
+    (publish before after ready = before ∧ ¬ (∀ i, ready i)) ∨
+    (publish before after ready = after ∧ ∀ i, ready i) := by
+  unfold publish
+  split
+  · exact Or.inr ⟨rfl, by assumption⟩
+  · exact Or.inl ⟨rfl, by assumption⟩
+
+#print axioms indexed_parts
+#print axioms indexed_tag
+#print axioms indexed_directory
+#print axioms indexed_lane
+#print axioms indexed_safe
+#print axioms indexed_atomic
+end SharedMemory
