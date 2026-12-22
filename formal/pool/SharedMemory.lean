@@ -521,3 +521,57 @@ theorem unpack (link a b c : Nat) (l : link < 65536) (ha : a < 65536)
 #print axioms commit_atomic
 #print axioms unpack
 end SharedMemory
+
+namespace SharedMemory
+
+/- Exact per-lane equality mask on four unsigned 16-bit fields. A loaded
+   tag word is XORed with the replicated query before the mask. -/
+def matches4 (x : BitVec 64) : BitVec 64 :=
+  let m : BitVec 64 := 0x7fff7fff7fff7fff
+  ~~~(((x &&& m) + m) ||| x ||| m)
+
+theorem four_lanes (x : BitVec 64) :
+    (matches4 x = 0 ↔
+      x.extractLsb' 0 16 ≠ 0 ∧ x.extractLsb' 16 16 ≠ 0 ∧
+      x.extractLsb' 32 16 ≠ 0 ∧ x.extractLsb' 48 16 ≠ 0) := by
+  unfold matches4
+  bv_decide
+
+theorem lane_eq (a b : BitVec 16) : a ^^^ b = 0 ↔ a = b := by bv_decide
+
+theorem ring_unique (h i j : Nat) (hi : i < 8) (hj : j < 8)
+    (same : (h + i) % 8 = (h + j) % 8) : i = j := by omega
+
+theorem address_unique (a b i j : Nat) (hi : i < 16) (hj : j < 16)
+    (same : 16 * a + i = 16 * b + j) : a = b ∧ i = j := by omega
+
+theorem directory_bound (n : Nat) (pos : 0 < n) (fits : n ≤ 128) :
+    (n - 1) / 16 < 8 ∧ (n - 1) % 16 < 16 ∧
+    16 * ((n - 1) / 16) + (n - 1) % 16 + 1 = n := by omega
+
+/- Recycling is prefix deletion followed by append. An older duplicate
+   may disappear only after its own expiry. -/
+theorem recycle_block (xs ys : Q) (tag bank debt : Nat → Nat) (n k d last : Nat)
+    (h : Covers (xs ++ ys) tag bank debt n)
+    (order : ∀ x ∈ xs, x.2 ≤ last) (expired : last ≤ n) :
+    Covers (ys ++ [(tag k,d)]) tag bank (bankRecord debt k d) n :=
+  append_cover ys tag bank debt n k d
+    (reclaim_prefix xs ys tag bank debt n h (whole_chunk xs last n order expired))
+
+theorem newest_witness (q : Q) (tag bank debt : Nat → Nat) (n k found : Nat)
+    (h : Covers q tag bank debt n)
+    (latest : ∀ d, (tag k,d) ∈ q → d ≤ found)
+    (test : max (bank k) found ≤ n) : debt k ≤ n := by
+  apply grant_safe q tag bank debt n k h (by omega)
+  intro d member
+  have bound := latest d member
+  omega
+
+#print axioms four_lanes
+#print axioms lane_eq
+#print axioms ring_unique
+#print axioms address_unique
+#print axioms directory_bound
+#print axioms recycle_block
+#print axioms newest_witness
+end SharedMemory
