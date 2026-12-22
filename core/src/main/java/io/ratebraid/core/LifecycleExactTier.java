@@ -103,6 +103,22 @@ final class LifecycleExactTier {
         return segments != null;
     }
 
+    // A single-permit grant implies a miss. Earlier writes in this batch
+    // may have consumed free slots, so test expiry again under the lock.
+    boolean insertPrivate(long key, long starts, long next, int residue, long now, long remainder) {
+        int a = (int) (starts >>> 32);
+        int b = (int) starts;
+        for (int pass = 0; pass < (a == b ? 1 : 2); pass++) {
+            int start = pass == 0 ? a : b;
+            for (int i = start; i < start + 4; i++) {
+                if (!less(now, remainder, deadlines[i], residues == null ? 0 : residues[i])) {
+                    return put(i, key, next, residue);
+                }
+            }
+        }
+        return false;
+    }
+
     /** Compaction can invalidate even a prepared hit. Always re-resolve under the owner lock. */
     boolean commitSegmented(long key, long starts, long next, int residue, long now, long remainder) {
         int a = (int) (starts >>> 32);
@@ -126,6 +142,9 @@ final class LifecycleExactTier {
     }
 
     int liveSharedSlots(long now, long remainder) {
+        if (pages == null) {
+            return 0;
+        }
         int live = 0;
         for (int base : pages) {
             if (base >= 0) {

@@ -9,7 +9,8 @@ public final class Renew {
     public static void main(String[] args) {
         System.out.println("seed,layout,offers,period,previous,renewed,grants,early,duplicate");
         for (int seed = 0; seed < Integer.parseInt(args[0]); seed++) {
-            for (String layout : List.of("compact","renewal")) {
+            var layouts = args.length > 1 && args[1].equals("indexed") ? List.of("renewal","direct") : List.of("compact","renewal");
+            for (String layout : layouts) {
                 run(seed, layout, 120000);
                 run(seed, layout, 150000);
             }
@@ -18,7 +19,11 @@ public final class Renew {
 
     private static void run(int seed, String layout, int n) {
         boolean renewal = layout.equals("renewal");
-        var limiter = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4,2048)
+        var limiter = layout.equals("direct")
+                ? RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4,2048)
+                .withShardCapacity(16384).withSegmentedExactMemory(1024,2048,64)
+                .withIndexedOverflow(292864,true).withStagedAdmission(2,1200).build()
+                : RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4,2048)
                 .withShardCapacity(renewal ? 81920 : 98304)
                 .withSegmentedExactMemory(renewal ? 73728 : 81920,2048,64)
                 .withCompactOverflow(renewal ? 94208 : 72000).withStagedAdmission(2,1200).build();

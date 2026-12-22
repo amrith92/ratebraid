@@ -91,6 +91,8 @@ class FineOverflowTest {
         runConcurrent(builder(30).withGroupedOverflow(30).build());
         runConcurrent(builder(32).withBlockOverflow(32).build());
         runConcurrent(builder(32).withCompactOverflow(32).build());
+        runConcurrent(builder(32).withIndexedOverflow(32, false).build());
+        runConcurrent(builder(32).withIndexedOverflow(32, true).build());
     }
 
     private void runConcurrent(RatebraidLimiter limiter) throws Exception {
@@ -369,6 +371,79 @@ class FineOverflowTest {
             } finally {
                 executor.shutdownNow();
             }
+        }
+    }
+
+    @Test
+    void indexedRingReuseAndUnsignedDeadlineHalves() {
+        var arena = new IndexedOverflow.Arena(128, true);
+        var q = arena.stripe();
+        var peer = arena.stripe();
+        int tick = IndexedOverflow.QUANTUM;
+        long last = (1L << 40) - 1;
+        for (int i = 0; i < 128; i++) {
+            int code = (31 << 16) | (i % 17 + 1);
+            assertTrue(q.append(code, last, i * tick, last - ONE, i * tick));
+            assertEquals(last, q.deadline(q.lookup(code)));
+            assertEquals(i * tick, q.residue(q.lookup(code)));
+        }
+        int tag = (31 << 16) | 65535;
+        assertTrue(!q.append(tag, last + ONE, 14 * tick, last, 14 * tick));
+        assertTrue(q.append(tag, last + ONE, 15 * tick, last, 15 * tick));
+        assertEquals(last + ONE, q.deadline(q.lookup(tag)));
+        assertEquals(15 * tick, q.residue(q.lookup(tag)));
+        for (int i = 0; i < 32; i++) {
+            q.sweep(last, 127 * tick);
+        }
+        assertTrue(peer.append(1, ONE, 0, 0, 0));
+        for (int i = 2; i <= 17; i++) {
+            assertEquals(0, peer.lookup(i));
+        }
+        assertEquals(last + ONE, q.deadline(q.lookup(tag)));
+        q.rebase(last);
+        assertEquals(ONE, q.deadline(q.lookup(tag)));
+        assertEquals(15 * tick, q.residue(q.lookup(tag)));
+        assertThrows(IllegalArgumentException.class, () -> builder(16).withIndexedOverflow(17, true));
+    }
+
+    @Test
+    void directSpillRetainsEveryDebitInOneStripeAndRejectsAtomically() {
+        var limiter = builder(16).withIndexedOverflow(256, true).withStagedAdmission(2, 1200).build();
+        var a = limiter.bind(new LimitPolicy("a", .015625, 1, 60));
+        var root = limiter.bindPinned(new LimitPolicy("root", 1, 2, 60), 1);
+        var batch = limiter.newBatch();
+        int pages = limiter.availableSharedExactPages();
+        for (int i = 1; i <= 12; i++) {
+            batch.add(a, i);
+        }
+        batch.add(root, 1);
+        assertEquals(0, batch.checkNanos(1));
+        assertEquals(pages, limiter.availableSharedExactPages());
+        assertEquals(0, limiter.liveSharedExactSlots());
+        batch.add(a, 12);
+        batch.add(root, 1);
+        assertTrue(batch.checkNanos(1) > 0);
+        assertEquals(0, root.checkNanos(1, 1));
+        for (int i = 1; i <= 12; i++) {
+            assertTrue(a.checkNanos(i, 64 * ONE) > 0);
+        }
+        assertEquals(0, a.checkNanos(12, 64 * ONE + 1));
+        assertTrue(a.checkNanos(12, 64 * ONE + 1) > 0);
+    }
+
+    @Test
+    void directRequestRetainsSharedExactPlacementForOffGridRates() {
+        var limiter = builder(16).withIndexedOverflow(16, true).build();
+        var a = limiter.bind(new LimitPolicy("off-grid", .1, 1, 60));
+        for (int i = 1; i <= 8; i++) {
+            assertEquals(0, a.checkNanos(i, 1));
+        }
+        assertEquals(4, limiter.liveSharedExactSlots());
+        for (int i = 1; i <= 8; i++) {
+            assertTrue(a.checkNanos(i, 10 * ONE) > 0);
+        }
+        for (int i = 1; i <= 8; i++) {
+            assertEquals(0, a.checkNanos(i, 10 * ONE + 1));
         }
     }
 }
