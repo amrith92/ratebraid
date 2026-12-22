@@ -182,3 +182,24 @@ The bounded model has no root replenishment. It assumes exclusive locks,
 unique owners, static grants and completion of physical writes without
 exceptions. It does not establish liveness, JVM-level refinement or a
 minimum recovery percentage.
+
+## Indexed expiry
+
+The FIFO stores four tag words and sixteen 48-bit deadlines per block.
+The indexed lemmas in SharedMemory.lean check its 32-bucket directory,
+one-based indexing, zero sentinel, split timestamp and newest-match
+rule. They reuse the four-lane arithmetic, exclusive block ownership,
+expired-prefix and staged-debit arguments above. The private-reserve
+shortcut relies on a live single-permit match being ineligible and on
+writing only expired slots. Distinct targets can share a stripe. Each
+write rechecks expiry while holding that stripe.
+
+The ceiling lemmas bound the error strictly below 1/256 nano-permit.
+Forward rounding preserves FIFO order and conservative debt coverage.
+For a one-per-minute policy the allocated integer rate is 16,666,666.
+The last early instant is 60,000,002,400 ns after a grant. At the next
+nanosecond the excess earned credit covers even the worst rounding.
+The minute theorem assumes a continuous static clock, no hash collision
+or bank fallback and a single outstanding permit. Other rates can incur
+extra delay. The staged TLA+ model is unchanged. No model establishes
+a lower bound on admission percentage or an upper bound on wall latency.

@@ -446,4 +446,23 @@ class FineOverflowTest {
             assertEquals(0, a.checkNanos(i, 10 * ONE + 1));
         }
     }
+
+    @Test
+    void indexedCeilingNeverTruncatesAndCarriesBeforeOriginSlide() {
+        var q = new IndexedOverflow.Arena(16, true).stripe();
+        int tick = IndexedOverflow.QUANTUM;
+        long edge = 1L << 40;
+        int[] parts = {0, 1, tick - 1, tick, tick + 1, 255 * tick, 255 * tick + 1, 999999999};
+        for (int j = 0; j < parts.length; j++) {
+            int part = parts[j];
+            assertTrue(q.append(j + 1, edge - 1, part, edge - 1 - ONE, part));
+        }
+        for (int j = 0; j < parts.length; j++) {
+            int at = q.lookup(j + 1);
+            long excess = (q.deadline(at) - (edge - 1)) * ONE + q.residue(at) - parts[j];
+            assertTrue(excess >= 0 && excess < tick);
+        }
+        assertEquals(edge, q.deadline(q.lookup(8)));
+        assertEquals(0, q.residue(q.lookup(8)));
+    }
 }
