@@ -153,3 +153,32 @@ model. The [Java audit](../../benchmarks/block-study/BlockAudit.java)
 checks the directory against a per-tag deadline table during partial
 fills, clock rebases, releases and reuse. It tracks successful appends
 only. Separate admission replays include the fallback.
+
+## Staged admission and owner-relative expiry
+
+The staged path sorts every keyed stripe before every pinned lock. A
+single mandatory root can linearize after the last common-clock probe,
+while the keyed owners are locked. The root is released first. A
+pending keyed debit is part of logical debt until the physical write
+finishes. Any request sharing that key must wait for publication.
+Disjoint keyed transactions can proceed using the newly charged root.
+A failed decision advances clocks and can reclaim expired records but
+does not charge any budget.
+
+Eight additional Lean results cover the two-budget debit and rejection
+rules, materialization of an exclusive pending debit, common timestamp,
+the 16/40/8 packing, exact carry on the grid and the effect of sliding
+the time origin for live and expired records. These compose with the
+existing per-key coverage and batch publication lemmas. Packing requires
+that the fractional residue is divisible by 3,906,250. A record outside
+this grid follows the conservative fallback rule.
+
+Staged.tla checks 129 distinct states. Two workers share a root with
+two credits and choose between two individually refillable keys.
+The model distinguishes preparation, decision and physical publication.
+Mutations expose a pending key, charge on rejection or ignore the root
+limit. Each fails an invariant. Stalls and parking do not grant credits.
+The bounded model has no root replenishment. It assumes exclusive locks,
+unique owners, static grants and completion of physical writes without
+exceptions. It does not establish liveness, JVM-level refinement or a
+minimum recovery percentage.

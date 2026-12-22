@@ -14,10 +14,12 @@ public final class Boundary {
         System.out.println("seed,layout,offers,initial,early,due,duplicates,bytes");
         for (int seed = 0; seed < repetitions; seed++) {
             for (int count : new int[]{120000,150000}) {
-                for (String layout : List.of("grouped","blocks","compact")) {
+                for (String layout : List.of("grouped","blocks","compact","renewal")) {
                     var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4,2048)
-                            .withSegmentedExactMemory(81920,2048,64);
+                            .withSegmentedExactMemory(layout.equals("renewal") ? 73728 : 81920,2048,64);
                     var limiter = switch (layout) {
+                        case "renewal" -> builder.withShardCapacity(81920).withCompactOverflow(94208)
+                                .withStagedAdmission(2,1200).build();
                         case "compact" -> builder.withShardCapacity(98304).withCompactOverflow(72000)
                                 .withStagedAdmission(2,1200).build();
                         case "blocks" -> builder.withShardCapacity(65536).withBlockOverflow(42912).build();
