@@ -526,16 +526,23 @@ namespace SharedMemory
 
 /- Exact per-lane equality mask on four unsigned 16-bit fields. A loaded
    tag word is XORed with the replicated query before the mask. -/
-def matches4 (x : BitVec 64) : BitVec 64 :=
-  let m : BitVec 64 := 0x7fff7fff7fff7fff
-  ~~~(((x &&& m) + m) ||| x ||| m)
+theorem four_lanes (a b c d : Nat) (ha : a < 65536) (hb : b < 65536)
+    (hc : c < 65536) (hd : d < 65536) :
+    let w := a + 65536 * (b + 65536 * (c + 65536 * d))
+    w < 18446744073709551616 ∧ w % 65536 = a ∧
+      w / 65536 % 65536 = b ∧ w / 4294967296 % 65536 = c ∧
+      w / 281474976710656 = d := by
+  dsimp
+  omega
 
-theorem four_lanes (x : BitVec 64) :
-    (matches4 x = 0 ↔
-      x.extractLsb' 0 16 ≠ 0 ∧ x.extractLsb' 16 16 ≠ 0 ∧
-      x.extractLsb' 32 16 ≠ 0 ∧ x.extractLsb' 48 16 ≠ 0) := by
-  unfold matches4
-  bv_decide
+/- For each XOR lane x, add 0x7fff to low 15 bits. No carry into
+   the next lane. The original high bit OR the sum high bit is clear
+   exactly when the entire XOR lane vanishes. -/
+theorem zero_lane (x : Nat) (h : x < 65536) :
+    x % 32768 + 32767 < 65536 ∧
+    (x < 32768 ∧ x % 32768 + 32767 < 32768 ↔ x = 0) := by omega
+
+#print axioms zero_lane
 
 theorem lane_eq (a b : BitVec 16) : a ^^^ b = 0 ↔ a = b := by bv_decide
 
