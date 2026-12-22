@@ -521,7 +521,7 @@ theorem scheduleGrant {h finish now period spent allowance : Nat}
 
 /-- The read-only retry is the first eligible tick if there are no other grants. -/
 theorem scheduleRetry {h finish now period : Nat}
-    (positive : 0 < period) (fits : period ≤ h) (denied : h - period < finish - now) :
+    (positive : 0 < period) (fits : period ≤ h) :
     ∀ delay, period ≤ scheduleCredit h finish (now + delay) ↔
       finish - now - (h - period) ≤ delay := by
   intro delay
