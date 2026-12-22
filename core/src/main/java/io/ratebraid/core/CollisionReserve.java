@@ -61,6 +61,37 @@ final class CollisionReserve {
         }
     }
 
+    // A zero deadline and residue cannot identify an owner. In that state
+    // the unused key word holds the end of a hint's protection period. This
+    // stops another group from stealing a pending slot just before renewal.
+    // The caller holds the stripe lock. A hint never grants a permit.
+    void markPending(int code, long now, long part, long protectThrough) {
+        int group = code & groupMask;
+        int begin = start(code);
+        int candidate = -1;
+        for (int i = begin; i < begin + WAYS; i++) {
+            if (!free(i, now, part)) {
+                continue;
+            }
+            if (hints[i] == group) {
+                return;
+            }
+            if (hints[i] == 0) {
+                candidate = i;
+                break;
+            }
+            if (due[i] != 0 || residues[i] != 0 || keys[i] < now) {
+                candidate = i;
+            }
+        }
+        if (candidate >= 0) {
+            hints[candidate] = group;
+            keys[candidate] = protectThrough;
+            due[candidate] = 0;
+            residues[candidate] = 0;
+        }
+    }
+
     // Recheck at commit. Even within a batch a sibling can have used an
     // expired slot. Returning false leaves the ordinary insertion path intact.
     boolean commit(long key, int code, long next, int residue, long now, long part) {
@@ -87,7 +118,13 @@ final class CollisionReserve {
 
     void rebase(long now) {
         for (int i = 0; i < due.length; i++) {
-            if (due[i] < now) {
+            if (due[i] == 0 && residues[i] == 0) {
+                // Only unowned words can hold a relative protection time.
+                keys[i] = Math.max(0L, keys[i] - now);
+                continue;
+            }
+            if (due[i] < now || (due[i] == now && residues[i] == 0)) {
+                keys[i] = 0;
                 residues[i] = 0;
             }
             due[i] = Math.max(0L, due[i] - now);

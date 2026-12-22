@@ -432,7 +432,7 @@ class PermitLedger {
                     // Reuse its version word for the stable, owner-local fingerprint.
                     int code = fine.fingerprint(key);
                     probe.versionOrFingerprint = code;
-                    if (fine instanceof IndexedOverflow index && index.reserve() != null) {
+                    if (fine instanceof IndexedOverflow index && index.interested(code)) {
                         CollisionReserve side = index.reserve();
                         int owner = side.owner(key, code);
                         if (owner >= 0) {
@@ -452,12 +452,14 @@ class PermitLedger {
                         }
                     }
                     int i = fine.lookup(code);
+                    long due = i == 0 ? 0L : fine instanceof IndexedOverflow tags
+                            ? tags.deadlineFor(code, i) : fine.deadline(i);
                     if (i != 0 && fine instanceof IndexedOverflow index && index.reserve() != null
-                            && earlier(fixedNow, (int) fixedRemainder, fine.deadline(i), fine.residue(i))) {
-                        index.observe(i, code, key, fixedNow, fixedRemainder);
+                            && earlier(fixedNow, (int) fixedRemainder, due, fine.residue(i))) {
+                        index.observe(i, code, key, fixedNow, fixedRemainder, due);
                     }
-                    if (i != 0 && earlier(tat, residue, fine.deadline(i), fine.residue(i))) {
-                        tat = fine.deadline(i);
+                    if (i != 0 && earlier(tat, residue, due, fine.residue(i))) {
+                        tat = due;
                         residue = fine.residue(i);
                     }
                 }
@@ -593,7 +595,8 @@ class PermitLedger {
         if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
             if (fine instanceof IndexedOverflow index && index.reserve() != null) {
                 int code = probe.slot < 0 ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
-                if (index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
+                if (index.interested(code)
+                        && index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
                     return;
                 }
             }

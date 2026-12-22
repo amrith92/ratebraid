@@ -193,3 +193,34 @@ production tail latency, or a universal bound on false denials.
 See the [driver and measurement protocol](https://github.com/amrith92/ratebraid/tree/main/benchmarks/compacting-tags),
 [recorded measurements](https://github.com/amrith92/ratebraid/blob/main/benchmarks/compacting-tags/summary.csv)
 and [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting).
+
+## Optimized reserve
+
+For a static, burst-one account budget with staged admission, replace
+`.withRetryAwareTagIndex(1_142_384, 64)` with
+`.withOptimizedRetryAwareTagIndex(1_142_384, 64)` for the same allocation.
+The default and the previous opt-in remain available. Choose the backend at
+construction. Changing a running limiter by discarding its state loses live debts.
+
+For one eligible policy with 64 stripes, the single-argument overload takes
+the original compacting slot budget. It chooses a power of two of at least
+eight owners per stripe, at least one per 32,768 input slots, and subtracts
+three main positions per owner across all stripes plus 2,048 for overhead.
+Both the input and the remaining arena must contain whole blocks of 16.
+Measure the resulting graph for your configuration. This is not a JVM heap cap.
+
+Eight sticky bits in each bucket header let most requests skip the exact set
+until a possible collision has been seen. The other thirteen spare bits
+select a local clock offset. A routine clock slide visits at most 128 lanes.
+A full translation is still possible, and the filter can saturate over time.
+
+On a tag hit the stored deadline selects six bits of the hash to compare.
+The bits change across renewals. A mismatch still refuses the request.
+The hint for a later grant is protected through one refill using the unused
+key word of an unowned slot. This can preserve a chance for an earlier
+pair when another group maps to the same eight positions. A full set can
+still lose hints and change which accounts are served. Every grant requires
+all budgets to pass, with exact ownership rechecked at commit.
+
+See the [paired tests and trace replay](https://github.com/amrith92/ratebraid/tree/main/benchmarks/optimized-reserve)
+and [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting).

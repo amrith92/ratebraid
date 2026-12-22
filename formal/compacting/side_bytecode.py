@@ -25,7 +25,7 @@ for bits in range(3,21):
     size=1<<bits
     assert (size-8)&7==0
 fields=['keys','due','residues','hints']
-ints='k group next fraction now part idx'.split()
+ints='protect k group next fraction now part idx'.split()
 prefix='(set-logic QF_AUFLIA)\n'+''.join(f'(declare-const {i} Int)\n' for i in ints)+''.join(
     f'(declare-const {a} (Array Int Int))\n' for a in fields)+"""
 (define-fun valid ((i Int)) Bool (and (<= 0 i) (< i 8)))
@@ -132,6 +132,16 @@ def execute(name,frame):
             assert len(set((g,i) for g,a,i,v in group))==1
         # Only a single group can publish in one invocation.
         checks.append('(<= (+ '+' '.join('(ite '+g+' 1 0)' for g,a,i,v in stores[::3])+') 1)')
+    elif name=='markPending':
+        assert stores and len(stores)%4==0
+        checks.append('(<= (+ '+' '.join('(ite '+g+' 1 0)' for g,a,i,v in stores[::4])+') 1)')
+        for begin in range(0,len(stores),4):
+            bundle=stores[begin:begin+4]
+            assert [(a,v) for g,a,i,v in bundle]==[('hints','group'),('keys','protect'),('due','0'),('residues','0')]
+            assert len({(g,i) for g,a,i,v in bundle})==1
+            g,_,i,_=bundle[0]
+            checks.append(f'(=> {g} (expired {i}))')
+            checks.append(f'(=> (and {g} (= (select due {i}) 0) (= (select residues {i}) 0) (distinct (select hints {i}) 0)) (< (select keys {i}) now))')
     elif name=='mark':assert set((a,v) for g,a,i,v in stores)=={('hints','group')}
     else:assert not stores
     # The analysed methods have no reads after writes (only final publications).
@@ -157,3 +167,5 @@ execute('free',{1:'idx',2:'now',4:'part'})
 execute('owner',{1:'k',3:'code'})
 execute('mark',{1:'code',2:'now',4:'part'})
 execute('commit',{1:'k',3:'code',4:'next',6:'fraction',7:'now',9:'part'})
+
+execute('markPending',{1:'code',2:'now',4:'part',6:'protect'})
