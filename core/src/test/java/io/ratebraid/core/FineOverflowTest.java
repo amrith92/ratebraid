@@ -89,6 +89,7 @@ class FineOverflowTest {
     void concurrentOwnersReuseTinyArenaWithoutEarlyRefill() throws Exception {
         runConcurrent(builder(31).build());
         runConcurrent(builder(30).withGroupedOverflow(30).build());
+        runConcurrent(builder(32).withBlockOverflow(32).build());
     }
 
     private void runConcurrent(RatebraidLimiter limiter) throws Exception {
@@ -192,5 +193,74 @@ class FineOverflowTest {
         assertEquals(0, b.checkNanos(99, 4 * ONE));
         assertEquals(0, a.checkNanos(9, 4 * ONE + 1));
         assertTrue(a.checkNanos(9, 4 * ONE + 1) > 0);
+    }
+
+    @Test
+    void laneMaskExhaustiveWithAdjacentZerosAndHighBits() {
+        for (long x = 0; x < 65536; x++) {
+            for (int lane = 0; lane < 4; lane++) {
+                long word = 0x00018000ffff0000L & ~(0xffffL << (16 * lane));
+                word |= x << (16 * lane);
+                long wanted = 0;
+                for (int j = 0; j < 4; j++) {
+                    if ((char) (word >>> (16 * j)) == 0) {
+                        wanted |= 0x8000L << (16 * j);
+                    }
+                }
+                assertEquals(wanted, BlockOverflow.matches(word));
+            }
+        }
+    }
+
+    @Test
+    void blockRingWrapsAndKeepsTheNewestDuplicateAcrossWords() {
+        var a = new BlockOverflow.Arena(128).stripe();
+        for (int j = 1; j <= 128; j++) {
+            assertTrue(a.append(j, ONE, j, 0, j));
+            assertEquals(j, a.residue(a.lookup(j)));
+        }
+        assertTrue(!a.append(129, 2 * ONE, 15, ONE, 15));
+        for (int j = 16; j <= 128; j++) {
+            assertTrue(a.append(65535, 2 * ONE, j, ONE, j));
+            assertEquals(j, a.residue(a.lookup(65535)));
+        }
+        assertEquals(0, a.lookup(128));
+        assertEquals(128, a.residue(a.lookup(65535)));
+        a.rebase(2 * ONE);
+        a.sweep(0, 127);
+        assertEquals(128, a.residue(a.lookup(65535)));
+        for (int j = 0; j < 8; j++) {
+            a.sweep(0, 128);
+        }
+        assertEquals(0, a.lookup(65535));
+    }
+
+    @Test
+    void blockPrefixHandoffClearsStaleTagsAndRejectsOnlyAfterAllChecks() {
+        var pool = new BlockOverflow.Arena(32);
+        var a = pool.stripe();
+        var b = pool.stripe();
+        for (int j = 1; j <= 17; j++) {
+            assertTrue(a.append(j, ONE, j, 0, j));
+        }
+        a.sweep(ONE, 16);
+        assertTrue(b.append(18, ONE, 0, 0, 0));
+        assertEquals(17, a.residue(a.lookup(17)));
+        assertEquals(0, b.lookup(16));
+        assertEquals(0, a.lookup(18));
+        assertThrows(IllegalArgumentException.class, () -> builder(32).withBlockOverflow(31));
+        var limiter = builder(32).withBlockOverflow(32).build();
+        var first = limiter.bind(new LimitPolicy("route", .25, 1, 60));
+        var second = limiter.bind(new LimitPolicy("tenant", 1, 1, 60));
+        for (int j = 1; j <= 9; j++) {
+            assertEquals(0, first.checkNanos(j, 1));
+        }
+        var batch = limiter.newBatch();
+        batch.add(second, 33);
+        batch.add(first, 9);
+        assertEquals(1, batch.checkNanos(4 * ONE));
+        assertEquals(0, second.checkNanos(33, 4 * ONE));
+        assertEquals(0, first.checkNanos(9, 4 * ONE + 1));
+        assertTrue(first.checkNanos(9, 4 * ONE + 1) > 0);
     }
 }

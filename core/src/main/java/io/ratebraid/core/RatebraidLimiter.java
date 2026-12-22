@@ -47,7 +47,7 @@ public final class RatebraidLimiter {
     private final boolean conservationLedger;
     private final boolean lifecycleAwareLedger;
     private final boolean rotatingOverflow;
-    private final FineOverflow.Arena fineArena;
+    private final SpillQueue.Pool fineArena;
     private final boolean leasedQuota;
     private final SharedExactMemory sharedExact;
     private final int reservedExactSlots;
@@ -88,7 +88,9 @@ public final class RatebraidLimiter {
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
-        fineArena = builder.fineSlots == 0 ? null : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
+        fineArena = builder.fineSlots == 0 ? null : builder.blocked
+                ? new BlockOverflow.Arena(builder.fineSlots)
+                : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
         reservedExactSlots = builder.reservedExactSlots;
         int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
         if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
@@ -1331,6 +1333,7 @@ public final class RatebraidLimiter {
         private boolean rotatingOverflow;
         private int fineSlots;
         private boolean grouped;
+        private boolean blocked;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1433,6 +1436,7 @@ public final class RatebraidLimiter {
                 throw new IllegalArgumentException("fine overflow needs 1..65535 slots");
             }
             grouped = false;
+            blocked = false;
             fineSlots = slots;
             return withRotatingOverflow();
         }
@@ -1447,6 +1451,16 @@ public final class RatebraidLimiter {
             }
             withFineGrainedOverflow(slots);
             grouped = true;
+            return this;
+        }
+
+        /** Experimental direct block directory for static single-permit overflow. */
+        public Builder withBlockOverflow(int slots) {
+            if (slots % 16 != 0) {
+                throw new IllegalArgumentException("block overflow needs whole groups of 16");
+            }
+            withFineGrainedOverflow(slots);
+            blocked = true;
             return this;
         }
 

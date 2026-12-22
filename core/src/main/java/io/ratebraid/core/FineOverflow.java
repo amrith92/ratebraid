@@ -9,7 +9,7 @@ import static io.ratebraid.core.LifecycleExactTier.less;
  * expires one permit after the clamped owner clock. Whole groups therefore
  * expire in insertion order, including after saturating rebase.
  */
-final class FineOverflow {
+final class FineOverflow extends SpillQueue {
     private static final int BUCKETS = 32;
     private static final int MAX_RECORDS = 64;
     private final Arena arena;
@@ -22,7 +22,7 @@ final class FineOverflow {
         this.arena = arena;
     }
 
-    static final class Arena {
+    static final class Arena extends Pool {
         private final long[] deadlines;
         private final int[] residues;
         // Exactly one array is allocated. The low 16 bits always hold the link.
@@ -47,6 +47,11 @@ final class FineOverflow {
                 write(i, i + 1);
             }
             free = 1;
+        }
+
+        @Override
+        FineOverflow stripe() {
+            return new FineOverflow(this);
         }
 
         private long read(int node) {
@@ -81,6 +86,7 @@ final class FineOverflow {
         }
     }
 
+    @Override
     int fingerprint(long key) {
         long hash = PrimitiveHotCache.mix(key ^ salt);
         int tag = (char) hash;
@@ -99,6 +105,7 @@ final class FineOverflow {
         return lookup(fingerprint(key));
     }
 
+    @Override
     int lookup(int code) {
         int tail = (char) tails[(code >>> 16) & (BUCKETS - 1)];
         if (tail == 0) {
@@ -130,10 +137,12 @@ final class FineOverflow {
         return hit;
     }
 
+    @Override
     long deadline(int index) {
         return arena.deadlines[index];
     }
 
+    @Override
     int residue(int index) {
         return arena.residues[index];
     }
@@ -149,6 +158,7 @@ final class FineOverflow {
 
     // Re-read endpoints under the owner lock. Other members of the same
     // transaction may already have appended to this bucket.
+    @Override
     boolean append(int code, long deadline, int residue, long now, long part) {
         int b = (code >>> 16) & (BUCKETS - 1);
         int tail = (char) tails[b];
@@ -203,6 +213,7 @@ final class FineOverflow {
         arena.residues[at] = residue;
     }
 
+    @Override
     void sweep(long now, long part) {
         int b = cursor++ & (BUCKETS - 1);
         int tail = (char) tails[b];
@@ -233,6 +244,7 @@ final class FineOverflow {
         }
     }
 
+    @Override
     void rebase(long origin) {
         for (int bucket : tails) {
             int node = (char) bucket;
