@@ -1,0 +1,2 @@
+1000 allocation plans and 26350 Redis decisions matched
+Lost reply charged once. Empty restart fenced. Unsafe manual reinitialisation let the duplicate through.

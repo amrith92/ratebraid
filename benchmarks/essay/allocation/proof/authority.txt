@@ -1,0 +1,4 @@
+none 248 686 None
+overwrite 199 444 ('issue 0', 'issue 1', 'deliver 0 to 0', 'deliver 1 to 1')
+sticky 197 411 ('tick', 'issue 0', 'deliver 0 to 0', 'tick', 'issue 3', 'deliver 3 to 1')
+lost_record 368 818 ('issue 0', 'toggle', 'toggle', 'issue 1', 'deliver 0 to 0', 'deliver 1 to 1')

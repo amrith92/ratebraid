@@ -1,0 +1,1 @@
+{"mode": "fixed", "case": "crash", "seed": 335, "duration": 350, "initial": [4270968, 4270968, 4270968, 4270968], "final": [4270968, 4270968, 4270968, 4270968], "ledger": 0, "coordinator": 0, "elapsed": 3492231678, "timings": [], "events": [[125, "kill", 8794], [225, "restart", 686574]], "allocation": []}

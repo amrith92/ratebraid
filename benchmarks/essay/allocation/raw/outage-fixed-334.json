@@ -1,0 +1,1 @@
+{"mode": "fixed", "case": "outage", "seed": 334, "duration": 350, "initial": [4270968, 4270968, 4270968, 4270968], "final": [4270968, 4270968, 4270968, 4270968], "ledger": 0, "coordinator": 0, "elapsed": 9429975668, "timings": [], "events": [[62, "down", 76761], [80, "up", 94944], [125, "down", 123377], [210, "up", 43454]], "allocation": []}

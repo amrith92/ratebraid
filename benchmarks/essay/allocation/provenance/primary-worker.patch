@@ -1,0 +1,45 @@
+--- Worker.java
++++ Worker.java
+@@ -27,9 +27,6 @@
+         }
+         String request(String s) throws IOException {
+             out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+-            return reply();
+-        }
+-        String reply() throws IOException {
+             String r=line();
+             if(r.startsWith(":")) return r.substring(1);
+             if(r.equals("$-1"))return null;
+@@ -53,7 +50,7 @@
+     public static void main(String[] args) throws Exception {
+         String mode=args[0],era=args[3],boot=args[4],sha=args[5];
+         int id=Integer.parseInt(args[1]),port=Integer.parseInt(args[2]),start=Integer.parseInt(args[6]);
+-        boolean pipe=mode.equals("pipe"), central=pipe||mode.equals("redis"), fixed=mode.equals("fixed");
++        boolean central=mode.equals("redis"), fixed=mode.equals("fixed");
+         boolean memory=args[7].equals("memory");
+         int period=memory?12800:100, slots=memory?1048576:524288;
+         Redis connection=null;
+@@ -92,22 +89,7 @@
+             int time=warm?tick+1000:tick;
+             int[] result=new int[n];
+             long[] ns=new long[n],end=new long[n];
+-            if(pipe && connection!=null) {
+-                long started=System.nanoTime();
+-                var requests=new StringBuilder();
+-                for(int j=0;j<n;j++) {
+-                    int offset=j%10==9?j-1:j;
+-                    long key=(((time*160L+offset+seed*177L)%32768)+1)*4+id;
+-                    int wh=biased?((j&3)==3?1:0):((j+tick+seed+id)&1);
+-                    requests.append(eval(sha,warm?"warm":"ledger",time,key,id,wh,era,period));
+-                }
+-                connection.out.write(requests.toString().getBytes(StandardCharsets.ISO_8859_1));
+-                for(int j=0;j<n;j++) {
+-                    result[j]=Integer.parseInt(connection.reply());
+-                    end[j]=System.nanoTime();
+-                    ns[j]=end[j]-started;
+-                }
+-            } else for(int j=0;j<n;j++) {
++            for(int j=0;j<n;j++) {
+                 int offset=j%10==9?j-1:j;
+                 long k=(memory?time*25L+j:((time*160L+offset+seed*177L)%32768))+1;
+                 long key=k*4+id;

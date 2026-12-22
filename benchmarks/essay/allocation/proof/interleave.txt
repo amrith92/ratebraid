@@ -1,0 +1,5 @@
+none 3107 5460 {'passed': 16}
+inverted 704 1104 {'deadlock': 16}
+partial 1344 2233 {'unprotected difference': 13, 'passed': 3}
+replay 2355 4044 {'unprotected difference': 10, 'passed': 5, 'inconsistent grant': 1}
+early 1526 2589 {'passed': 5, 'unprotected difference': 11}

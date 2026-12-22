@@ -1,0 +1,1 @@
+{"mode": "redis", "case": "outage", "seed": 335, "duration": 350, "initial": [0, 0, 0, 0], "final": [0, 0, 0, 0], "ledger": 2456040, "coordinator": 0, "elapsed": 16612214515, "timings": [], "events": [[62, "down", 9447], [80, "up", 32228], [125, "down", 11004], [210, "up", 34428]], "allocation": []}

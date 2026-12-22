@@ -1,0 +1,1 @@
+{"mode": "redis", "case": "crash", "seed": 333, "duration": 350, "initial": [0, 0, 0, 0], "final": [0, 0, 0, 0], "ledger": 3672536, "coordinator": 0, "elapsed": 31655103992, "timings": [], "events": [[125, "kill", 19410], [126, "restart", 303187]], "allocation": []}

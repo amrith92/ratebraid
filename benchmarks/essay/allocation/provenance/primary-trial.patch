@@ -1,0 +1,37 @@
+--- trial.py
++++ trial.py
+@@ -37,7 +37,6 @@
+     for key in ['warm','ledger','plan']:s.c('HSET',key,'era',era,'epoch',-1)
+     return era
+ def amount(case,t,i):
+-    if case=='light':return (10,0)
+     if case=='traffic' and 100<=t<400:
+         hot=0 if t<250 else 1
+         return (130,1) if i==hot else (10,0)
+@@ -55,7 +54,7 @@
+             online=True
+             if mode!='fixed':
+                 for p in peers:p.link(True)
+-            if mode in ('redis','pipe'):
++            if mode=='redis':
+                 for t in range(-100,-1):
+                     for p in peers:p.send(f"{t} 40 {seed} 0")
+                     for p in peers:p.read(40*17)
+@@ -88,7 +87,7 @@
+                 if case=='crash' and tick==125:
+                     t=mono();peers[0].close(True);peers[0]=None
+                     events.append([tick,'kill',(mono()-t)//1000])
+-                if case=='crash' and tick==(126 if mode in ('redis','pipe') else 225):
++                if case=='crash' and tick==(126 if mode=='redis' else 225):
+                     t=mono()
+                     peers[0]=JVM(s,mode,0,tick,era)
+                     peers[0].size()
+@@ -124,7 +123,7 @@
+             elapsed=mono()-origin
+             final=[p.size('size') for p in peers]
+             data=dict(mode=mode,case=case,seed=seed,duration=duration,initial=base,final=final,
+-                ledger=use(s.c,'ledger') if mode in ('redis','pipe') else 0,coordinator=use(s.c,'plan') if mode=='lease' else 0,
++                ledger=use(s.c,'ledger') if mode=='redis' else 0,coordinator=use(s.c,'plan') if mode=='lease' else 0,
+                 elapsed=elapsed,timings=timings,events=events,allocation=allocation)
+             with gzip.open(path.with_suffix('.bin.gz'),'wb',compresslevel=3) as f:f.write(records)
+             path.with_suffix('.json').write_text(json.dumps(data))

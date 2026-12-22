@@ -1,0 +1,5 @@
+rolling,saltSeed,n,pass,denied,tag,bank,both,other,firstStillDenied,previousLost,early,immediate,spills,full,pool,promotions,bytes
+false,17,1000000,0,472,472,0,0,0,472,0,0,15618,0,0,0,0,9988696
+false,17,1000000,1,331,331,0,0,0,330,1,15618,15619,0,0,0,7040,9988696
+false,17,1000000,2,469,469,0,0,0,327,141,15619,15618,0,0,0,6925,9988696
+false,17,1000000,3,471,471,0,0,0,387,64,15618,15616,0,0,0,4649,9988696

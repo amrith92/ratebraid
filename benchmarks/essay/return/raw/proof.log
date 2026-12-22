@@ -1,0 +1,11 @@
+two-windows unsat
+one-window-counterexample sat
+live-exact-preserved unsat
+hint-cannot-override-tag unsat
+new-owner-covered unsat
+denial-cannot-promote unsat
+joint-step unsat
+owner-no-repeat unsat
+owner-no-overwrite unsat
+owner-exclusive-renewal unsat
+owner-assumption-needed sat
