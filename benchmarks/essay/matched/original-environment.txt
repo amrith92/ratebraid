@@ -1,0 +1,10 @@
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+x86_64
+model name	: AMD EPYC 7763 64-Core Processor
+32624ee2c8fa27c7f47ec5413614748978bfdc3bf52b84270eca8e3d33d13a32  core.jar
+8912f8120cebc13d62a37108a3ba20d311704e963dddc13f69913cbbaa1dad58  yaml.jar
+48665cb8aee30a9a1cb1e4df4806465781f6489b
+14682a93690d9fb0b8cd9d39ab1f64ceac001125
+19bb683264c0d463a8d635824f03f3ce1df299f1

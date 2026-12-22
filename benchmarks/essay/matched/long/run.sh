@@ -1,0 +1,2 @@
+set -eu
+exec java -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -Xms128m -Xmx384m -XX:TieredStopAtLevel=4 -javaagent:size.jar $(for pkg in java.lang java.lang.ref java.util java.util.concurrent java.util.concurrent.atomic java.util.concurrent.locks java.time java.lang.invoke java.math java.io java.security; do echo --add-opens=java.base/$pkg=ALL-UNNAMED;done) -cp long:"${EXTRA:-bin}":bin:core.jar:yaml.jar "$@"
