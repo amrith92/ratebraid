@@ -36,10 +36,10 @@ fi
 export CORE_CP="$CP"
 bash "$here/prepare.sh"
 case "${1:-small}" in
-  small|large) bash "$here/${1:-small}.sh" ;;
+  small|large|repeat) bash "$here/${1:-small}.sh" ;;
   twitter|capacity)
     ln -s "${ADMISSION_BENCH:?set absolute path of pinned admission-bench checkout}" admission
     sed -i 's@cd ../admission@cd admission@' twitter/*.sh
     if [[ $1 == twitter ]];then bash twitter/run-twitter.sh;else bash twitter/capacity.sh;fi ;;
-  *) echo 'choose small, large, twitter or capacity' >&2;exit 1;;
+  *) echo 'choose small, repeat, large, twitter or capacity' >&2;exit 1;;
 esac

@@ -595,7 +595,8 @@ class PermitLedger {
         if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
             if (fine instanceof IndexedOverflow index && index.reserve() != null) {
                 int code = probe.slot < 0 ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
-                if (index.interested(code) && index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
+                if (index.interested(code)
+                        && index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
                     return;
                 }
             }
