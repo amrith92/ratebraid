@@ -1,0 +1,13 @@
+ccd2e78ad0c97993020248e0f5aa511577533f31
+openjdk version "21.0.13.1" 2026-11-17 LTS
+OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)
+OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)
+Linux 7.0.0-1020-azure
+CPU(s):                                  2
+On-line CPU(s) list:                     0,1
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
+Thread(s) per core:                      2
+CPU(s) scaling MHz:                      139%
+Hypervisor vendor:                       Microsoft
+NUMA node0 CPU(s):                       0,1
+cpuset cpu io memory hugetlb pids rdma misc dmem

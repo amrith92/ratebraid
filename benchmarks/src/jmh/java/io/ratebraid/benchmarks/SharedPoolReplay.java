@@ -114,6 +114,7 @@ public final class SharedPoolReplay {
         Gate gate = switch (engine) {
             case "fine-16" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true, 31000);
             case "equal-grouped" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 37998, true);
+            case "renewal" -> new Hybrid(s, true, 73728, 64, true, 81920, true, 94208, false, false, true);
             case "staged" -> new Hybrid(s, true, SHARED, 64, true, 98304, true, 72000, false, false, true);
             case "blocks" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 42912, false, true, false);
             case "grouped" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 41400, true);

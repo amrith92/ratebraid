@@ -20,6 +20,9 @@ public final class Paced {
     static final long SPACING = 10_000L;
     static final ThreadMXBean CPU = ManagementFactory.getThreadMXBean();
     static final boolean TRACE = Boolean.getBoolean("trace");
+    static final boolean STALL = Boolean.getBoolean("stall");
+    static final boolean PARK = Boolean.getBoolean("park");
+    static final boolean AWARE = Boolean.getBoolean("aware");
     static volatile long epoch;
     static volatile boolean stop;
 
@@ -28,9 +31,20 @@ public final class Paced {
         final RatebraidLimiter.Budget root, device, tenant;
         final RatebraidLimiter.Budget[] routes = new RatebraidLimiter.Budget[6];
         Gate(String layout) {
+            boolean renewal = layout.startsWith("renewal");
             var b = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 2048)
-                    .withShardCapacity(65536).withSegmentedExactMemory(81920, 2048, 64);
-            gate = (layout.equals("blocks") ? b.withBlockOverflow(SLOTS) : b.withGroupedOverflow(41400)).build();
+                    .withShardCapacity(65536).withSegmentedExactMemory(renewal ? 73728 : 81920, 2048, 64);
+            gate = switch (layout) {
+                case "renewalBase" -> b.withShardCapacity(81920).withCompactOverflow(94208).build();
+                case "renewal", "renewalAware" -> b.withShardCapacity(81920).withCompactOverflow(94208)
+                        .withStagedAdmission(WORKERS, layout.equals("renewal") ? 2000 : 1200).build();
+                case "blocks" -> b.withBlockOverflow(SLOTS).build();
+                case "grouped" -> b.withGroupedOverflow(41400).build();
+                case "compact", "park" -> b.withShardCapacity(98304).withCompactOverflow(72000).build();
+                case "staged", "aware", "nospin" -> b.withShardCapacity(98304).withCompactOverflow(72000)
+                        .withStagedAdmission(WORKERS, layout.equals("staged") ? 2000 : 1200).build();
+                default -> throw new IllegalArgumentException(layout);
+            };
             root = gate.bindPinned(new LimitPolicy("root", 10000, 10000, 60), 1);
             for (int i = 0; i < routes.length; i++) {
                 routes[i] = gate.bind(new LimitPolicy("route-" + i, 1.0 / 64, 1, 60));
@@ -68,8 +82,22 @@ public final class Paced {
                 int seq = WORKERS * i + id;
                 long due = start + SPACING * seq;
                 long key = keys[i];
-                while (System.nanoTime() < due) {
-                    Thread.onSpinWait();
+                if (AWARE) {
+                    if (!batch.awaitArrival(due)) {
+                        throw new InterruptedException();
+                    }
+                } else if (PARK) {
+                    long left;
+                    while ((left = due - System.nanoTime()) > 0) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(left);
+                    }
+                } else {
+                    while (System.nanoTime() < due) {
+                        Thread.onSpinWait();
+                    }
+                }
+                if (STALL && id == 0 && i % 800 == 0) {
+                    probe[3] = 1;
                 }
                 long cpuStart = TRACE ? CPU.getCurrentThreadCpuTime() : 0;
                 long t = System.nanoTime();

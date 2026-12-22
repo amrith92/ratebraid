@@ -77,6 +77,27 @@ def analyze(binary, log, trace):
         yield out
 
 
+def scheduled(binary):
+    records = list(ROW.iter_unpack(binary.read_bytes()))
+    out = {}
+    for win in [*range(W), -1]:
+        rows = records if win < 0 else [r for k in [win,win+W] for r in records[k*N:(k+1)*N]]
+        peer = rows[len(rows)//2:]
+        data = {}
+        for label, sample in (("all",rows), ("peer",peer)):
+            data[label+"_grants"] = sum(r[6] for r in sample)
+            for us in [100,1000]:
+                data[f"{label}_by_{us}us"] = sum(r[6] for r in sample if r[2]-r[0] <= us*1000)
+            data[label+"_over1ms"] = sum(r[2]-r[1]>1000000 for r in sample)
+            data[label+"_root_wait100us"] = sum(r[4] > 100000 for r in sample)
+            data[label+"_root_hold1ms"] = sum(r[5] > 1000000 for r in sample)
+            data[label+"_root_hold_sum_ns"] = sum(r[5] for r in sample)
+            data[label+"_service_p999_ns"] = sorted(r[2]-r[1] for r in sample)[len(sample)*999//1000-1]
+            data[label+"_total_p999_ns"] = sorted(r[2]-r[0] for r in sample)[len(sample)*999//1000-1]
+        out[win] = data
+    return out
+
+
 def run(*args, **kw):
     subprocess.run([str(a) for a in args], check=True, timeout=120, **kw)
 
@@ -88,7 +109,11 @@ def main():
     p.add_argument("--modes", default="normal,rival,quota")
     p.add_argument("--seeds", default="601,602,603,604,605")
     p.add_argument("--jit-study", action="store_true", help="2x2 compiler and training control, no injected pressure")
+    p.add_argument("--staged", action="store_true", help="root and worker scheduling controls")
+    p.add_argument("--renewal", action="store_true", help="treatments for repeated boundary recovery")
     args = p.parse_args()
+    if args.renewal:
+        args.staged = True
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     raw = root/"raw"
@@ -98,7 +123,8 @@ def main():
     instrument.mkdir(exist_ok=True)
     run("javac", "-cp", args.jar, "-d", plain, HERE/"Paced.java", HERE/"GuardProbe.java")
     cp = f"{plain}:{args.jar.resolve()}"
-    run(sys.executable, HERE/"trace.py", SOURCE, instrument/SOURCE.name)
+    probe = "root_probe.py" if args.staged else "trace.py"
+    run(sys.executable, HERE/probe, SOURCE, instrument/SOURCE.name)
     run("javac", "-cp", cp, "-d", instrument, instrument/SOURCE.name)
     affinity = sorted(os.sched_getaffinity(0))[:2]
     assert len(affinity) == 2
@@ -124,6 +150,29 @@ def main():
                      for layout in ("grouped","blocks")]
             rng.shuffle(group)
             trials.extend(group)
+    if args.staged:
+        trials = []
+        for seed in args.seeds.split(","):
+            rng.shuffle(modes)
+            for mode in modes:
+                layouts = ["compact","staged"] if mode == "stall" else ["grouped","blocks","compact","staged"]
+                if mode == "quota":
+                    layouts += ["park","nospin","aware"]
+                if args.renewal:
+                    layouts = ["renewalBase","renewal"]
+                    if mode != "stall":
+                        layouts += ["blocks","staged"]
+                    if mode == "quota":
+                        layouts.append("renewalAware")
+                rng.shuffle(layouts)
+                trials.extend((mode,k,seed,int(mode == "stall")) for k in layouts)
+        for mode in modes:
+            if mode != "stall":
+                controls = ["compact","staged"] + (["aware"] if mode == "quota" else [])
+                if args.renewal:
+                    controls = ["renewalBase","renewal"] + (["renewalAware"] if mode == "quota" else [])
+                for layout in controls:
+                    trials.append((mode,layout,"706",1))
     with (root/"windows.csv").open("w") as f:
         for j,(mode,layout,seed,trace) in enumerate(trials):
             name = f"{mode}-{layout}-{seed}"
@@ -134,6 +183,15 @@ def main():
                     f"-Xlog:gc,safepoint,jit+compilation=debug:file={log}:timenanos,tags",
                     f"-Dtrace={str(bool(trace)).lower()}","-cp",f"{instrument}:{cp}" if trace else cp,
                     "io.ratebraid.benchmarks.Paced",layout,seed,mode,binary]
+            if args.staged:
+                java.remove("-Xbatch")
+                java.insert(4,"-Dfull=true")
+                if mode == "stall":
+                    java.insert(4,"-Dstall=true")
+                if layout == "renewalAware":
+                    java.insert(4,"-Daware=true")
+                if layout in ("park","aware"):
+                    java.insert(4,f"-D{layout}=true")
             if mode.startswith("default-"):
                 java.remove("-Xbatch")
             if mode.endswith("-full"):
@@ -156,12 +214,18 @@ cat "$d/cpu.stat" >> "$stat"''',"trial",stat,*java)
                 stats = dict(line.split() for line in lines[1:])
                 for field in ("nr_throttled","throttled_usec"):
                     info[field] = int(stats[field])
-                assert info["quota"] == 120000 and info["period"] == 100000 and info["nr_throttled"] > 0
+                assert info["quota"] == 120000 and info["period"] == 100000
+                if layout not in ("aware","park","renewalAware"):
+                    assert info["nr_throttled"] > 0
             else:
                 run(*java)
             info["sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            if args.staged:
+                extra = scheduled(binary)
             for sample in analyze(binary,log,trace):
                 row = dict(**info,**sample)
+                if args.staged:
+                    row.update(extra[sample["window"]])
                 if j == 0 and sample["window"] == 0:
                     writer = csv.DictWriter(f,fieldnames=list(row))
                     writer.writeheader()

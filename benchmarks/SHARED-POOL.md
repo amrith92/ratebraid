@@ -251,3 +251,46 @@ traffic skew important. Check reachable bytes for your configuration.
 
 See [the block study](analysis/block-expiry/) for the measured budget,
 recovery limitations and shared-VM latency controls.
+
+### Repeated concentrated renewals
+
+The following experimental configuration targets static one-permit
+routes with a 64-second interval and a two-worker, 1.2-CPU budget.
+
+```java
+var limiter = RatebraidLimiter.builder()
+        .withPolicies(List.of())
+        .withSketch(4, 2048)
+        .withShardCapacity(81920)
+        .withSegmentedExactMemory(73728, 2048, 64)
+        .withCompactOverflow(94208)
+        .withStagedAdmission(2, 1200)
+        .build();
+```
+
+The logical ceiling allows one hot policy to borrow the full shared
+pool. Compared with the original 81,920 physical slots, this trades
+8,192 exact positions for more compact deadlines. Each compact word
+stores a 16-bit tag and a 48-bit relative deadline, including eight
+fractional bits. The stripe slides its origin before overflow. Only
+occupied lanes are examined. Each directory addresses eight blocks
+of 32 records per bucket. A full bucket, exhausted pool or any deadline
+outside the exact grid falls back to the rotating bank. This preserves
+safety but can increase denials, especially for rates that are not
+multiples of 1/256 permit per second after allocation. Check the
+actual bound graph for your policy count.
+
+Staging and compact storage are independent opt-ins. Staging requires
+segmented storage without escrow. One mandatory pinned root is charged
+only after all keys are ready. Alternatives and multiple pinned targets
+take the ordinary all-lock path with the same keyed-first lock order.
+A caller holding up a keyed write can still delay overlapping requests.
+
+For a scheduled worker, use `batch.awaitArrival(dueNanos)` before
+checking the batch. It waits outside the locks and returns false on
+interruption without clearing the batch. Pass an absolute System.nanoTime
+deadline. With fewer supplied millicores than 1,000 per worker the
+worker parks between offers and uses blocking composite locks. The
+budget is supplied at construction. The limiter neither configures
+nor monitors the cgroup. Skip the wait for ordinary on-demand calls.
+See [the shared-VM study](analysis/staged-admission/) for the trade-offs.
