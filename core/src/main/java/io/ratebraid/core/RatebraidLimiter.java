@@ -88,7 +88,7 @@ public final class RatebraidLimiter {
         if (lifecycleAwareLedger && (!conservationLedger || leasedQuota)) {
             throw new IllegalArgumentException("lifecycle-aware ledger requires static fixed-point allocation");
         }
-        fineArena = builder.fineSlots == 0 ? null : new FineOverflow.Arena(builder.fineSlots);
+        fineArena = builder.fineSlots == 0 ? null : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
         reservedExactSlots = builder.reservedExactSlots;
         int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
         if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
@@ -1330,6 +1330,7 @@ public final class RatebraidLimiter {
         private boolean segmented;
         private boolean rotatingOverflow;
         private int fineSlots;
+        private boolean grouped;
         private int sharedExactSlots;
         private int reservedExactSlots;
         private int sharedExactPageSlots = SharedExactMemory.DEFAULT_PAGE;
@@ -1431,8 +1432,22 @@ public final class RatebraidLimiter {
             if (slots < 1 || slots > Character.MAX_VALUE) {
                 throw new IllegalArgumentException("fine overflow needs 1..65535 slots");
             }
+            grouped = false;
             fineSlots = slots;
             return withRotatingOverflow();
+        }
+
+        /**
+         * Experimental grouped FIFO. Slots must be a multiple of three.
+         * Lanes expire independently but a node is reusable only when all lanes expire.
+         */
+        public Builder withGroupedOverflow(int slots) {
+            if (slots % 3 != 0) {
+                throw new IllegalArgumentException("grouped overflow needs whole triples");
+            }
+            withFineGrainedOverflow(slots);
+            grouped = true;
+            return this;
         }
 
         /** Experimental adaptive-16 with one selected donor at a time. */

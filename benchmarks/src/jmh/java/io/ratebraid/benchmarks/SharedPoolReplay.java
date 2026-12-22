@@ -52,6 +52,11 @@ public final class SharedPoolReplay {
         }
         Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
                boolean rotating, int fineSlots) {
+            this(s, pooled, sharedSlots, pageSlots, segmented, ceiling, rotating, fineSlots, false);
+        }
+
+        Hybrid(Scenario s, boolean pooled, int sharedSlots, int pageSlots, boolean segmented, int ceiling,
+               boolean rotating, int fineSlots, boolean grouped) {
             maintenance = 32 * ceiling / pageSlots;
             arenaSlots = sharedSlots;
             pageSize = pageSlots;
@@ -65,7 +70,9 @@ public final class SharedPoolReplay {
             if (rotating) {
                 builder.withRotatingOverflow();
             }
-            if (fineSlots > 0) {
+            if (grouped) {
+                builder.withGroupedOverflow(fineSlots);
+            } else if (fineSlots > 0) {
                 builder.withFineGrainedOverflow(fineSlots);
             }
             limiter = builder.build();
@@ -97,6 +104,8 @@ public final class SharedPoolReplay {
         Scenario s = scenario();
         Gate gate = switch (engine) {
             case "fine-16" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true, 31000);
+            case "equal-grouped" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 37998, true);
+            case "grouped" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 41400, true);
             case "fine" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true, 38000);
             case "rotating-64" -> new Hybrid(s, true, SHARED, 64, true, LOGICAL, true);
             case "rotating" -> new Hybrid(s, true, SHARED, 16, true, LOGICAL, true);
