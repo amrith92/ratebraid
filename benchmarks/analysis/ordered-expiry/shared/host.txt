@@ -1,0 +1,8 @@
+candidate 90836557f388c9922170c01d91807e3eaf391680
+Shared VM, AMD EPYC 7763, logical CPU 4
+OpenJDK 21.0.13.1+2-1-deb13u1-Debian
+-Xms512m -Xmx2g -XX:+UseSerialGC
+2b130b73e4b38ede45edb26897eac6dfbe2e4fcdbd1d523739de6848ff4d4b87  prior.jar
+b227fe6e1992a11f7c2aee2780781134f2ed13e74c2dfc9b8d6f3a93cf38f0b7  candidate.jar
+c7007de14633582b220e413e3a5738f4cd43a759c4a591fda7e2734cc0297882  footprint-agent.jar
+4c3ef43101b174209684cb97d4010f60f6fe7b4cf5f26798692001c5f69f6283  shared-pool-matrix.py

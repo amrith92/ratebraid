@@ -175,7 +175,8 @@ var limiter = RatebraidLimiter.builder().withPolicies(List.of())
         .withFineGrainedOverflow(38000).build();
 ```
 
-Each stripe gets 64 chains of at most 32 tags for single-permit spill.
+The scalar FIFO uses 32 buckets per stripe and at most 64 records per
+bucket. A 32-bit metadata load brings in the fingerprint and next link.
 A slot uses a 16-bit tag, 16-bit link and the complete 96-bit virtual
 deadline including its fractional part. Tags can collide. Matching tags
 retain the later deadline. Empty chains and misses cannot clear the
@@ -200,6 +201,33 @@ and `fine` with the same seeds. Score `oracleHits / oracle` in phase 2
 and report all-call tails alongside grant and denial tails. A zero
 percentile for an empty outcome group is a missing value.
 
-The [dedicated comparison and raw measurements](analysis/fine-expiry/)
+The [original unordered comparison](analysis/fine-expiry/)
 show the recovery gain at the 64-second boundary, the higher admission
 p99, and the drop in fidelity when the spill arena fills.
+
+### Reading multiple fingerprints per load
+
+Use `withGroupedOverflow(41400)` in place of `withFineGrainedOverflow(38000)`
+for the grouped replay. The slot count must be divisible by three.
+Each circular FIFO contains at most 21 nodes. A single long contains
+a link in bits 0–15 and three nonzero fingerprints in bits 16–31,
+32–47 and 48–63. Zero means unused and hash tag zero maps to one.
+Deadlines and fractional residues remain full precision in separate arrays.
+A miss avoids payload reads during the search. Each next node can still
+require a dependent load. Individual requests see their own deadline
+even when other lanes keep an expired record physically resident.
+
+The existing probe retains the prepared fingerprint in the word otherwise
+used for a nonsegmented version. It never retains a mutable physical slot
+for the overflow write. After every constraint passes, commit rechecks
+exact placement and appends at the current tail if needed. Reusing a
+fully expired head rotates it directly to the tail. A maintenance visit
+detaches one expired prefix for a single synchronized free-list transfer.
+This avoids the second overflow walk. It leaves the separate exact-tier
+recheck in place because compaction can move a prepared record.
+
+See the [ordered comparison](analysis/ordered-expiry/) for reproduction
+and measured limitations. Use `prior-fine` with the pinned #42 JAR to
+compare against the previous unordered implementation. Here `fine`
+denotes scalar FIFO, `equal-grouped` uses 37,998 lanes, and `grouped`
+uses the savings for 41,400 lanes.
