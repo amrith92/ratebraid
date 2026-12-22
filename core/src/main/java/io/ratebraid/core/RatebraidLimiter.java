@@ -330,6 +330,12 @@ public final class RatebraidLimiter {
             return RatebraidLimiter.this.checkNanos(keyHash, ledger, nowNanos);
         }
 
+        public boolean canReclaim(LimitPolicy expected, long keyHash) {
+            return supportsBudgetElimination() && ledger.policy == expected && isPinned(keyHash)
+                    && ledger.fixedStatic.cap() >= FixedPointQuota.ONE && ledger.fixedStatic.rate() > 0
+                    && ledger.fixedStatic.rate() % FixedPointQuota.ONE == 0;
+        }
+
         public boolean isPinned(long keyHash) {
             return ledger.stripe(keyHash) == -1;
         }
@@ -416,6 +422,25 @@ public final class RatebraidLimiter {
             workspace.alternative = true;
         }
 
+        /** Finish a compiler-certified partition and its mandatory targets. */
+        public long checkReclaiming(CompiledPolicySet.RefillPair pair, long nowNanos) {
+            if (workspace.inUse || workspace.alternative || workspace.hasEscrow
+                    || pair.selected.ledger.owner != RatebraidLimiter.this
+                    || pair.sibling.ledger.owner != RatebraidLimiter.this) {
+                throw new IllegalArgumentException("invalid reclaiming pair");
+            }
+            workspace.inUse = true;
+            lastChoice = AdmissionChoice.NONE;
+            try {
+                workspace.add(pair.selected.ledger, pair.key, 0);
+                return reclaimBatch(workspace.targets, workspace.count, pair.selected.ledger,
+                        pair.sibling.ledger, nowNanos);
+            } finally {
+                workspace.clear();
+                workspace.inUse = false;
+            }
+        }
+
         /** Consumes and clears all targets, even on rejection or exception. */
         public long checkNanos(long nowNanos) {
             if (workspace.inUse) {
@@ -478,19 +503,7 @@ public final class RatebraidLimiter {
         }
     }
 
-    private long checkWorkspace(Workspace workspace, long nowNanos) {
-        int count = workspace.count;
-        if (count == 0) {
-            return 0L;
-        }
-        Target[] targets = workspace.targets;
-        if (count == 1) {
-            Target target = targets[0];
-            if (target.escrowIndex >= 0) {
-                return checkEscrowSingle(target.policyLedger, workerFor(workspace));
-            }
-            return checkNanos(target.key, target.policyLedger, nowNanos);
-        }
+    private static void sortTargets(Target[] targets, int count) {
         // Sort only active entries: insertion sort for common small compositions,
         // library sort for unusually broad requests. Repeated targets debit once.
         if (count <= 16) {
@@ -506,6 +519,91 @@ public final class RatebraidLimiter {
         } else {
             Arrays.sort(targets, 0, count, TARGET_ORDER);
         }
+    }
+
+    // Merge a refill-only pinned lock into the same immutable order as
+    // compareTargets. It never needs a probe or an extra workspace slot.
+    private long reclaimBatch(Target[] targets, int count, PolicyLedger lane, PolicyLedger peer, long now) {
+        sortTargets(targets, count);
+        int insert = count;
+        for (int i = 0; i < count; i++) {
+            Target t = targets[i];
+            if (t.policyLedger == peer) {
+                throw new IllegalArgumentException("refill-only class cannot be charged");
+            }
+            if (insert == count && (t.stripe < 0 ? peer.order < t.policyLedger.order : !staged)) {
+                insert = i;
+            }
+            if (i == 0 || !t.sameKey(targets[i - 1])) {
+                t.probe.resetCells();
+                t.ledger.precompute(t.key, t.probe);
+            }
+        }
+        for (int i = 0; i <= count; i++) {
+            if (i == insert) {
+                acquireStage(peer.pinned);
+            }
+            if (i < count && (i == 0 || targets[i].ledger != targets[i - 1].ledger)) {
+                acquireStage(targets[i].ledger);
+            }
+        }
+        long retry = 0;
+        try {
+            now = peer.pinned.effectiveNow(now);
+            for (int i = 0; i < count; i++) {
+                now = targets[i].ledger.effectiveNow(now);
+            }
+            var grant = allocation.snapshot(now);
+            // Snapshot both surpluses before advancing either clock. A denial
+            // can publish elapsed refill but cannot consume a permit.
+            long fromLane = lane.pinned.clipped(now, peer.pinned);
+            long fromPeer = peer.pinned.clipped(now, lane.pinned);
+            advanceLedger(lane.pinned, lane, grant, now, lane.staticRate);
+            advanceLedger(peer.pinned, peer, grant, now, peer.staticRate);
+            lane.pinned.absorb(fromPeer);
+            peer.pinned.absorb(fromLane);
+            for (int i = 0; i < count; i++) {
+                Target t = targets[i];
+                if (i > 0 && t.sameKey(targets[i - 1])) {
+                    continue;
+                }
+                PolicyLedger policy = t.policyLedger;
+                if (t.ledger != lane.pinned && (i == 0 || t.ledger != targets[i - 1].ledger)) {
+                    advanceLedger(t.ledger, policy, grant, now, policy.staticRate);
+                }
+                long wait = t.ledger.prepare(t.key, policy.staticRate, policy.staticBurst, t.probe);
+                retry = Math.max(retry, t.ledger == lane.pinned ? lane.pinned.jointRetry(wait, peer.pinned) : wait);
+            }
+            if (retry == 0) {
+                for (int i = 0; i < count; i++) {
+                    Target t = targets[i];
+                    if (i == 0 || !t.sameKey(targets[i - 1])) {
+                        t.ledger.commit(t.key, t.probe);
+                    }
+                }
+            }
+        } finally {
+            releaseTargets(targets, count);
+            peer.pinned.lock.unlock();
+        }
+        record(retry, estimator.recordLocalPermits(1L, now));
+        return retry;
+    }
+
+    private long checkWorkspace(Workspace workspace, long nowNanos) {
+        int count = workspace.count;
+        if (count == 0) {
+            return 0L;
+        }
+        Target[] targets = workspace.targets;
+        if (count == 1) {
+            Target target = targets[0];
+            if (target.escrowIndex >= 0) {
+                return checkEscrowSingle(target.policyLedger, workerFor(workspace));
+            }
+            return checkNanos(target.key, target.policyLedger, nowNanos);
+        }
+        sortTargets(targets, count);
         // Validate role conflicts before taking any locks. Duplicates in the mandatory
         // list remain idempotent; a shared logical key cannot be an alternative too.
         if (workspace.alternative) {

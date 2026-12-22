@@ -489,4 +489,173 @@ theorem compiledEnvelope (charges caps rates : List Nat) (cap rate dt : Nat)
 #print axioms fullOwnerExchange
 #print axioms grantResetFloor
 
+
+/-- An integral-period schedule encodes debt in elapsed nanoseconds.
+    H is burst times period. Read the clock after the schedule. -/
+def scheduleCredit (h finish now : Nat) : Nat := h - (finish - now)
+
+theorem scheduleRefill {h finish now later : Nat}
+    (bounded : finish ≤ now + h) (forward : now ≤ later) :
+    scheduleCredit h finish later =
+      min h (scheduleCredit h finish now + (later - now)) := by
+  unfold scheduleCredit
+  omega
+
+/-- A successful comparison consumes exactly one permit in the original
+    conservation relation. Strict growth also rules out ABA in logical time. -/
+theorem scheduleGrant {h finish now period spent allowance : Nat}
+    (positive : 0 < period) (fits : period ≤ h) (eligible : finish - now ≤ h - period) :
+    finish < max finish now + period ∧ max finish now + period ≤ now + h ∧
+    Step h period ⟨scheduleCredit h finish now, spent, allowance⟩
+      ⟨scheduleCredit h (max finish now + period) now, spent + period, allowance⟩ := by
+  have cost : scheduleCredit h (max finish now + period) now =
+      scheduleCredit h finish now - period := by
+    unfold scheduleCredit
+    omega
+  refine ⟨by omega, by omega, ?_⟩
+  rw [cost]
+  apply Step.admit
+  change period ≤ scheduleCredit h finish now
+  unfold scheduleCredit
+  omega
+
+/-- The read-only retry is the first eligible tick if there are no other grants. -/
+theorem scheduleRetry {h finish now period : Nat}
+    (positive : 0 < period) (fits : period ≤ h) (denied : h - period < finish - now) :
+    ∀ delay, period ≤ scheduleCredit h finish (now + delay) ↔
+      finish - now - (h - period) ≤ delay := by
+  intro delay
+  unfold scheduleCredit
+  omega
+
+/-- If the observed schedule still denies at sample time, no first competing
+    grant was eligible in the intervening monotone-clock interval. -/
+theorem scheduleReadOnly {h finish now period earlier : Nat}
+    (denied : h - period < finish - now) (before : earlier ≤ now) :
+    ¬ (finish - earlier ≤ h - period) := by
+  omega
+
+#print axioms scheduleRefill
+#print axioms scheduleGrant
+#print axioms scheduleRetry
+#print axioms scheduleReadOnly
+
+/-- Both arguments are pre-clamp balances after earning for one common interval.
+    Each lane has first claim on its own refill. -/
+def reclaimed (cap peerCap own peer : Nat) : Nat :=
+  min cap (own + (peer - peerCap))
+
+theorem reclaimReserve (a b x y : Nat) :
+    min a x ≤ reclaimed a b x y ∧ reclaimed a b x y ≤ a := by
+  unfold reclaimed
+  omega
+
+/-- The joint balance is precisely an ordinary capped refill, including
+    when both lanes overflow or neither overflows. -/
+theorem reclaimSum (a b x y : Nat) :
+    reclaimed a b x y + reclaimed b a y x = min (a+b) (x+y) := by
+  unfold reclaimed
+  omega
+
+/-- The implementation retires outstanding debt only, and clips the peer's
+    surplus at a bound at least as large as this lane's capacity. -/
+theorem reclaimDebt (a b x y bound : Nat) (fits : a ≤ bound) :
+    a - ((a - x) - min bound (y - b)) = reclaimed a b x y := by
+  unfold reclaimed
+  omega
+
+theorem reclaimKernel (a b x y dx dy unit spent allowance : Nat) :
+    Step (a+b) unit ⟨x+y, spent, allowance⟩
+      ⟨reclaimed a b (x+dx) (y+dy) + reclaimed b a (y+dy) (x+dx), spent, allowance+(dx+dy)⟩ := by
+  rw [reclaimSum, show x + dx + (y + dy) = x + y + (dx + dy) by omega]
+  exact Step.refill _ _
+
+/-- A successful source-and-lane commit lifts to a single joint debit.
+    Atomic rejection is already covered by compositionReject. -/
+theorem reclaimDebit (a b x y unit spent allowance : Nat) (enough : unit ≤ x) :
+    Step (a+b) unit ⟨x+y, spent, allowance⟩ ⟨x-unit+y, spent+unit, allowance⟩ := by
+  rw [show x - unit + y = x + y - unit by omega]
+  apply Step.admit
+  change unit ≤ x + y
+  omega
+
+theorem reclaimThreshold (missing rate d : Nat) (hm : 0 < missing) (hr : 0 < rate) :
+    missing ≤ d * rate ↔ 1 + (missing - 1) / rate ≤ d := by
+  have t : (missing - 1) / rate < d ↔ missing - 1 < d * rate := Nat.div_lt_iff_lt_mul hr
+  omega
+
+/-- First available opportunity with no intervening debit. The combined
+    branch must pay the peer's entire debt before using its excess. -/
+theorem reclaimRetry (missing peerDebt rate peerRate d : Nat)
+    (hm : 0 < missing) (hr : 0 < rate) :
+    missing ≤ d*rate + (d*peerRate - peerDebt) ↔
+      min (1 + (missing - 1) / rate)
+          (1 + (missing + peerDebt - 1) / (rate + peerRate)) ≤ d := by
+  have lone := reclaimThreshold missing rate d hm hr
+  have both := reclaimThreshold (missing + peerDebt) (rate + peerRate) d (by omega) (by omega)
+  rw [Nat.mul_add] at both
+  omega
+
+#print axioms reclaimReserve
+#print axioms reclaimSum
+#print axioms reclaimDebt
+#print axioms reclaimKernel
+#print axioms reclaimDebit
+#print axioms reclaimThreshold
+#print axioms reclaimRetry
+
+/-- On a grant, a sample from before the latest schedule read may be
+    linearized at the later of the sample and the last accepted grant.
+    Rejecting on such a sample would be wrong and requires a fresh clock. -/
+theorem scheduleOptimistic {h finish sample last period : Nat}
+    (ordered : last ≤ finish) (fits : finish - sample ≤ h - period) :
+    finish - max last sample ≤ h - period ∧
+      max finish sample + period = max finish (max last sample) + period := by
+  omega
+
+#print axioms scheduleOptimistic
+
+/-- Balance after common-time refill and one composition. The selected
+    class is x. The other class y participates in refill only. The keyed
+    conjunction has minimum credit k, with an identical cost per target. -/
+def jointCharge (x y k cost : Nat) : Nat × Nat × Nat :=
+  if cost ≤ x ∧ cost ≤ k then (x-cost, y, k-cost) else (x,y,k)
+
+theorem reclaimAtomic (a b x y k cost : Nat) :
+    let u := reclaimed a b x y
+    let v := reclaimed b a y x
+    let out := jointCharge u v k cost
+    (cost ≤ u ∧ cost ≤ k ∧ out.1 + cost = u ∧ out.2.1 = v ∧
+      out.2.2 + cost = k ∧ out.1 + out.2.1 + cost = min (a+b) (x+y)) ∨
+    ((u < cost ∨ k < cost) ∧ out = (u,v,k)) := by
+  have total := reclaimSum a b x y
+  dsimp [jointCharge]
+  split
+  · left
+    exact ⟨by omega, by omega, by omega, rfl, by omega, by omega⟩
+  · right
+    exact ⟨by omega, rfl⟩
+
+/-- Every key uses the same decision. The minimum credit test is
+    equivalent to checking each mandatory key, including an empty set. -/
+theorem reclaimAllKeys (keys : List Nat) (lane cost : Nat) :
+    cost ≤ keys.foldr min lane ↔ cost ≤ lane ∧ ∀ k ∈ keys, cost ≤ k := by
+  induction keys with
+  | nil => simp
+  | cons a rest ih =>
+    have step : cost ≤ min a (rest.foldr min lane) ↔ cost ≤ a ∧ cost ≤ rest.foldr min lane := by omega
+    simp only [List.foldr, step, ih, List.mem_cons]
+    constructor
+    · rintro ⟨ha, hl, hs⟩
+      refine ⟨hl, ?_⟩
+      intro k h
+      rcases h with rfl | hr
+      · exact ha
+      · exact hs k hr
+    · rintro ⟨hl, hs⟩
+      exact ⟨hs a (Or.inl rfl), hl, fun k hk => hs k (Or.inr hk)⟩
+
+#print axioms reclaimAtomic
+#print axioms reclaimAllKeys
+
 end RatebraidFormal
