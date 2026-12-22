@@ -53,7 +53,21 @@ check('slide_preserves_live',u+'(assert (and (> ticks shift) (distinct (+ moved 
 check('round_up',u+'''(assert (and (<= 0 fraction 999999999)
  (or (< (* 3906250 (div (+ fraction 3906249) 3906250)) fraction)
      (>= (* 3906250 (div (+ fraction 3906249) 3906250)) (+ fraction 3906250)))))''')
-check('mark_only_on_mismatch',"""(set-logic QF_BV)
+check('mark_only_on_mismatch',"""(set-logic QF_UFBV)
 (declare-const k (_ BitVec 64))(declare-const q (_ BitVec 64))
 (declare-fun hash ((_ BitVec 64)) (_ BitVec 64))
 (assert (and (= k q) (distinct ((_ extract 63 58) (hash k)) ((_ extract 63 58) (hash q)))))""")
+
+# The local-clock variant may retire an expired owner when a hint is
+# recorded during prepare, including on a refused request. Recheck the
+# same one-key projection for this distinct transition.
+pending = s.replace('(declare-const own Bool)', '(declare-const hint Bool)(declare-const own Bool)').replace(
+    '(and (not target) grant own wants (<= side now))',
+    '(and own (<= side now) (or hint (and (not target) grant wants)))')
+check('pending_preserves_live_coverage',pending+'(assert (and (> paid2 now) (< visible2 paid2)))')
+check('pending_preserves_owner',pending+'(assert (and held (distinct side2 paid2)))')
+check('pending_refusal_no_live_debit',pending+"""
+(assert (and (not grant)
+ (or (distinct paid paid2) (and (> paid now) (distinct held own)))))""")
+check('pending_evict_live_mutant',pending.replace('(and own (<= side now) (or hint','(and own (or hint')
+      +'(assert (and hint (not grant) (> paid2 now) (< visible2 paid2)))','sat')

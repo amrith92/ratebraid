@@ -100,7 +100,9 @@ public final class RatebraidLimiter {
             throw new IllegalArgumentException("compacting tags require staged admission");
         }
         fineArena = builder.indexed && builder.collisionSlots > 0
-                ? new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots)
+                ? builder.optimizedRetry
+                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots)
+                    : new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots)
                 : builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
                         builder.compactingTags)
                 : builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
@@ -1628,6 +1630,7 @@ public final class RatebraidLimiter {
         private boolean indexed;
         private boolean compactingTags;
         private int collisionSlots;
+        private boolean optimizedRetry;
         private boolean direct;
         private boolean staged;
         private boolean constrained;
@@ -1803,6 +1806,31 @@ public final class RatebraidLimiter {
         }
 
         /**
+         * One-policy, 64-stripe preset. Trade three 8-byte arena positions
+         * per owner plus a fixed allowance for headers. The argument is a
+         * slot budget, not a cap on the entire JVM or multiple policies.
+         */
+        public Builder withOptimizedRetryAwareTagIndex(int slotBudget) {
+            IndexedOverflow.Arena.validate(slotBudget, true);
+            int owners = 8;
+            while ((long) owners * 32768 < slotBudget) {
+                owners <<= 1;
+            }
+            return withOptimizedRetryAwareTagIndex(slotBudget - 3 * 64 * owners - 2048, owners);
+        }
+
+        /**
+         * Opt into bucket-local clocks, filtered owner probes and rotating
+         * collision witnesses. Same sizing and staging rules as the original
+         * two-argument retry-aware index. Conservative refusals remain possible.
+         */
+        public Builder withOptimizedRetryAwareTagIndex(int slots, int reservePerStripe) {
+            withRetryAwareTagIndex(slots, reservePerStripe);
+            optimizedRetry = true;
+            return this;
+        }
+
+        /**
          * Experimental direct compacting backend with exact collision owners.
          * Each eligible stripe adds 24 payload bytes per reserve position plus
          * headers. Reduce the main arena accordingly. The reserve must be a
@@ -1823,6 +1851,7 @@ public final class RatebraidLimiter {
             indexed = true;
             compactingTags = compacting;
             collisionSlots = 0;
+            optimizedRetry = false;
             this.direct = direct;
             compact = false;
             grouped = false;

@@ -8,6 +8,7 @@ by the build. Use a clean build when comparing revisions.
 bash gradlew :core:classes :core:test --tests '*CompactingTagIndexTest' --tests '*IndexedExpiryCertificateTest'
 python3 formal/compacting/check.py
 python3 formal/compacting/reserve.py
+python3 formal/compacting/local.py
 python3 formal/compacting/side_bytecode.py core/build/classes/java/main
 python3 formal/quotient/interleave.py
 python3 formal/compacting/packed_bytecode.py core/build/classes/java/main
@@ -105,3 +106,13 @@ counterexample. The packing checker verifies both 40-bit and 34-bit whole
 fields, with eight fractional bits in each. These checks assume valid static
 configuration, exclusive stripe locks, normal return and conservative coverage
 on the ordinary spill path. They do not establish a minimum recovery rate.
+
+The optimized option uses the same commit and staging rules. The compiled
+scan check also covers pending hints, including reuse of the inactive key
+word and retirement of an expired owner. A refusal may change placement
+metadata. It must preserve every live debit. The clock and header model
+checks field separation, sticky bits and translation of a local deadline.
+This last part is a model, with the link to the implementation tested by
+LocalEpochTest. It assumes serialized header writes under the stripe lock.
+The rotating witness may miss collisions or cause redundant hints. It is
+never a credential for admission.

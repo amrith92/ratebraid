@@ -91,7 +91,7 @@ class IndexedOverflow extends SpillQueue {
     }
 
     // Keep the original arena and stripe layouts when the reserve is off.
-    static final class RetryArena extends Arena {
+    static class RetryArena extends Arena {
         private final int slotsPerStripe;
 
         RetryArena(int slots, int slotsPerStripe) {
@@ -103,6 +103,16 @@ class IndexedOverflow extends SpillQueue {
         IndexedOverflow stripe() {
             return new RetryStripe(this);
         }
+    }
+
+    static final class LocalArena extends RetryArena {
+        LocalArena(int slots, int slotsPerStripe) {
+            super(slots, slotsPerStripe);
+        }
+    }
+
+    private boolean local() {
+        return arena instanceof LocalArena;
     }
 
     private static final class RetryStripe extends IndexedOverflow {
@@ -158,7 +168,8 @@ class IndexedOverflow extends SpillQueue {
 
     private void write(int at, int value) {
         if (directory instanceof int[] wide) {
-            wide[at] = value;
+            // Replacing a header must never clear owner hints or clock bits.
+            wide[at] = at < buckets() ? (wide[at] & ~2047) | value : value;
         } else {
             ((char[]) directory)[at] = (char) value;
         }
@@ -184,7 +195,7 @@ class IndexedOverflow extends SpillQueue {
     int lookup(int code) {
         int b = (code >>> 16) & (buckets() - 1);
         int header = read(b);
-        int head = header >>> 8;
+        int head = (header >>> 8) & 7;
         int n = header & 255;
         long pattern = (char) code * 0x0001000100010001L;
         long[] tags = arena.tags;
@@ -203,13 +214,57 @@ class IndexedOverflow extends SpillQueue {
         return 0;
     }
 
-    // Six high bits distinguish some aliases. A match proves nothing.
-    private long witness(long key) {
-        return PrimitiveHotCache.mix(key ^ salt) >>> 58;
+    // Retry only. High byte = sticky interest, next 13 bits = local epoch.
+    private static final int EPOCH_MASK = 8191;
+    private static final int SHIFT = 33;
+
+    private int bucket(int code) {
+        return (code >>> 16) & (buckets() - 1);
+    }
+
+    private static int interest(int code) {
+        return 1 << (24 + (code & 7));
+    }
+
+    boolean interested(int code) {
+        return reserve() != null && (!local() || (read(bucket(code)) & interest(code)) != 0);
+    }
+
+    private long offset(int b) {
+        return (long) ((read(b) >>> 11) & EPOCH_MASK) << SHIFT;
+    }
+
+    long deadlineFor(int code, int index) {
+        return localDeadline(bucket(code), index);
+    }
+
+    private long localDeadline(int b, int index) {
+        return deadline(index) + (local() ? offset(b) : 0L);
+    }
+
+    // The stored deadline selects the window for BOTH sides of a comparison.
+    // A full clock rebase may invalidate a witness. This produces at worst
+    // a redundant hint. No witness ever authorises a permit.
+    private long witness(long key, long due) {
+        if (!local() || due < 2_000_000_000L) {
+            return PrimitiveHotCache.mix(key ^ salt) >>> 58;
+        }
+        int window = (int) ((due / 1_000_000_000L - 1) % 11);
+        return Long.rotateLeft(PrimitiveHotCache.mix(key ^ salt), window * 6) >>> 58;
     }
 
     void observe(int index, int code, long key, long now, long part) {
-        if (reserve() != null && (packed(index - 1) >>> 42) != witness(key)) {
+        observe(index, code, key, now, part, deadlineFor(code, index));
+    }
+
+    void observe(int index, int code, long key, long now, long part, long due) {
+        if (reserve() == null || (packed(index - 1) >>> 42) == witness(key, due)) {
+            return;
+        }
+        if (local()) {
+            ((int[]) directory)[bucket(code)] |= interest(code);
+            reserve().markPending(code, now, part, now + FixedPointQuota.ONE);
+        } else {
             reserve().mark(code, now, part);
         }
     }
@@ -241,19 +296,19 @@ class IndexedOverflow extends SpillQueue {
         return (arena.low[index - 1] & 255) * QUANTUM;
     }
 
-    private boolean expired(int first, int n, long now, long part) {
+    private boolean expired(int b, int first, int n, long now, long part) {
         // first is zero based, deadline/residue take one-based handles.
         int last = first + Math.min(n, LANES);
         if (arena.compacting) {
             // Renewal can break deadline order within a block. The last
             // lane alone is no longer a certificate for the whole block.
             for (int index = first + 1; index < last; index++) {
-                if (less(now, part, deadline(index), residue(index))) {
+                if (less(now, part, localDeadline(b, index), residue(index))) {
                     return false;
                 }
             }
         }
-        return !less(now, part, deadline(last), residue(last));
+        return !less(now, part, localDeadline(b, last), residue(last));
     }
 
     private int lane(int b, int head, int j) {
@@ -271,12 +326,12 @@ class IndexedOverflow extends SpillQueue {
     // block before releasing any complete trailing blocks.
     private int compact(int b, long now, long part) {
         int header = read(b);
-        int head = header >>> 8;
+        int head = (header >>> 8) & 7;
         int n = header & 255;
         int live = 0;
         for (int i = 0; i < n; i++) {
             int from = lane(b, head, i);
-            if (less(now, part, deadline(from + 1), residue(from + 1))) {
+            if (less(now, part, localDeadline(b, from + 1), residue(from + 1))) {
                 if (live != i) {
                     int to = lane(b, head, live);
                     replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
@@ -312,12 +367,26 @@ class IndexedOverflow extends SpillQueue {
         if (deadline < now || deadline - now >= (1L << timeBits())) {
             return false;
         }
-        if (deadline - origin >= (1L << timeBits())) {
-            translate(now);
-            origin = now;
+        int b = bucket(code);
+        long start = origin + (local() ? offset(b) : 0L);
+        if (deadline - start >= (1L << timeBits())) {
+            long epoch = (now - origin) >>> SHIFT;
+            if (local() && epoch <= EPOCH_MASK) {
+                long next = origin + (epoch << SHIFT);
+                translateBucket(b, next - start);
+                int[] headers = (int[]) directory;
+                headers[b] = (headers[b] & ~(EPOCH_MASK << 11)) | ((int) epoch << 11);
+                start = next;
+            } else {
+                translate(now);
+                origin = start = now;
+            }
+            if (deadline - start >= (1L << timeBits())) {
+                return false;
+            }
         }
-        long value = ((deadline - origin) << 8) | (fraction & 255);
-        long mark = reserve() == null ? 0L : witness(key) << 42;
+        long value = ((deadline - start) << 8) | (fraction & 255);
+        long mark = reserve() == null ? 0L : witness(key, deadline) << 42;
         if (arena.compacting) {
             // A second probe under the owner lock handles other commits in
             // this batch. A live alias must cover the later of both debts.
@@ -329,8 +398,7 @@ class IndexedOverflow extends SpillQueue {
                 return true;
             }
         }
-        int b = (code >>> 16) & (buckets() - 1);
-        int head = read(b) >>> 8;
+        int head = (read(b) >>> 8) & 7;
         int n = read(b) & 255;
         if (arena.compacting && n % LANES == 0 && (arena.first == 0 || n == 8 * LANES)) {
             // Only on block pressure. The target keeps its circular head.
@@ -347,7 +415,7 @@ class IndexedOverflow extends SpillQueue {
         }
         if (n % LANES == 0) {
             int id;
-            if (n > 0 && expired(base(b, head), n, now, part)) {
+            if (n > 0 && expired(b, base(b, head), n, now, part)) {
                 int old = address(b, head);
                 id = read(old);
                 write(old, 0);
@@ -376,10 +444,10 @@ class IndexedOverflow extends SpillQueue {
     @Override
     void sweep(long now, long part) {
         int b = cursor++ & (buckets() - 1);
-        int head = read(b) >>> 8;
+        int head = (read(b) >>> 8) & 7;
         int n = read(b) & 255;
         int count = 0;
-        while (n > 0 && expired(base(b, head + count), n, now, part)) {
+        while (n > 0 && expired(b, base(b, head + count), n, now, part)) {
             count++;
             n = Math.max(0, n - LANES);
         }
@@ -390,18 +458,24 @@ class IndexedOverflow extends SpillQueue {
     }
 
     private void translate(long now) {
-        // Clamp before scaling to handle an arbitrarily long idle interval.
-        long shift = Math.min(now - origin, 1L << timeBits()) << 8;
         for (int b = 0; b < buckets(); b++) {
-            int head = read(b) >>> 8;
-            int n = read(b) & 255;
-            for (int j = 0; j < n; j += LANES) {
-                int at = base(b, head + j / LANES);
-                int end = at + Math.min(n - j, LANES);
-                for (int i = at; i < end; i++) {
-                    long word = packed(i);
-                    store(i, (word & ~timeMask()) | Math.max(0L, (word & timeMask()) - shift));
-                }
+            translateBucket(b, now - origin - offset(b));
+            if (reserve() != null) {
+                ((int[]) directory)[b] &= ~(EPOCH_MASK << 11);
+            }
+        }
+    }
+
+    private void translateBucket(int b, long delta) {
+        long shift = Math.min(delta, 1L << timeBits()) << 8;
+        int head = (read(b) >>> 8) & 7;
+        int n = read(b) & 255;
+        for (int j = 0; j < n; j += LANES) {
+            int at = base(b, head + j / LANES);
+            int end = at + Math.min(n - j, LANES);
+            for (int i = at; i < end; i++) {
+                long word = packed(i);
+                store(i, (word & ~timeMask()) | Math.max(0L, (word & timeMask()) - shift));
             }
         }
     }
