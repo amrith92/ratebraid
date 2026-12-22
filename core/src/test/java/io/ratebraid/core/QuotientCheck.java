@@ -66,7 +66,7 @@ public final class QuotientCheck {
         int[] first = new int[64 * m];
         for (int k = 1; ; k++) {
             long v = PrimitiveHotCache.mix(k);
-            int at = (int)((v >>> 6) % m) * 64 + (int)(v & 63);
+            int at = (int) ((v >>> 6) % m) * 64 + (int) (v & 63);
             if (first[at] != 0) {
                 return new long[]{first[at], k};
             }
