@@ -1607,8 +1607,9 @@ public final class RatebraidLimiter {
         }
 
         /**
-         * Experimental indexed single-permit spill with packed tags and exact
-         * relative deadlines on the compact grid. Slots must align to 16.
+         * Experimental indexed single-permit spill with packed tags. Slots
+         * must align to 16. Deadlines on the compact grid are exact. Others
+         * round forward by less than 1/256 nano-permit, which can delay a grant.
          * With direct enabled, static single-permit policies whose allocated
          * rate lies on the grid use private exact slots then the indexed FIFO.
          * Other policies retain access to the shared exact pool.

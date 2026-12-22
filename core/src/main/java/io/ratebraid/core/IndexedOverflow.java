@@ -8,6 +8,8 @@ import static io.ratebraid.core.LifecycleExactTier.less;
  * Single-permit FIFO with four packed tag words per 16-slot block.
  * Scans at most 32 tag words. The 48-bit deadline uses two unsigned parts
  * in parallel arrays and is read only on a match, expiry check or translation.
+ * Round only toward a later deadline. The maximum excess is strictly
+ * below 1/256 nano-permit. Aligned rates retain exact timestamps.
  * All owner operations run under the stripe lock.
  */
 final class IndexedOverflow extends SpillQueue {
@@ -138,7 +140,11 @@ final class IndexedOverflow extends SpillQueue {
 
     @Override
     boolean append(int code, long deadline, int residue, long now, long part) {
-        if (residue % QUANTUM != 0 || deadline < now || deadline - now >= (1L << 40)) {
+        // The virtual clock is bounded by FixedPointQuota.MAX plus a grant.
+        // Carry before checking the 40-bit range, including at an origin slide.
+        int fraction = (residue + QUANTUM - 1) / QUANTUM;
+        deadline += fraction >>> 8;
+        if (deadline < now || deadline - now >= (1L << 40)) {
             return false;
         }
         if (deadline - origin >= (1L << 40)) {
@@ -170,7 +176,7 @@ final class IndexedOverflow extends SpillQueue {
             directory[address(b, head + n / LANES)] = (char) id;
         }
         int at = base(b, head + n / LANES) + n % LANES;
-        store(at, ((deadline - origin) << 8) | (residue / QUANTUM));
+        store(at, ((deadline - origin) << 8) | (fraction & 255));
         arena.tags[at >>> 2] |= (long) (char) code << ((at & 3) * 16);
         directory[b] = (char) ((head << 8) | (n + 1));
         return true;
