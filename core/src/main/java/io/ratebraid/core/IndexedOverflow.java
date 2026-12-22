@@ -5,8 +5,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import static io.ratebraid.core.LifecycleExactTier.less;
 
 /**
- * Single-permit FIFO with four packed tag words per 16-slot block.
- * Scans at most 32 tag words. The 48-bit deadline uses two unsigned parts
+ * Single-permit FIFO or compacting index with four packed tag words per 16-slot block.
+ * Each lookup scans at most 32 tag words. The 48-bit deadline uses two unsigned parts
  * in parallel arrays and is read only on a match, expiry check or translation.
  * Round only toward a later deadline. The maximum excess is strictly
  * below 1/256 nano-permit. Aligned rates retain exact timestamps.
@@ -14,11 +14,18 @@ import static io.ratebraid.core.LifecycleExactTier.less;
  */
 final class IndexedOverflow extends SpillQueue {
     private static final int LANES = 16;
-    private static final int BUCKETS = 32;
+    private static final int MIN_BUCKETS = 32;
+    // A fingerprint has 16 routing bits and a 16-bit nonzero tag.
+    private static final int MAX_BUCKETS = 1 << 16;
+    private static final int MAX_STRIPES = 64;
+    private static final int MAX_SLOTS = MAX_STRIPES * MAX_BUCKETS * 8 * LANES;
     static final int QUANTUM = 3_906_250;
     private final Arena arena;
-    // 32 (head << 8 | size) headers, then eight physical block IDs per bucket.
-    private final char[] directory = new char[BUCKETS * 9];
+    // One header (head << 8 | size) then eight IDs per bucket, headers first.
+    // Each eligible policy owns its directories. Only the arena is shared.
+    // A single reference keeps the original FIFO stripe footprint. Its directory
+    // is char[32 * 9]. Compacting stripes always use int[] block IDs.
+    private final Object directory;
     private final long salt = ThreadLocalRandom.current().nextLong();
     private long origin;
     private int cursor;
@@ -28,10 +35,16 @@ final class IndexedOverflow extends SpillQueue {
         private final int[] high;
         private final char[] low;
         final boolean direct;
+        private final boolean compacting;
         private volatile int first = 1;
 
         Arena(int slots, boolean direct) {
-            validate(slots);
+            this(slots, direct, false);
+        }
+
+        Arena(int slots, boolean direct, boolean compacting) {
+            validate(slots, compacting);
+            this.compacting = compacting;
             this.direct = direct;
             tags = new long[slots / 4];
             high = new int[slots];
@@ -42,8 +55,14 @@ final class IndexedOverflow extends SpillQueue {
         }
 
         static void validate(int slots) {
-            if (slots < LANES || slots % LANES != 0 || slots / LANES > Character.MAX_VALUE) {
-                throw new IllegalArgumentException("indexed overflow needs 1..65535 whole blocks of 16");
+            validate(slots, false);
+        }
+
+        static void validate(int slots, boolean compacting) {
+            int max = compacting ? MAX_SLOTS : Character.MAX_VALUE * LANES;
+            if (slots < LANES || slots % LANES != 0 || slots > max) {
+                throw new IllegalArgumentException("indexed overflow needs 1.." + max / LANES
+                        + " whole blocks of 16");
             }
         }
 
@@ -60,11 +79,11 @@ final class IndexedOverflow extends SpillQueue {
             return id;
         }
 
-        private synchronized void release(char[] dir, int bucket, int head, int count) {
+        private synchronized void release(IndexedOverflow dir, int bucket, int head, int count) {
             for (int j = 0; j < count; j++) {
-                int at = address(bucket, head + j);
-                int id = dir[at];
-                dir[at] = 0;
+                int at = dir.address(bucket, head + j);
+                int id = dir.read(at);
+                dir.write(at, 0);
                 high[(id - 1) * LANES] = first;
                 first = id;
             }
@@ -73,14 +92,42 @@ final class IndexedOverflow extends SpillQueue {
 
     private IndexedOverflow(Arena arena) {
         this.arena = arena;
+        int slots = arena.high.length;
+        if (!arena.compacting) {
+            directory = new char[MIN_BUCKETS * 9];
+            return;
+        }
+        int count = MIN_BUCKETS;
+        // Preserve the small layout. For large arenas aim for <=112 physical
+        // slots per bucket across 64 stripes, with a hard 128-position FIFO.
+        while (count < MAX_BUCKETS && slots > MAX_STRIPES * 112 * count) {
+            count *= 2;
+        }
+        directory = new int[count * 9];
     }
 
-    private static int address(int bucket, int block) {
-        return BUCKETS + 8 * bucket + (block & 7);
+    private int buckets() {
+        return directory instanceof int[] wide ? wide.length / 9 : MIN_BUCKETS;
+    }
+
+    private int read(int at) {
+        return directory instanceof int[] wide ? wide[at] : ((char[]) directory)[at];
+    }
+
+    private void write(int at, int value) {
+        if (directory instanceof int[] wide) {
+            wide[at] = value;
+        } else {
+            ((char[]) directory)[at] = (char) value;
+        }
+    }
+
+    private int address(int bucket, int block) {
+        return buckets() + 8 * bucket + (block & 7);
     }
 
     private int base(int bucket, int block) {
-        return (directory[address(bucket, block)] - 1) * LANES;
+        return (read(address(bucket, block)) - 1) * LANES;
     }
 
     @Override
@@ -93,8 +140,8 @@ final class IndexedOverflow extends SpillQueue {
 
     @Override
     int lookup(int code) {
-        int b = (code >>> 16) & (BUCKETS - 1);
-        int header = directory[b];
+        int b = (code >>> 16) & (buckets() - 1);
+        int header = read(b);
         int head = header >>> 8;
         int n = header & 255;
         long pattern = (char) code * 0x0001000100010001L;
@@ -134,8 +181,61 @@ final class IndexedOverflow extends SpillQueue {
     }
 
     private boolean expired(int first, int n, long now, long part) {
+        // first is zero based, deadline/residue take one-based handles.
         int last = first + Math.min(n, LANES);
+        if (arena.compacting) {
+            // Renewal can break deadline order within a block. The last
+            // lane alone is no longer a certificate for the whole block.
+            for (int index = first + 1; index < last; index++) {
+                if (less(now, part, deadline(index), residue(index))) {
+                    return false;
+                }
+            }
+        }
         return !less(now, part, deadline(last), residue(last));
+    }
+
+    private int lane(int b, int head, int j) {
+        return base(b, head + j / LANES) + j % LANES;
+    }
+
+    private void replaceTag(int to, long tag) {
+        int shift = (to & 3) * 16;
+        int word = to >>> 2;
+        arena.tags[word] = (arena.tags[word] & ~(65535L << shift)) | ((tag & 65535L) << shift);
+    }
+
+    // The stripe lock protects the input, packed prefix and directory.
+    // A retained lane moves only left. Clear unused tags in the partial
+    // block before releasing any complete trailing blocks.
+    private int compact(int b, long now, long part) {
+        int header = read(b);
+        int head = header >>> 8;
+        int n = header & 255;
+        int live = 0;
+        for (int i = 0; i < n; i++) {
+            int from = lane(b, head, i);
+            if (less(now, part, deadline(from + 1), residue(from + 1))) {
+                if (live != i) {
+                    int to = lane(b, head, live);
+                    replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
+                    store(to, ticks(from));
+                }
+                live++;
+            }
+        }
+        if (live < n) {
+            int keep = (live + LANES - 1) / LANES;
+            for (int i = live; i < keep * LANES; i++) {
+                replaceTag(lane(b, head, i), 0L);
+            }
+            write(b, (head << 8) | live);
+            int release = (n + LANES - 1) / LANES - keep;
+            if (release > 0) {
+                arena.release(this, b, head + keep, release);
+            }
+        }
+        return live;
     }
 
     @Override
@@ -151,15 +251,38 @@ final class IndexedOverflow extends SpillQueue {
             translate(now);
             origin = now;
         }
-        int b = (code >>> 16) & (BUCKETS - 1);
-        int head = directory[b] >>> 8;
-        int n = directory[b] & 255;
+        long value = ((deadline - origin) << 8) | (fraction & 255);
+        if (arena.compacting) {
+            // A second probe under the owner lock handles other commits in
+            // this batch. A live alias must cover the later of both debts.
+            int hit = lookup(code);
+            if (hit != 0) {
+                store(hit - 1, Math.max(ticks(hit - 1), value));
+                return true;
+            }
+        }
+        int b = (code >>> 16) & (buckets() - 1);
+        int head = read(b) >>> 8;
+        int n = read(b) & 255;
+        if (arena.compacting && n % LANES == 0 && (arena.first == 0 || n == 8 * LANES)) {
+            // Only on block pressure. The target keeps its circular head.
+            // Other buckets are in this stripe, never another owner's directory.
+            n = compact(b, now, part);
+            if (n % LANES == 0 && n < 8 * LANES) {
+                for (int j = 0; j < 16 && arena.first == 0; j++) {
+                    int other = cursor++ & (buckets() - 1);
+                    if (other != b) {
+                        compact(other, now, part);
+                    }
+                }
+            }
+        }
         if (n % LANES == 0) {
             int id;
             if (n > 0 && expired(base(b, head), n, now, part)) {
                 int old = address(b, head);
-                id = directory[old];
-                directory[old] = 0;
+                id = read(old);
+                write(old, 0);
                 head = (head + 1) & 7;
                 n -= LANES;
             } else {
@@ -173,37 +296,37 @@ final class IndexedOverflow extends SpillQueue {
             }
             int tags = (id - 1) * 4;
             java.util.Arrays.fill(arena.tags, tags, tags + 4, 0L);
-            directory[address(b, head + n / LANES)] = (char) id;
+            write(address(b, head + n / LANES), id);
         }
         int at = base(b, head + n / LANES) + n % LANES;
-        store(at, ((deadline - origin) << 8) | (fraction & 255));
+        store(at, value);
         arena.tags[at >>> 2] |= (long) (char) code << ((at & 3) * 16);
-        directory[b] = (char) ((head << 8) | (n + 1));
+        write(b, (head << 8) | (n + 1));
         return true;
     }
 
     @Override
     void sweep(long now, long part) {
-        int b = cursor++ & (BUCKETS - 1);
-        int head = directory[b] >>> 8;
-        int n = directory[b] & 255;
+        int b = cursor++ & (buckets() - 1);
+        int head = read(b) >>> 8;
+        int n = read(b) & 255;
         int count = 0;
         while (n > 0 && expired(base(b, head + count), n, now, part)) {
             count++;
             n = Math.max(0, n - LANES);
         }
         if (count > 0) {
-            directory[b] = (char) ((((head + count) & 7) << 8) | n);
-            arena.release(directory, b, head, count);
+            write(b, (((head + count) & 7) << 8) | n);
+            arena.release(this, b, head, count);
         }
     }
 
     private void translate(long now) {
         // Clamp before scaling to handle an arbitrarily long idle interval.
         long shift = Math.min(now - origin, 1L << 40) << 8;
-        for (int b = 0; b < BUCKETS; b++) {
-            int head = directory[b] >>> 8;
-            int n = directory[b] & 255;
+        for (int b = 0; b < buckets(); b++) {
+            int head = read(b) >>> 8;
+            int n = read(b) & 255;
             for (int j = 0; j < n; j += LANES) {
                 int at = base(b, head + j / LANES);
                 int end = at + Math.min(n - j, LANES);

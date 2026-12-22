@@ -68,14 +68,21 @@ class IndexedExpiryCertificateTest {
 
     @Test
     void composedHistoriesAcrossClockWrap() {
-        histories(false);
-        histories(true);
+        histories(false, false);
+        histories(true, false);
     }
 
-    private static void histories(boolean direct) {
-        var l = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 32)
-                .withShardCapacity(16).withSegmentedExactMemory(4, 4, 4)
-                .withIndexedOverflow(128, direct).withStagedAdmission(2, 1200).build();
+    @Test
+    void compactingHistoriesAcrossClockWrap() {
+        histories(false, true);
+        histories(true, true);
+    }
+
+    private static void histories(boolean direct, boolean compacting) {
+        var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 32)
+                .withShardCapacity(16).withSegmentedExactMemory(4, 4, 4).withStagedAdmission(2, 1200);
+        var l = (compacting ? builder.withCompactingTagIndex(128, direct)
+                : builder.withIndexedOverflow(128, direct)).build();
         var a = l.bind(new LimitPolicy("aligned", .015625, 1, 60));
         var b = l.bind(new LimitPolicy("minute", 1.0 / 60, 1, 60));
         var root = l.bindPinned(new LimitPolicy("root", 1, 1, 60), 1);
