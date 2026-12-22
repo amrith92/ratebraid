@@ -5,7 +5,7 @@ f92ffb1e562a2f53ccade70804f8985f4db12b12fc84af6c245b0f5bcba5cf89  ./allocation/R
 7d9304fb41fa8e678a19ee1bf70dfcd128d50b88fcca5be225e2b7a66e66d633  ./allocation/Safety.java
 81af5b8c209f60d49f310fa03cdf4dab718324f172c5a9452ce7d53e00e45323  ./allocation/Worker.java
 8525016b7f16d799e8330dc1dda3a28c3d413eab722b22fe2433bdf38d25c636  ./allocation/allocate.lua
-502fbd0323b127a83a1b0d7b29d3283e48624ddcc4bf37f185c0aaf0146a4df9  ./allocation/audit.py
+22c87ac27852d7cfe802a36b5c2dff67e41a2ae64acae4d923ceaaff5af985c6  ./allocation/audit.py
 ae708a3d08dc10b09bde641c06b38f37a729c7cb478a4f41e7a7ff0cb073f711  ./allocation/central.lua
 e172d06ff34ea9c214eaa7bd14e8636b00d0d115aadfba39902928a2264a4c09  ./allocation/compile.sh
 373cb3c797bb57342dc04f89129affd1e1bdb4a7e41fff6bd9ea2001bfd42047  ./allocation/follow.py
@@ -67,7 +67,7 @@ dc4ff12513fff06d0a048c4ac06ec6b96adffafa1d0eca6af26449dd65447d7f  ./allocation/r
 0255e1ec9187a2086ff8112ebc6432cc3426d7d16280c9da4f2e3e29ca8f6dda  ./allocation/raw/outage-redis-334.json
 97505e830b7ad143e1ec29ddcb9921f6137a1e42d84b31fd8c60296e8b362c95  ./allocation/raw/outage-redis-335.bin.gz
 b2e59154ccc65207a835a3e3a7bc389c97a2382522b8ce0520677e85c44d4c43  ./allocation/raw/outage-redis-335.json
-6692b11ff9afc3d8b33ac6bf7dc63706e1de6afa2a9a9d0e4899c48a067ef97f  ./allocation/raw/summary.csv
+da49a102118f5cd923dad6fbdc3fb05df2cae15242fa00ac6901e46b5f1debb9  ./allocation/raw/summary.csv
 9fbb353053c5ca1c6073d34b77981b4cfe7510af28f3accc25751591595fa64e  ./allocation/raw/traffic-fixed-333.bin.gz
 a446c6f58ac965f9e2662addbd71f884e9a8e50e75d1d06b58349f762a24ffd1  ./allocation/raw/traffic-fixed-333.json
 bbb542625dd44203186e5fd4d4af52267b38a8832f14c443417301e13e536587  ./allocation/raw/traffic-fixed-334.bin.gz

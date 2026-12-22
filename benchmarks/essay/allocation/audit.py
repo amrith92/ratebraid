@@ -105,7 +105,7 @@ if not partial:
         assert len({r['mode'] for r in group})==modes
         assert len(group)==(modes if case=='light' else modes*3)
     with (root/'summary.csv').open('w') as f:
-        out=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for r in allrows for k in r)))
+        out=csv.DictWriter(f,lineterminator="\n",fieldnames=list(dict.fromkeys(k for r in allrows for k in r)))
         out.writeheader()
         out.writerows(allrows)
 for r in allrows:
