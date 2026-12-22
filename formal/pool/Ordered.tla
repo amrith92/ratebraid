@@ -41,5 +41,5 @@ Next == (\E p \in P: Tick(p) \/ (\E n \in 1..2: Drop(p,n)))
 Conservation == \A i \in Id: debt[i] > 0 => Block(i[1],i[2])
 Atomicity == intact
 OrderedSlots == /\ Used <= 2
-                /\ \A p \in P, j \in 2..Len(q[p]): q[p][j-1][2] <= q[p][j][2]
+                /\ \A p \in P: \A j \in 2..Len(q[p]): q[p][j-1][2] <= q[p][j][2]
 =============================================================================
