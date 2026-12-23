@@ -3,7 +3,7 @@
 set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd)
 out="$kit/out"
-ref=794bebfb9f0e222e23135e95002c2812e2b57793
+ref=${PRESSURE_BASELINE:-794bebfb9f0e222e23135e95002c2812e2b57793}
 ab=5296537f6a41d61f8fe01a21942e348671736c72
 mkdir -p "$out"/{ab,classes,baseline,tuned}
 git archive "$ref" core/src/main/java | tar -x -C "$out/baseline" --strip-components=3

@@ -84,6 +84,14 @@ final class LifecycleExactTier {
     }
 
     int find(long key, long starts, long now, long remainder) {
+        return Math.max(-1, prepareSlot(key, starts, now, remainder));
+    }
+
+    // An expired shared record has no live debt but still owns a chain link.
+    // Distinguish it from absence so commit can refresh it in place.
+    private static final int EXPIRED_SHARED = -2;
+
+    int prepareSlot(long key, long starts, long now, long remainder) {
         int a = (int) (starts >>> 32);
         int b = (int) starts;
         int slot = findSet(key, a, now, remainder);
@@ -92,8 +100,8 @@ final class LifecycleExactTier {
         }
         if (slot < 0 && segments != null) {
             int index = segments.lookup(key);
-            if (index >= 0 && live(keys.length + index, now, remainder)) {
-                return keys.length + index;
+            if (index >= 0) {
+                return live(keys.length + index, now, remainder) ? keys.length + index : EXPIRED_SHARED;
             }
         }
         return slot;
@@ -119,7 +127,21 @@ final class LifecycleExactTier {
         return false;
     }
 
-    /** Compaction can invalidate even a prepared hit. Always re-resolve under the owner lock. */
+    // Prepare and commit share a stripe lock and the same joined time. A sibling
+    // commit can change the packed prefix. Fall back on any such change or on
+    // expired shared matches, which still need their existing link refreshed.
+    boolean commitPrepared(long key, long starts, long next, int residue, long now, long remainder,
+                           int slot, long preparedVersion) {
+        if (preparedVersion != version || slot == EXPIRED_SHARED) {
+            return commitSegmented(key, starts, next, residue, now, remainder);
+        }
+        if (slot >= 0) {
+            return put(slot, key, next, residue);
+        }
+        return insertAbsent(key, starts, next, residue, now, remainder);
+    }
+
+    /** Full re-resolution under the owner lock, including expired shared matches. */
     boolean commitSegmented(long key, long starts, long next, int residue, long now, long remainder) {
         int a = (int) (starts >>> 32);
         int b = (int) starts;
@@ -134,10 +156,18 @@ final class LifecycleExactTier {
         if (index >= 0) {
             return put(keys.length + index, key, next, residue);
         }
+        return insertAbsent(key, starts, next, residue, now, remainder);
+    }
+
+    private boolean insertAbsent(long key, long starts, long next, int residue, long now, long remainder) {
         // Shared placement never evicts a live private victim. Check for the
         // first reusable slot in the same order without ranking live deadlines.
-        return insertPrivate(key, starts, next, residue, now, remainder)
-                || segments.append(key, next, residue, now, remainder);
+        if (insertPrivate(key, starts, next, residue, now, remainder)) {
+            return true;
+        }
+        // Even an unsuccessful append may sweep and move the last record.
+        version++;
+        return segments.append(key, next, residue, now, remainder);
     }
 
     int liveSharedSlots(long now, long remainder) {
@@ -281,6 +311,7 @@ final class LifecycleExactTier {
     /** One logical page per check, at most 64 comparisons. Called under owner lock. */
     boolean reclaimOne(long now, long remainder) {
         if (segments != null) {
+            version++;
             return segments.sweep(now, remainder, pool.pageSlots);
         }
         if (pages == null) {

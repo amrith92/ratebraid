@@ -53,7 +53,9 @@ final class SegmentedExactTier {
         if (size == capacity || (size & pool.pageMask) == 0 && pool.exhausted()) {
             sweep(now, remainder, Math.min(4, pool.pageSlots));
         }
-        if (size == capacity) {
+        // Recheck after sweeping. A partial page remains writable even if
+        // the pool is empty. Only borrow() can transfer an available page.
+        if (size == capacity || ((size & pool.pageMask) == 0 && pool.exhausted())) {
             return false;
         }
         int hash = bucket(key);

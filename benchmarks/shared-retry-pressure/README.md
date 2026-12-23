@@ -1,5 +1,7 @@
 # Shared exact placement with retry recovery under pressure
 
+See the [Instructive follow-up](instructive/README.md) for the current code. The tables below describe the earlier experiment at [13e7729](https://github.com/amrith92/ratebraid/commit/13e77293627eec359387f7b5c94fafc53dc25a7d).
+
 The two arms use the same experimental [combined backend](../../docs/COMPACTING_TAG_INDEX.md#experimental-shared-placement-with-retry-recovery).
 The [baseline](https://github.com/amrith92/ratebraid/commit/794bebfb9f0e222e23135e95002c2812e2b57793)
 is the first commit in this change. The second commit adds the expiry shortcut

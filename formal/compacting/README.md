@@ -226,3 +226,28 @@ The checks compose storage invariants with the existing staged model,
 compiled helper and bounded interleaving checks. They assume the stated
 lock discipline, valid clocks and stable key mapping. They do not prove
 every Java execution or guarantee an eligible retry will succeed.
+
+## Reusing segmented probes
+
+Run `lean -DwarningAsError=true formal/compacting/Prepared.lean` and
+`bash gradlew :core:test --tests '*PreparedSegmentTest'`. The new Lean
+module checks that version equality cannot mask a nonzero number of
+invalidations below 2^64, even at wraparound. It proves slot selection
+equivalent to the previous full search and lifts this equality through
+a guarded publication. A separate lemma covers an exhausted page pool
+at a page boundary. The volatile read can establish failure. Only the
+synchronized transfer can establish success. A concurrent page release
+after the read can still leave this request on the conservative fallback.
+
+The refinement assumes a probe for the same key, stripe and joined time,
+with exclusive ownership from prepare through commit. The staged protocol
+rebuilds the probes if the root advances that time. The number of sibling
+commits is bounded by Java array length. The proof assumes any change to
+lookup results invalidates the version. In Java, private and shared writes
+increment it, as do rebasing, sweeping and every segmented append attempt,
+including a failed one that might have moved a record. A reserve update
+cannot mutate an exact slot. Expired shared records retain a link and
+always force the old lookup. The tests check fractional expiry, movement
+without releasing a page, a partially filled last page and 25,000 writes
+compared with the full-search path. The model does not prove JVM memory
+ordering or a bound on scheduled latency.
