@@ -110,7 +110,8 @@ public final class RatebraidLimiter {
         int stripes = slices == 0 ? 0 : poolStripes;
         fineArena = builder.indexed && builder.collisionSlots > 0
                 ? builder.optimizedRetry
-                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots, stripes, slices, builder.direct)
+                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots,
+                            stripes, slices, builder.direct)
                     : new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots, stripes, slices)
                 : builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
                         builder.compactingTags, stripes, slices)

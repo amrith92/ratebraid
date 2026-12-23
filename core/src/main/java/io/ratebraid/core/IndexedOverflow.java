@@ -192,7 +192,9 @@ class IndexedOverflow extends SpillQueue {
     // full-width headers. The following 4B words hold two low halves each.
     // Large arenas add 2B words with four upper bytes per word.
     private int directoryWords() {
-        if (!local() || arena.direct) return 9;
+        if (!local() || arena.direct) {
+            return 9;
+        }
         return arena.high.length / LANES <= 65535 ? 5 : 7;
     }
 
@@ -207,16 +209,22 @@ class IndexedOverflow extends SpillQueue {
     }
 
     private int read(int at) {
-        if (!(directory instanceof int[] wide)) return ((char[]) directory)[at];
+        if (!(directory instanceof int[] wide)) {
+            return ((char[]) directory)[at];
+        }
         int words = directoryWords();
         int b = Integer.lowestOneBit(wide.length);
-        if (words == 9 || at < b) return wide[at];
+        if (words == 9 || at < b) {
+            return wide[at];
+        }
         return readId(wide, b, at - b, words == 7);
     }
 
     static int readId(int[] data, int b, int i, boolean upper) {
         int lo = (data[b + (i >>> 1)] >>> ((i & 1) * 16)) & 0xffff;
-        if (!upper) return lo;
+        if (!upper) {
+            return lo;
+        }
         int hi = (data[5 * b + (i >>> 2)] >>> ((i & 3) * 8)) & 255;
         return lo | (hi << 16);
     }
@@ -237,9 +245,13 @@ class IndexedOverflow extends SpillQueue {
             // Replacing a header must preserve owner hints, clocks or expiry floors.
             int words = directoryWords();
             int b = Integer.lowestOneBit(wide.length);
-            if (at < b) wide[at] = (wide[at] & ~2047) | value;
-            else if (words == 9) wide[at] = value;
-            else writeId(wide, b, at - b, words == 7, value);
+            if (at < b) {
+                wide[at] = (wide[at] & ~2047) | value;
+            } else if (words == 9) {
+                wide[at] = value;
+            } else {
+                writeId(wide, b, at - b, words == 7, value);
+            }
         } else {
             ((char[]) directory)[at] = (char) value;
         }
@@ -414,7 +426,9 @@ class IndexedOverflow extends SpillQueue {
     }
 
     private boolean allLive(int h, long now) {
-        if (sharedRetry()) return now - origin - retryOffset(h) < retryBound(h);
+        if (sharedRetry()) {
+            return now - origin - retryOffset(h) < retryBound(h);
+        }
         return tracksFloor() && now - origin < floorOf(h);
     }
 

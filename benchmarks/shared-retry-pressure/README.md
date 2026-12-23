@@ -39,6 +39,20 @@ of first-wave misses. Most misses there were new refusals on the second
 wave. At 65,536 slots recovery was 100%. The reserve helps with collisions
 and cannot compensate for arbitrary capacity shortfalls.
 
+## Plain shared placement as a memory control
+
+The [supplemental replay](results/shared-control.csv) uses the same five
+seeds and the tuned build for both selectors. Each row below compares
+plain shared placement to the combined selector at equal tag counts.
+All 15 combined decision digests also matched the main experiment.
+Fixed order makes these rows unsuitable for a latency comparison.
+
+| Slots | Reachable bytes, shared → combined | Median repeat refusals | Median missed approvals |
+| --- | ---: | ---: | ---: |
+| 16,384 | 1,104,488 → 1,090,672 | 20 → 20 | 23,746 → 23,746 |
+| 65,536 | 1,497,704 → 1,483,888 | 4 → 0 | 12 → 9 |
+| 1,156,720 | 10,743,272 → 10,717,168 | 450 → 7 | 912 → 467 |
+
 ## Where the time went
 
 On alternating churn and returning inputs (4 million offers per recording),
@@ -137,6 +151,7 @@ d=benchmarks/shared-retry-pressure
 bash "$d/prepare.sh"
 bash "$d/matrix.sh" "$d/out/logical"
 python3 "$d/audit.py" "$d/out/logical"
+bash "$d/footprint.sh" "$d/out/logical" > "$d/out/shared-control.csv"
 bash "$d/diagnostics.sh" "$d/out/diagnostics"
 bash "$d/paced.sh" "$d/out/pace"
 python3 "$d/score_paced.py" "$d/out/pace"
