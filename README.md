@@ -99,6 +99,10 @@ compatibility and evidence.
 
 ## Evidence, not just throughput
 
+[Matched comparisons and raw results](benchmarks/matched/README.md) cover Bucket4j with Caffeine,
+an exact map and a dense table. The [self-service pilot](benchmarks/matched/PILOT.md) lets a team
+test its own limits offline and check whether the memory savings justify missed approvals.
+
 [Admission Bench](https://github.com/amrith92/admission-bench) is a separate
 public benchmark defining atomic service/tenant/account admission and
 independent reference checks. Its [specification](https://github.com/amrith92/admission-bench/blob/main/SPEC.md)
