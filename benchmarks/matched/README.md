@@ -6,6 +6,10 @@ For seven of eight Twitter cache replays, Bucket4j retained less memory. A dense
 was smaller and faster on the million-account test and matched every approval.
 Teams with an existing dense ID space should test that option first.
 
+**Placement matters for returning users.** The [optimized retry-aware reserve](#retry-aware-placement)
+recovered 98.57% of initial refusals at the million-account sizing point, but only
+3.39% in the smaller 16,384-slot returning test. Both figures are medians.
+
 [Run a private, offline pilot](PILOT.md) · [Inspect all rows](results/) · [Review the protocol](../COMPETITIVE.md)
 
 ## One million outstanding accounts
@@ -28,16 +32,87 @@ Brackets show the observed range of run-level p99s in microseconds.
 | Bucket4j + Caffeine | 408.44 | 0 | 0 | 17.746 [4.704–18.264] | 187.036 |
 | Ratebraid 1.1.0 shared | 10.74 | 947 | 468 | 1.665 [1.178–1.834] | 94.855 |
 
-Ratebraid saved 97.37% of the measured heap versus this Bucket4j adapter and 88.86% versus
+Shared placement saved 97.37% of the measured heap versus this Bucket4j adapter and 88.86% versus
 the exact map. It missed **0.04735%** of reference approvals at the median, ranging from
 830 to 1,017 misses. Those misses were concentrated. In every round the repeat count
 equalled the first-wave misses (410–505). Each affected account had exactly one return,
-so **every first-wave refusal recurred at refill**. The median return-wave miss count
+so **every first-wave refusal recurred under shared placement**. The median return-wave miss count
 was 479. Test the impact on individual users before accepting the aggregate rate.
 
 The million case uses the [published sizing point](../../docs/COMPACTING_TAG_INDEX.md)
-of 1,156,720 tag slots. All other three-budget replays use 16,384. This compares fixed
+of 1,156,720 tag slots. The remaining cases in the original matrix use 16,384. This compares fixed
 configurations on identical requests, without an equal-memory cap or tuning sweep.
+
+## Retry-aware placement
+
+**A refusal at refill depends on placement.** The original comparison used shared exact
+placement. In a separate [80-run study](results/reserve.csv) on the same release,
+the optimized retry-aware reserve recovered a median **98.57%** of initially refused
+accounts on the million-account trace. This reproduces the effect reported in
+[the original reserve study](../retry-reserve/README.md) and
+[the optimization study](../optimized-reserve/README.md).
+
+The reserve records evidence of tag collisions. On a later authorized grant it can
+place the previous winner in an exact slot, freeing the tag for the other account.
+A refusal never grants a permit. Both reserve modes select direct placement for eligible
+accounts. The direct control bypasses shared exact pages without adding the reserve.
+The [storage guide](../../docs/COMPACTING_TAG_INDEX.md#retry-aware-exact-reserve)
+explains which policies qualify and why a repeat refusal remains possible.
+
+Five fresh placements per row, with identical requests and independent randomized salts.
+Each entry is a separate median, so component medians need not sum to the total. Recovery
+is computed within each run as (first refusals − repeat refusals) / first refusals.
+Here each account appears twice and all offers are eligible. A return miss can also hit
+an account that was successful the first time.
+
+| Million-account mode | First misses | Return misses | Repeats | Recovery | Total missed of 2M | Heap MB | p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared | 447 | 454 | 447 | 0% | 900 | 10.743 | 1.155 |
+| Direct | 462 | 465 | 462 | 0% | 927 | 10.730 | 1.031 |
+| Retry-aware | 465 | 11 | 8 | 98.24% | 475 | 10.720 | 1.076 |
+| Optimized retry-aware | 463 | 10 | 7 | 98.57% | 470 | 10.720 | 1.146 |
+
+Shared and direct use 1,156,720 tag slots. Both reserve modes use 1,142,384 slots
+and 64 exact owners per eligible stripe. These values follow the one-policy sizing
+rule. The original 947-miss result and the 900 above are distinct five-run samples.
+We also tested the smaller returning workload. We kept the same 50,000 accounts, deadlines
+and policy and changed only the slot budget between the following two groups.
+
+| Nominal slots | Mode | Repeats | Recovery | Total missed of 100k |
+| ---: | --- | ---: | ---: | ---: |
+| 16,384 | Shared | 22 | 0% | 23,739 |
+| 16,384 | Direct | 49 | 0% | 31,695 |
+| 16,384 | Retry-aware | 67 | 2.70% | 35,281 |
+| 16,384 | Optimized | 58 | 3.39% | 35,287 |
+| 65,536 | Shared | 5 | 0% | 13 |
+| 65,536 | Direct | 9 | 0% | 18 |
+| 65,536 | Retry-aware | 0 | 100% | 246 |
+| 65,536 | Optimized | 0 | 100% | 242 |
+
+At 65,536 slots, the optimized arm still had one repeat in one of five runs.
+Its first-wave denominator was only 8–12 accounts per run. Its additional return
+misses mostly affected previously successful accounts. Always compare overall and
+labelled approval loss alongside recovery.
+
+For both smaller budgets the reserve costs 3,584 nominal slots. The remaining tag
+arenas have 12,800 and 61,952 positions respectively, with eight owners per eligible
+stripe. To check the earlier Twitter trade-off we also replayed cluster006 with its
+initial policy at the 16,384 budget. Shared placement matched every decision. The
+optimized reserve missed a median 12,920 reference approvals and granted 10,147
+different legal requests. Its smaller arena differs from previous experiments that
+added a reserve on top of 16,384 tag slots.
+
+Use shared placement as the starting point for mixed workloads. Compare the reserve
+when the same accounts repeatedly lose at refill, and check how much other traffic
+is displaced. [The offline pilot](PILOT.md#check-repeat-refusals-under-both-placements)
+supports both reserve variants. Run `bash run.sh reserve > out/reserve.csv` to repeat
+this comparison after setup. The [second run](results/reserve-repeat.csv) uses fresh placements.
+The first Java run emitted all 80 rows before its shell wrapper reported an error
+after a usage-text edit during execution. The complete wrapper ran again from a
+stable copy. The audit checks both files separately. The tables above use the first run.
+In the second run, median optimized recovery was 98.32% at one million accounts,
+2.94% at the smaller 16,384 budget and 100% at 65,536. The latter still missed
+227 total approvals versus 13 for shared placement.
 
 ## Arrival patterns from Twitter
 
@@ -52,7 +127,8 @@ uses service 500/s with burst 50 and tenant 1/s with burst one. Account rate and
 at one. **The budgets and subsecond timing are imposed.** These traces contain cache access
 patterns and supply no production admission decisions or legitimacy labels.
 
-All four adapters matched the pinned reference bit for bit in both profiles and all five
+The original four adapters (shared, exact, dense and Bucket4j) matched the pinned
+reference bit for bit in both profiles and all five
 rounds. That is 40 million Ratebraid decisions on four million source records.
 Entries below show initial / tight. Heap is the median in decimal MB.
 
@@ -160,7 +236,7 @@ queueing, and short runs on a shared host are sensitive to scheduling.
   The two-budget run used [source at 868c75b](https://github.com/amrith92/ratebraid/tree/868c75b3e3d88c4ddb451263ad3ee62b80413762)
   from the shared-placement merge. The reproduction script uses the released core for both.
 - [Matched.java](Matched.java) uses one JVM per workload with a 6 GiB heap limit.
-  Both profiles of a cluster share a JVM. Order starts with a seeded shuffle and rotates
+  Both profiles of a cluster share a JVM. The separate reserve study runs its four cases in one JVM. Order starts with a seeded shuffle and rotates
   across rounds. Each engine warms up on up to 50,000 requests, discards that gate,
   requests GC, then starts full with a fresh gate. Randomized internal placement can vary.
   Timings include timer overhead and exclude parsing, sorting, audit and pre-call queues.
@@ -176,7 +252,8 @@ queueing, and short runs on a shared host are sensitive to scheduling.
   and extra grants. A repeat refusal is another denial on an eligible opportunity for the
   same account without an intervening eligible success. No unsafe grant was observed.
 - [Conformance histories](results/histories.csv) cover six sequential cases and
-  128 concurrent histories per adapter. The independent checker found a legal ordering
+  128 concurrent histories per original adapter. Of the Ratebraid variants, only shared
+  placement was tested for concurrency here. The independent checker found a legal ordering
   for all 512 histories. Recorded overlaps occurred in 85 shared, 123 Bucket4j, 15 exact
   and 3 dense histories. Shared placement uses one batch per caller. The controls use an
   external lock. Boundary probes check for partial debit after each kind of rejection.

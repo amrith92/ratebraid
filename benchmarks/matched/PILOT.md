@@ -67,7 +67,7 @@ startup bias. This harness keeps the complete trace and exact controls in memory
 ## 4. Replay locally
 
 Arguments after the file are service rate and burst, tenant rate and burst, account rate,
-tag slots and rounds. Rates are positive integer permits per second that divide one billion.
+slot budget, rounds and optionally the Ratebraid variant. Rates are positive integer permits per second that divide one billion.
 Bursts are 1 through 1,000,000. Use a multiple of 16 for slots, from 16 through 536,870,912.
 The default maximum Java heap is 6 GiB. Adjust HEAP for the whole runner, including controls.
 An out-of-memory run provides no comparison.
@@ -82,7 +82,29 @@ python3 assess.py "$private/scores.csv" --rounds 5 --control bucket \
   --max-p99-us 10 --min-saving-pct 30
 ```
 
-Use one fresh output file per window. Scores are aggregates with no per-offer decision digest.
+### Check repeat refusals under both placements
+
+The default is `shared`. If the same accounts lose again at refill, repeat the same window
+with `optimized`. This selects the optimized retry-aware reserve. The original reserve
+uses `retry`. Each invocation still compares one candidate against all three exact controls.
+Pass the matching variant to the assessor to prevent accidental mixing.
+
+```bash
+bash run.sh pilot /secure/offers.csv 8000 800 16 4 1 16384 5 optimized > "$private/optimized.csv"
+python3 assess.py "$private/optimized.csv" --variant optimized --rounds 5 --control bucket \
+  --max-missed-ppm 500 --max-good-missed-ppm 100 --max-repeats 0 \
+  --max-p99-us 10 --min-saving-pct 30
+```
+
+Both reserve variants use the [64-stripe sizing rule](../../docs/COMPACTING_TAG_INDEX.md#optimized-reserve)
+and need a slot budget of at least 3,600. The CSV reports the remaining arena in tagSlots.
+For example, 16,384 buys 12,800 tag positions and eight exact positions per eligible stripe.
+This assumes one eligible policy. Additional burst-one policies can allocate more reserves.
+Compare measured bytes. Check total and labelled misses as well as repeats. The reserve
+changes placement for eligible keys, and can lose more approvals under capacity pressure.
+See the [paired replay](README.md#retry-aware-placement).
+
+Use one fresh output file per window and variant. Scores are aggregates with no per-offer decision digest.
 The runner stops on an observed unsafe grant or exact-control disagreement. A truncated CSV,
 failed process or different workload across rounds invalidates the comparison. Use a single
 invocation per assessment. Aggregate counts alone cannot prove that two private traces are identical.

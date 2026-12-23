@@ -14,15 +14,41 @@ public final class Matched {
         return new LimitPolicy(name, b.rate(), b.burst(), 60);
     }
 
+    private static final Set<String> CONTROLS = Set.of("exact", "dense", "bucket");
+
+    // Match the public one-policy, 64-stripe preset for both reserve implementations.
+    static int owners(int budget) {
+        int count = 8;
+        while ((long) count * 32768 < budget) count *= 2;
+        return count;
+    }
+
+    static int arena(int budget, String engine) {
+        if (CONTROLS.contains(engine)) return 0;
+        if (engine.equals("shared") || engine.equals("direct")) return budget;
+        int slots = budget - 3 * 64 * owners(budget) - 2048;
+        if (slots < 16) throw new IllegalArgumentException("Retry reserve needs at least 3600 budget slots");
+        return slots;
+    }
+
     static Limiter open(Input data, String engine) throws Exception {
         Workload w = data.w();
-        if (!engine.equals("shared")) {
+        if (CONTROLS.contains(engine)) {
             return Replay.factory(engine).open(w.policy(), w.tenants(), w.accounts());
         }
-        var core = RatebraidLimiter.builder().withPolicies(List.of()).withMaxPolicies(3)
+        var builder = RatebraidLimiter.builder().withPolicies(List.of()).withMaxPolicies(3)
                 .withShardCapacity(16384).withSketch(4, 4096)
                 .withSegmentedExactMemory(8192, 2048, 16)
-                .withCompactingTagIndex(data.slots()).withStagedAdmission(1, 1000).build();
+                .withStagedAdmission(1, 1000);
+        int slots = arena(data.slots(), engine);
+        switch (engine) {
+            case "shared" -> builder.withCompactingTagIndex(slots);
+            case "direct" -> builder.withCompactingTagIndex(slots, true);
+            case "retry" -> builder.withRetryAwareTagIndex(slots, owners(data.slots()));
+            case "optimized" -> builder.withOptimizedRetryAwareTagIndex(slots, owners(data.slots()));
+            default -> throw new IllegalArgumentException("Unknown engine");
+        }
+        var core = builder.build();
         var service = core.bindPinned(limit("service", w.policy().service()), 1);
         var tenant = core.bind(limit("tenant", w.policy().tenant()));
         var account = core.bind(limit("account", w.policy().account()));
@@ -76,6 +102,7 @@ public final class Matched {
         if (bytes <= 0) throw new AssertionError("Missing heap agent");
         var s = new Replay.Score(w);
         int good = 0, goodGranted = 0, goodReference = 0, goodMissed = 0;
+        boolean waves = Set.of("million", "returning", "returning-sized").contains(w.name());
         long firstMissed = 0, firstGrants = 0;
         long[] granted = new long[n];
         for(int i=0;i<n;i++) {
@@ -91,34 +118,39 @@ public final class Matched {
                     if(!paid) goodMissed++;
                 }
             }
-            if (i+1==MILLION && w.name().equals("million")) {
+            if (waves && i+1==n/2) {
                 firstMissed = s.missed;
                 firstGrants = s.granted;
-                if(s.reference!=MILLION) throw new AssertionError("Unexpected reference count");
+                if(s.reference!=n/2) throw new AssertionError("Unexpected reference count");
             }
         }
-        if (s.unsafe!=0 || (!engine.equals("shared") && s.missed+s.extra!=0)) {
+        if (s.unsafe!=0 || (CONTROLS.contains(engine) && s.missed+s.extra!=0)) {
             throw new AssertionError(engine+" failed safety or control agreement on "+w.name());
         }
         long debts = s.shadow.debts(w.time()[n-1]);
         Arrays.sort(latency);
         Arrays.sort(granted,0,(int)s.granted);
-        boolean million = w.name().equals("million");
+        if (waves && (s.reference != n || s.repeat > firstMissed || s.repeat > s.missed-firstMissed))
+            throw new AssertionError("Invalid return counts");
         String digest = data.local() ? "" :
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(decisions));
         Object[] row = {w.name(),round,position,engine,n,w.tenants(),w.accounts(),
-                engine.equals("shared") ? data.slots() : 0,s.reference,s.granted,s.matching,s.missed,
+                arena(data.slots(), engine),s.reference,s.granted,s.matching,s.missed,
                 s.extra,s.unsafe,s.eligibleDenied,s.repeat,debts,bytes,Replay.quantile(latency,.5),
                 Replay.quantile(latency,.99),Replay.quantile(latency,.999),
                 s.granted==0 ? "" : granted[(int)Math.ceil(s.granted*.99)-1],
-                million ? firstGrants : "",million ? firstMissed : "",million ? s.missed-firstMissed : "",
+                waves ? firstGrants : "",waves ? firstMissed : "",waves ? s.missed-firstMissed : "",
                 data.knownGood()==null ? "" : good, data.knownGood()==null ? "" : goodGranted,
                 data.knownGood()==null ? "" : goodReference,data.knownGood()==null ? "" : goodMissed,digest};
         System.out.println(String.join(",", Arrays.stream(row).map(String::valueOf).toList()));
     }
 
     static void run(Input data, int rounds) throws Exception {
-        List<String> engines = new ArrayList<>(List.of("exact","dense","bucket","shared"));
+        run(data, rounds, List.of("exact", "dense", "bucket", "shared"));
+    }
+
+    static void run(Input data, int rounds, List<String> variants) throws Exception {
+        List<String> engines = new ArrayList<>(variants);
         Collections.shuffle(engines,new Random(241223));
         for (int r=1;r<=rounds;r++) {
             for(int j=0;j<engines.size();j++) measure(data,engines.get(j),r,j+1);
@@ -136,7 +168,16 @@ public final class Matched {
         header();
         int rounds = Integer.parseInt(args[0]);
         for (String name : Arrays.copyOfRange(args,1,args.length)) {
-            if (name.equals("million")) {
+            if (name.equals("reserve")) {
+                var variants = List.of("shared", "direct", "retry", "optimized");
+                run(population(), rounds, variants);
+                var w = Workload.load("returning");
+                run(new Input(w, null, 16384, false), rounds, variants);
+                var sized = new Workload("returning-sized", w.policy(), w.time(), w.tenant(), w.account(),
+                        w.tenants(), w.accounts());
+                run(new Input(sized, null, 65536, false), rounds, variants);
+                run(new Input(Workload.load("cluster006"), null, 16384, false), rounds, variants);
+            } else if (name.equals("million")) {
                 run(population(), rounds);
             } else {
                 var w=Workload.load(name);

@@ -9,12 +9,12 @@ from assess import assess
 HERE = Path(__file__).resolve().parent
 
 
-def replay(source, rounds=1, success=True):
+def replay(source, rounds=1, success=True, variant=None):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "local.csv"
         path.write_text(source)
         p = subprocess.run(["bash", "run.sh", "pilot", str(path), "2", "2", "1", "1", "1",
-                            "16384", str(rounds)], cwd=HERE, text=True, capture_output=True)
+                            "16384", str(rounds)] + ([variant] if variant else []), cwd=HERE, text=True, capture_output=True)
     if success:
         if p.returncode:
             raise AssertionError(p.stderr)
@@ -37,6 +37,17 @@ class PilotTest(unittest.TestCase):
         rows[0]["unsafe"] = "1"
         with self.assertRaises(ValueError):
             assess(rows, "dense", 5)
+
+    def test_retry_variants(self):
+        for variant in ("retry", "optimized"):
+            rows = replay((HERE / "demo.csv").read_text(), 5, variant=variant)
+            self.assertEqual({r["tagSlots"] for r in rows if r["engine"] == variant}, {"12800"})
+            self.assertEqual(assess(rows, "bucket", 5, variant)["repeat refusals (count)"], 0)
+            with self.assertRaises(ValueError):
+                assess(rows, "exact", 5)
+            next(r for r in rows if r["engine"] == variant)["engine"] = "shared"
+            with self.assertRaises(ValueError):
+                assess(rows, "bucket", 5, variant)
 
     def test_unknown_labels(self):
         rows = replay("timeNs,tenant,account,knownGood\n0,0,0,\n", 5)

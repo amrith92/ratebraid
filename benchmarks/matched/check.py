@@ -94,6 +94,45 @@ def verify(rows, paced=False):
                   med(g, "lateStarts") if paced else "-")
 
 
+def verify_reserve(rows, baseline):
+    variants = ("shared", "direct", "retry", "optimized")
+    budgets = {"million": 1156720, "returning": 16384, "returning-sized": 65536, "cluster006": 16384}
+    idx = unique(rows, ("case", "round", "engine"), product(budgets, map(str, ROUNDS), variants))
+    refs = {r["case"]: r for r in baseline if r["engine"] == "exact"}
+    print("case, variant, first, return, repeats, recovered % (median/min/max), missed, extra, bytes, p99, p999")
+    for case, budget in budgets.items():
+        ref = refs["returning" if case == "returning-sized" else case]
+        for i in ROUNDS:
+            positions = sorted(int(idx[case, str(i), e]["position"]) for e in variants)
+            require(positions == [1, 2, 3, 4], (case, i))
+        for e in variants:
+            group = [idx[case, str(i), e] for i in ROUNDS]
+            rates = []
+            for r in group:
+                slots = budget
+                if e in ("retry", "optimized"):
+                    slots -= 2048 + 3 * 64 * (64 if case == "million" else 8)
+                require(int(r["tagSlots"]) == slots and int(r["bytes"]) > 0 and r["unsafe"] == "0", r)
+                require(all(r[k] == ref[k] for k in ("offers", "reference", "tenants", "accounts")), r)
+                require(int(r["matching"]) + int(r["extra"]) == int(r["granted"]) and
+                        int(r["matching"]) + int(r["missed"]) == int(r["reference"]), r)
+                require((r["decisionSHA256"] == ref["decisionSHA256"]) ==
+                        (r["missed"] == r["extra"] == "0"), r)
+                if case != "cluster006":
+                    first, second, repeat = (int(r[k]) for k in ("firstMissed", "returnMissed", "repeatRefusals"))
+                    require(int(r["firstGrants"]) + first == int(r["accounts"]) and
+                            int(r["reference"]) == 2 * int(r["accounts"]) and
+                            0 <= repeat <= min(first, second) and
+                            first + second == int(r["missed"]) == int(r["eligibleDenied"]), r)
+                    if first:
+                        rates.append(100 * (first - repeat) / first)
+            waves = case != "cluster006"
+            print(case, e, med(group, "firstMissed") if waves else "-", med(group, "returnMissed") if waves else "-",
+                  med(group, "repeatRefusals"),
+                  [round(f(rates), 3) for f in (median, min, max)] if rates else "-",
+                  *(med(group, k) for k in ("missed", "extra", "bytes", "p99Ns", "p999Ns")))
+
+
 def main():
     os.chdir(AB)
     sys.path.insert(0, str(AB))
@@ -101,7 +140,11 @@ def main():
     audit.histories(RESULTS / "histories.csv", ENGINES[:3] + ("ratebraid-shared",))
     two(100000)
     two(1000000)
-    verify(read(RESULTS / "three.csv"))
+    baseline = read(RESULTS / "three.csv")
+    verify(baseline)
+    verify_reserve(read(RESULTS / "reserve.csv"), baseline)
+    if RESULTS == HERE / "results" or (RESULTS / "reserve-repeat.csv").exists():
+        verify_reserve(read(RESULTS / "reserve-repeat.csv"), baseline)
     verify(read(RESULTS / "paced.csv"), True)
 
 

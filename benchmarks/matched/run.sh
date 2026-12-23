@@ -55,6 +55,11 @@ shift || true
 case "$mode" in
     demo) replay bench.Pilot "$here/demo.csv" 2 2 1 1 1 16384 1 ;;
     pilot) replay bench.Pilot "$@" ;;
+    reserve)
+        cd "$ab"
+        bash fetch.sh twitter >&2
+        replay bench.Matched 5 reserve
+        ;;
     public)
         dest=$(realpath -m "${1:?new result directory required}")
         mkdir "$dest"
@@ -82,5 +87,5 @@ case "$mode" in
             engines=("${engines[@]:1}" "${engines[0]}")
         done
         ;;
-    *) echo 'Usage: bash run.sh prepare | demo | pilot CSV sRate sBurst tRate tBurst aRate tagSlots rounds | conformance | public DIR | paced DIR' >&2; exit 1 ;;
+    *) echo 'Usage: bash run.sh prepare | demo | pilot CSV sRate sBurst tRate tBurst aRate slotBudget rounds [shared|retry|optimized] | conformance | reserve | public DIR | paced DIR' >&2; exit 1 ;;
 esac

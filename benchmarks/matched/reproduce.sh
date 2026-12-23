@@ -15,6 +15,7 @@ for n in 100000 1000000; do
 done
 bash run.sh public "$dest/public"
 awk 'NR==1 || FNR>1' "$dest/public"/{million,churn,returning,flash,hot-route,stock,cluster006,cluster001,cluster002,cluster003}.csv > "$dest/three.csv"
+bash run.sh reserve > "$dest/reserve.csv"
 bash run.sh paced "$dest/paced"
 awk 'NR==1 {print "round," $0} FNR==1 {round++; next} {print round "," $0}' "$dest/paced"/round-*.csv > "$dest/paced.csv"
 python3 check.py "$dest"

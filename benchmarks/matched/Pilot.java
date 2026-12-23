@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.List;
 
 /** Local only. Accept dense, de-identified integers and suppress per-request hashes. */
 public final class Pilot {
@@ -58,14 +59,18 @@ public final class Pilot {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length!=8) throw new IllegalArgumentException(
-                "Expected CSV serviceRate serviceBurst tenantRate tenantBurst accountRate tagSlots rounds");
-        int[] v = Arrays.stream(args,1,args.length).mapToInt(Integer::parseInt).toArray();
+        if (args.length!=8 && args.length!=9) throw new IllegalArgumentException(
+                "Expected CSV serviceRate serviceBurst tenantRate tenantBurst accountRate slotBudget rounds [shared|retry|optimized]");
+        String engine = args.length==9 ? args[8] : "shared";
+        if (!List.of("shared", "retry", "optimized").contains(engine))
+            throw new IllegalArgumentException("Expected shared, retry or optimized");
+        int[] v = Arrays.stream(args,1,8).mapToInt(Integer::parseInt).toArray();
         if (v[5]<16 || v[5]%16!=0 || v[5]>536870912 || v[6]<1) throw new IllegalArgumentException("Invalid slots or rounds");
+        Matched.arena(v[5], engine);
         var policy = new Limiter.Policy(new Limiter.Budget(v[0],v[1]),new Limiter.Budget(v[2],v[3]),
                 new Limiter.Budget(v[4],1));
         var input = read(Path.of(args[0]),policy,v[5]);
         Matched.header();
-        Matched.run(input,v[6]);
+        Matched.run(input, v[6], List.of("exact", "dense", "bucket", engine));
     }
 }
