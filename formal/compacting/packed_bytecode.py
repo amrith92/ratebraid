@@ -75,15 +75,15 @@ def translate(name, frame):
             push(constant(op[-1]))
         elif op in ("bipush", "sipush"):
             push(constant(args[0]))
-        elif op in ("lshl", "lushr", "iushr"):
+        elif op in ("lshl", "lushr", "iushr", "ishl"):
             shift, value = pop(), pop()
-            width = 32 if op == "iushr" else 64
+            width = 32 if op.startswith("i") else 64
             amount = f"(bvand {shift} {constant(width-1)})"
             if width == 64:
                 amount = f"((_ zero_extend 32) {amount})"
-            operation = "bvshl" if op == "lshl" else "bvlshr"
+            operation = "bvshl" if op.endswith("shl") else "bvlshr"
             push(f"({operation} {value} {amount})")
-        elif op in ("land", "lor", "lxor", "ladd", "lsub", "iadd", "iand", "imul", "isub"):
+        elif op in ("land", "lor", "lxor", "ladd", "lsub", "iadd", "iand", "ior", "imul", "isub"):
             b, a = pop(), pop()
             push(f"(bv{op[1:]} {a} {b})")
         elif op == "i2l":
@@ -146,3 +146,78 @@ for lane in range(4):
     prove("match_" + str(lane), f"""(= (= ((_ extract {shift+15} {shift}) v) #x0000)
         (= ((_ extract {shift+15} {shift+15}) {mask}) #b1))""")
 prove("bad_noop", f"(= {arrays['tags']} tags)", "sat")
+
+# i has an index bound above. Use an independent unconstrained header,
+# including the sign bit, to check the actual javac shift/mask sequence.
+prelude += "(declare-const h (_ BitVec 32))\n"
+header = translate("withFloor", {0: "h", 1: "v"})
+floor = translate("floorOf", {0: header})
+prove("preserve_head_size", f"(= ((_ extract 10 0) {header}) ((_ extract 10 0) h))")
+prove("floor_round_down", f"""(=> (bvult v {constant(1<<40,64)})
+ (and (= {floor} (bvand v {constant(~((1<<19)-1),64)})) (bvule {floor} v)))""")
+prove("broken_exact_floor", f"(=> (bvult v {constant(1<<40,64)}) (= {floor} v))", "sat")
+
+# Interpret one loop iteration of the actual origin translation. Assume
+# compacting, non-retry stripes, so local() is false and tracksFloor() true.
+# In particular, reject bytecode that can read an expiry floor as an epoch.
+def check_translation():
+    body = text.split(" void translate(long);", 1)[1].split("Code:", 1)[1].split("\n\n", 1)[0]
+    ops = {}
+    for line in body.strip().splitlines():
+        main, _, note = line.partition("//")
+        pc, opcode, *args = main.split()
+        ops[int(pc[:-1])] = opcode, args, note.strip()
+    pcs = list(ops)
+    pc = pcs[0]
+    frame = {0: "self", 1: "now"}
+    stack, events = [], []
+    for _ in range(len(ops)):
+        op, args, note = ops[pc]
+        if op == "iinc":
+            assert not stack and events == ["translate", "clear"]
+            print("translation guard and floor invalidation passed")
+            return
+        nxt = pcs[pcs.index(pc) + 1]
+        if op.startswith(("aload_", "iload_", "lload_")):
+            stack.append(frame[int(op[-1])])
+        elif op in ("iconst_0", "lconst_0"):
+            stack.append(0)
+        elif op == "istore_3":
+            assert stack.pop() == 0
+            frame[3] = "bucket"
+        elif op == "getfield" and note == "Field origin:J":
+            assert stack.pop() == "self"
+            stack.append("origin")
+        elif op == "lsub":
+            rhs, lhs = stack.pop(), stack.pop()
+            stack.append(lhs if rhs == 0 else (lhs, "-", rhs))
+        elif op in ("invokevirtual", "invokespecial"):
+            method = note.split()[1]
+            if method in ("local:()Z", "tracksFloor:()Z", "buckets:()I"):
+                assert stack.pop() == "self"
+                stack.append({"local:()Z": False, "tracksFloor:()Z": True, "buckets:()I": "count"}[method])
+            elif method == "translateBucket:(IJ)V":
+                assert stack == ["self", "bucket", ("now", "-", "origin")]
+                events.append("translate")
+                stack.clear()
+            elif method == "setFloor:(IJ)V":
+                assert stack == ["self", "bucket", 0]
+                events.append("clear")
+                stack.clear()
+            else:
+                raise AssertionError(method)
+        elif op == "if_icmpge":
+            assert stack == ["bucket", "count"]  # arbitrary in-range bucket
+            stack.clear()
+        elif op == "ifeq":
+            if not stack.pop():
+                nxt = int(args[0])
+        elif op == "goto":
+            nxt = int(args[0])
+        else:
+            raise AssertionError((pc, op))
+        pc = nxt
+    raise AssertionError("missing loop increment")
+
+
+check_translation()

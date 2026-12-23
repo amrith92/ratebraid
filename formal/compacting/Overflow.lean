@@ -64,4 +64,31 @@ theorem conservativeAtomic (now debt estimate service tenant cost : Nat)
 #print axioms safeReuse
 #print axioms rebaseLive
 #print axioms conservativeAtomic
+
+/- The bound and deadlines below use the same subunits as now.
+   A successful shortcut must preserve the entire ordered lane list,
+   including duplicates. This implies it cannot drop a debt witness. -/
+theorem skipCompaction (now lower : Nat) (xs : List Entry)
+    (bound : ∀ x ∈ xs, lower ≤ x.due) (early : now < lower) :
+    xs.filter (fun x => Decidable.decide (now < x.due)) = xs := by
+  apply List.filter_eq_self.mpr
+  intro x hx
+  exact decide_eq_true (Nat.lt_of_lt_of_le early (bound x hx))
+
+/- Private slots are visited in set order. When no slot can be reused,
+   the previous ranking returned a live victim, which was never evicted. -/
+theorem firstFree (now : Nat) (xs : List Entry) (victim : Entry)
+    (live : now < victim.due) :
+    let free := xs.find? (fun x => Decidable.decide (x.due ≤ now))
+    let selected := free.getD victim
+    (if selected.due ≤ now then some selected else none) = free := by
+  cases h : xs.find? (fun x => Decidable.decide (x.due ≤ now)) with
+  | none => simp [h, Nat.not_le.mpr live]
+  | some x =>
+    have found := List.find?_some h
+    have due : x.due ≤ now := of_decide_eq_true found
+    simp [h, due]
+
+#print axioms skipCompaction
+#print axioms firstFree
 end Overflow

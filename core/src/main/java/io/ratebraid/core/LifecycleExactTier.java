@@ -103,7 +103,7 @@ final class LifecycleExactTier {
         return segments != null;
     }
 
-    // A single-permit grant implies a miss. Earlier writes in this batch
+    // Caller has established a miss. Earlier writes in this batch
     // may have consumed free slots, so test expiry again under the lock.
     boolean insertPrivate(long key, long starts, long next, int residue, long now, long remainder) {
         int a = (int) (starts >>> 32);
@@ -134,11 +134,10 @@ final class LifecycleExactTier {
         if (index >= 0) {
             return put(keys.length + index, key, next, residue);
         }
-        slot = selectAbsent(starts, now, remainder);
-        if (!live(slot, now, remainder)) {
-            return put(slot, key, next, residue);
-        }
-        return segments.append(key, next, residue, now, remainder);
+        // Shared placement never evicts a live private victim. Check for the
+        // first reusable slot in the same order without ranking live deadlines.
+        return insertPrivate(key, starts, next, residue, now, remainder)
+                || segments.append(key, next, residue, now, remainder);
     }
 
     int liveSharedSlots(long now, long remainder) {

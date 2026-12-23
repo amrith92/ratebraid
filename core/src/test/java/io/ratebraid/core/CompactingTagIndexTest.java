@@ -20,6 +20,52 @@ public final class CompactingTagIndexTest {
     }
 
     @Test
+    void compactingFloorHandlesSignBitEarlierInsertAndFractionalTie() {
+        var q = new IndexedOverflow.Arena(16, false, true).stripe();
+        long early = 1L << 39;
+        long late = (1L << 40) - 1;
+        for (int tag = 1; tag <= 15; tag++) {
+            check(q.append(tag, late, 0, 0, 0));
+        }
+        check(q.append(16, early, 1, 0, 0));
+        check(!q.append(17, late, 0, early - 1, 999999999));
+        check(!q.append(17, late, 0, early, IndexedOverflow.QUANTUM - 1));
+        check(q.append(17, late, 0, early, IndexedOverflow.QUANTUM));
+        check(q.lookup(16) == 0);
+        for (int tag = 1; tag <= 15; tag++) {
+            check(q.deadline(q.lookup(tag)) == late);
+        }
+        // Rebase changes the origin. The old positive bound no longer applies.
+        q.rebase(late - 1);
+        check(!q.append(18, 2, 0, 0, 0));
+        check(q.append(18, 2, 0, 1, 0));
+        check(q.lookup(17) == 0);
+        check(q.deadline(q.lookup(18)) == 2);
+    }
+
+    @Test
+    void sweepAfterRenewalAndTranslationReleasesOnlyExpiredBlocks() {
+        var arena = new IndexedOverflow.Arena(16, false, true);
+        var q = arena.stripe();
+        var other = arena.stripe();
+        long first = 1L << 38;
+        long second = first + (1L << 39);
+        check(q.append(1, first, 0, 0, 0));
+        check(q.append(1, second, 0, 0, 0));
+        check(q.append(2, first + (1L << 40), 0, first + 1, 0));
+        for (int i = 0; i < 32; i++) {
+            q.sweep(second, 0);
+        }
+        check(!other.append(3, 100, 0, 0, 0));
+        check(q.deadline(q.lookup(2)) == first + (1L << 40));
+        for (int i = 0; i < 32; i++) {
+            q.sweep(first + (1L << 40), 0);
+        }
+        check(other.append(3, 100, 0, 0, 0));
+        check(q.lookup(1) == 0 && q.lookup(2) == 0);
+    }
+
+    @Test
     void wideBlockHandoff() {
         IndexedOverflow.Arena.validate(1 << 29, true);
         for (int invalid : new int[] {0, 15, SLOTS + 1, (1 << 29) + 16}) {

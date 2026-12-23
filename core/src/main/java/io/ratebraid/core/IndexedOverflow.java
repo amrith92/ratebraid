@@ -14,6 +14,7 @@ import static io.ratebraid.core.LifecycleExactTier.less;
  */
 class IndexedOverflow extends SpillQueue {
     private static final int LANES = 16;
+    private static final int FLOOR_SHIFT = 19;
     private static final int MIN_BUCKETS = 32;
     // A fingerprint has 16 routing bits and a 16-bit nonzero tag.
     private static final int MAX_BUCKETS = 1 << 16;
@@ -189,7 +190,7 @@ class IndexedOverflow extends SpillQueue {
 
     private void write(int at, int value) {
         if (directory instanceof int[] wide) {
-            // Replacing a header must never clear owner hints or clock bits.
+            // Replacing a header must preserve owner hints, clocks or expiry floors.
             wide[at] = at < buckets() ? (wide[at] & ~2047) | value : value;
         } else {
             ((char[]) directory)[at] = (char) value;
@@ -317,6 +318,30 @@ class IndexedOverflow extends SpillQueue {
         return (arena.low[index - 1] & 255) * QUANTUM;
     }
 
+    // Only compacting stripes without a retry reserve have 21 unused header bits.
+    // Round the earliest whole deadline DOWN relative to origin. A stale lower
+    // bound costs a scan. Equality, including fractional ties, always scans.
+    private boolean tracksFloor() {
+        return arena.compacting && reserve() == null;
+    }
+
+    private static long floorOf(int header) {
+        return (long) (header >>> 11) << FLOOR_SHIFT;
+    }
+
+    private static int withFloor(int header, long relative) {
+        return (header & 2047) | ((int) (relative >>> FLOOR_SHIFT) << 11);
+    }
+
+    private boolean allLive(int header, long now) {
+        return tracksFloor() && now - origin < floorOf(header);
+    }
+
+    private void setFloor(int b, long relative) {
+        int[] headers = (int[]) directory;
+        headers[b] = withFloor(headers[b], relative);
+    }
+
     private boolean expired(int b, int first, int n, long now, long part) {
         // first is zero based, deadline/residue take one-based handles.
         int last = first + Math.min(n, LANES);
@@ -349,10 +374,16 @@ class IndexedOverflow extends SpillQueue {
         int header = read(b);
         int head = (header >>> 8) & 7;
         int n = header & 255;
+        if (n == 0 || allLive(header, now)) {
+            return n;
+        }
+        long earliest = Long.MAX_VALUE;
         int live = 0;
         for (int i = 0; i < n; i++) {
             int from = lane(b, head, i);
-            if (less(now, part, localDeadline(b, from + 1), residue(from + 1))) {
+            long due = localDeadline(b, from + 1);
+            if (less(now, part, due, residue(from + 1))) {
+                earliest = Math.min(earliest, due);
                 if (live != i) {
                     int to = lane(b, head, live);
                     replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
@@ -360,6 +391,9 @@ class IndexedOverflow extends SpillQueue {
                 }
                 live++;
             }
+        }
+        if (tracksFloor() && live > 0) {
+            setFloor(b, earliest - origin);
         }
         if (live < n) {
             int keep = (live + LANES - 1) / LANES;
@@ -436,7 +470,7 @@ class IndexedOverflow extends SpillQueue {
         }
         if (n % LANES == 0) {
             int id;
-            if (n > 0 && expired(b, base(b, head), n, now, part)) {
+            if (n > 0 && !allLive(read(b), now) && expired(b, base(b, head), n, now, part)) {
                 int old = address(b, head);
                 id = read(old);
                 write(old, 0);
@@ -458,6 +492,11 @@ class IndexedOverflow extends SpillQueue {
         int at = base(b, head + n / LANES) + n % LANES;
         store(at, mark | value);
         arena.tags[at >>> 2] |= (long) (char) code << ((at & 3) * 16);
+        // Renewals only extend deadlines. New lanes can lower the bound.
+        if (tracksFloor()) {
+            long previous = floorOf(read(b));
+            setFloor(b, n == 0 ? deadline - origin : Math.min(previous, deadline - origin));
+        }
         write(b, (head << 8) | (n + 1));
         return true;
     }
@@ -467,6 +506,9 @@ class IndexedOverflow extends SpillQueue {
         int b = cursor++ & (buckets() - 1);
         int head = (read(b) >>> 8) & 7;
         int n = read(b) & 255;
+        if (allLive(read(b), now)) {
+            return;
+        }
         int count = 0;
         while (n > 0 && expired(b, base(b, head + count), n, now, part)) {
             count++;
@@ -480,8 +522,12 @@ class IndexedOverflow extends SpillQueue {
 
     private void translate(long now) {
         for (int b = 0; b < buckets(); b++) {
-            translateBucket(b, now - origin - offset(b));
-            if (reserve() != null) {
+            // Only local retry stripes encode a clock offset. Other wide
+            // headers can hold an expiry bound in those same bits.
+            translateBucket(b, now - origin - (local() ? offset(b) : 0L));
+            if (tracksFloor()) {
+                setFloor(b, 0);
+            } else if (reserve() != null) {
                 ((int[]) directory)[b] &= ~(EPOCH_MASK << 11);
             }
         }

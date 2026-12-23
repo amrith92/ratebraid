@@ -146,3 +146,39 @@ completion under exclusive ledger locks. It assumes monotone virtual
 time, correct hash insertion without lost bits and faithful conversion
 of whole and fractional time. It does not model faults during publication,
 arbitrary JVM executions, or a bound on false positives.
+
+## Skipping expiry scans under pressure
+
+The non-retry compacting index uses header bits 11 through 31 for a
+lower bound on the earliest whole deadline relative to the current origin.
+The stored unit is 2^19 nano-permits. The retry index already uses those
+bits and the narrow FIFO has a different layout. Neither uses this bound.
+
+* For a nonempty bucket, each stored deadline is at least the bound.
+  First insertion initializes it. A new lane can only lower it until a
+  full scan refreshes it from the survivors. Renewal takes the maximum.
+  Removing a subset preserves the lower bound. Origin changes clear it.
+* When whole virtual time is strictly below the bound, even the earliest
+  deadline with zero residue is live. Skipping the scan leaves the same
+  ordered lanes, tags, directory and free blocks as scanning. Equality
+  takes the full path. An empty bucket ignores any previous bound.
+* The segmented commit first rechecks the key in both tiers. It uses
+  the first expired private slot in the same order as before. When all
+  slots are live, it still appends to shared storage or spills. The private
+  reserve consists of complete four-slot sets.
+
+The commands above cover this change. The bytecode translator proves
+header field separation and rounding for all 40-bit inputs. The SMT
+transition checks cover the lower bound, fractional comparison and
+counterexamples for using equality or ignoring a new earlier lane.
+Lean proves that the skipped filter is the identity for arbitrary lists
+and that ignoring a live victim gives the same first free slot. These
+arguments compose with the existing conservation and staged decision
+checks. They assume correctly serialized calls to the checked primitives.
+
+The translation check interprets one iteration of the compiled origin
+change for an arbitrary in-range bucket under the non-retry layout.
+It requires a shift of exactly now minus origin followed by a floor
+reset. This guards against interpreting bits 11 through 23 as a local
+retry epoch. The regression tests exercise both manual rebasing and
+implicit translation at the deadline horizon.
