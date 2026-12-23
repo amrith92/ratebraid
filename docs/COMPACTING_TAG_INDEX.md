@@ -48,7 +48,7 @@ the reserve. If it fills, the regular conservative fallback still applies.
 The selector keeps all requested tag slots. It packs 16-lane block IDs
 into 16 or 24 bits to fund the reserve. Use the standard directory size
 and at most 16,777,215 blocks. The selector rejects `withSizedOverflow`.
-For the [million-account replay](../benchmarks/shared-retry-pressure/README.md),
+For the [million-account replay](https://github.com/amrith92/ratebraid/tree/1454a17b36037ce94d0c09cda6b1f0b77fdf37af/benchmarks/shared-retry-pressure),
 `withSharedRetryAwareTagIndex(1_156_720)` provides 64 reserve entries
 per stripe. Inspect retained bytes on your own JVM. The sizing rule is a
 layout estimate and does not bound the entire application heap.
@@ -211,7 +211,10 @@ Compacting stripes without a retry reserve store a lower bound on the
 earliest whole deadline in 21 spare bucket header bits. Strictly before
 that bound, every lane is live and the stripe can skip the scan. At the
 boundary it checks fractional deadlines. Changing the clock origin clears
-the bound. Only local retry stripes interpret these bits as clock offsets.
+the bound. Local retry stripes also need a clock offset. The experimental
+shared retry selector fits that offset and the bound in the same header.
+It uses one sticky flag to decide whether a reserve probe may be needed.
+Every probe still checks the key or hint group before using the reserve.
 
 An in-place renewal retains the later deadline. If another entry in the
 same batch has already claimed the same tag, commit rechecks it under
@@ -293,6 +296,9 @@ See the [driver and measurement protocol](https://github.com/amrith92/ratebraid/
 and [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting).
 
 ## Optimized reserve
+
+This section describes direct placement. For the combined option, see
+[shared placement with retry recovery](#experimental-shared-placement-with-retry-recovery).
 
 For a static, burst-one account budget with staged admission, replace
 `.withRetryAwareTagIndex(1_142_384, 64)` with
