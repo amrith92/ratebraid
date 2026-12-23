@@ -1,5 +1,7 @@
 # Weighted exposure ledger
 
+See [distributed weighted escrow](WEIGHTED_ESCROW.md) for independent local stores, signed transfers, token and inference budgets.
+
 The experimental `:exposure` module is a separate, source-only Java 17 library.
 It uses JDBC and a shared PostgreSQL primary. The gateway and rate/burst limiter
 are unchanged. Each operation takes a database round trip and serializes on one

@@ -16,6 +16,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static io.ratebraid.exposure.ExposureAuthority.Mode.FIXED;
 import static io.ratebraid.exposure.ExposureAuthority.Mode.RENEWABLE;
@@ -33,6 +34,7 @@ class WeightedEscrowTest {
     Path directory;
     private Path a;
     private Path b;
+    private KeyPair issuer;
     private KeyPair left;
     private KeyPair right;
     private EscrowPlan plan;
@@ -44,11 +46,12 @@ class WeightedEscrowTest {
         a = directory.resolve("a.db");
         b = directory.resolve("b.db");
         var generator = KeyPairGenerator.getInstance("Ed25519");
+        issuer = generator.generateKeyPair();
         left = generator.generateKeyPair();
         right = generator.generateKeyPair();
         plan = new EscrowPlan("fleet", List.of(left.getPublic(), right.getPublic()), List.of(
                 new Budget("tokens", "token", 101, RENEWABLE), new Budget("gpu", "work", 40, FIXED),
-                new Budget("bill", "paise", Long.MAX_VALUE, FIXED)));
+                new Budget("bill", "paise", Long.MAX_VALUE, FIXED)), issuer.getPublic());
         first = WeightedEscrow.initialize(a, plan, 0, "A");
         second = WeightedEscrow.initialize(b, plan, 1, "B");
     }
@@ -123,18 +126,45 @@ class WeightedEscrowTest {
             assertEquals(Long.MAX_VALUE, sender.balance("bill").authorized() + receiver.balance("bill").authorized());
             assertEquals(RELEASED, sender.release(p));
             var extra = new Charge("tokens", "token", 5);
-            assertThrows(IllegalStateException.class, () -> receiver.renew("g", extra));
-            assertTrue(sender.renew("g", extra));
-            assertFalse(sender.renew("g", extra));
-            assertThrows(IllegalArgumentException.class, () -> sender.renew("x", new Charge("gpu", "work", 1)));
+            var grant = WeightedEscrow.approve(plan, "g", extra, issuer.getPrivate());
+            assertThrows(IllegalStateException.class, () -> receiver.renew(grant));
+            assertThrows(GeneralSecurityException.class, () ->
+                    sender.renew(WeightedEscrow.approve(plan, "x", extra, left.getPrivate())));
+            assertTrue(sender.renew(grant));
+            assertFalse(sender.renew(grant));
+            var fixed = WeightedEscrow.approve(plan, "x", new Charge("gpu", "work", 1), issuer.getPrivate());
+            assertThrows(IllegalArgumentException.class, () -> sender.renew(fixed));
             assertThrows(ArithmeticException.class, () ->
-                    sender.renew("overflow", new Charge("tokens", "token", Long.MAX_VALUE - 60)));
+                    sender.renew(WeightedEscrow.approve(plan, "overflow",
+                            new Charge("tokens", "token", Long.MAX_VALUE - 60), issuer.getPrivate())));
             assertEquals(56, sender.balance("tokens").available());
             assertTrue(receiver.receive(sender.send(t, left.getPrivate())));
             assertEquals(DECLINED, receiver.reserve(request(1, 53)));
             assertEquals(25, receiver.balance("gpu").available());
             assertTrue(sender.receive(receiver.send(new Transfer(1, 0, "move", costs(2)), right.getPrivate())));
             assertEquals(56, sender.balance("tokens").available());
+        }
+    }
+
+    @Test
+    void abruptProcessExitBeforeAndAfterCommit() throws Exception {
+        var binary = Path.of(System.getProperty("java.home"), "bin", "java");
+        for (String point : List.of("partial", "committed")) {
+            var child = new ProcessBuilder(binary.toString(), "-cp", System.getProperty("escrow.test.classpath"),
+                    CrashWriter.class.getName(), a.toString(), first.book(), point).inheritIO().start();
+            try {
+                assertTrue(child.waitFor(30, TimeUnit.SECONDS));
+                assertEquals(73, child.exitValue());
+            } finally {
+                child.destroyForcibly();
+            }
+            try (var reopened = WeightedEscrow.open(a, plan, 0, first)) {
+                int delta = point.equals("partial") ? 0 : 1;
+                assertEquals(51 - delta, reopened.balance("tokens").available());
+                assertEquals(20 - delta, reopened.balance("gpu").available());
+                assertEquals(delta, reopened.balance("tokens").held());
+                assertEquals(delta, reopened.balance("gpu").held());
+            }
         }
     }
 

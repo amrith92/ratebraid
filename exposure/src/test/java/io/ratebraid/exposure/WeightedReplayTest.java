@@ -129,6 +129,19 @@ class WeightedReplayTest {
             }
             return;
         }
+        if (mode.equals("single")) {
+            var single = new EscrowPlan(name, List.of(keys[0].getPublic()), budgets);
+            Path file = dir.resolve(name + ".single");
+            var one = WeightedEscrow.initialize(file, single, 0, "local");
+            try (var store = WeightedEscrow.open(file, single, 0, one)) {
+                Client client = p -> execute(store, p);
+                measure(trial, hot, mode, left, right, client, client, 0);
+                for (Budget budget : budgets) {
+                    assertEquals(budget.initial(), store.balance(budget.name()).spent());
+                }
+            }
+            return;
+        }
         Path a = dir.resolve(name + ".a");
         Path b = dir.resolve(name + ".b");
         var first = WeightedEscrow.initialize(a, plan, 0, "a");
@@ -170,8 +183,8 @@ class WeightedReplayTest {
                 }
                 for (int trial = 0; trial <= 5; trial++) {
                     for (int hot : List.of(200, 360)) {
-                        var modes = hot == 200 ? List.of("postgres", "static")
-                                : List.of("postgres", "static", "planned");
+                        var modes = hot == 200 ? List.of("postgres", "single", "static")
+                                : List.of("postgres", "single", "static", "planned");
                         for (int i = 0; i < modes.size(); i++) {
                             compare(directory, pool, keys, trial, hot, modes.get((i + trial) % modes.size()));
                         }

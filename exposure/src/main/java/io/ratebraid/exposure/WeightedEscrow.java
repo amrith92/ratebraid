@@ -42,6 +42,9 @@ public final class WeightedEscrow implements AutoCloseable {
     public record Ticket(Transfer transfer, String signature) {
     }
 
+    public record Grant(String grantId, Charge increment, String signature) {
+    }
+
     private final LocalStore store;
     private final EscrowPlan plan;
     private final int shard;
@@ -130,10 +133,32 @@ public final class WeightedEscrow implements AutoCloseable {
         return ledger.balance(budget);
     }
 
-    /** Only the original issuer may apply an independently approved grant. */
-    public boolean renew(String grant, Charge increment) throws SQLException {
+    private static byte[] approval(EscrowPlan plan, String grant, Charge cost) {
+        return ("ratebraid.grant.v1|" + plan.book(0) + "|" + id(grant) + EscrowPlan.vector(List.of(cost)))
+                .getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Run only in the independent control plane. */
+    public static Grant approve(EscrowPlan plan, String grant, Charge increment, PrivateKey key)
+            throws GeneralSecurityException {
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(key);
+        signer.update(approval(plan, grant, increment));
+        return new Grant(grant, increment, Base64.getEncoder().encodeToString(signer.sign()));
+    }
+
+    /** Only shard zero may import an independently approved increment. */
+    public boolean renew(Grant approval) throws SQLException, GeneralSecurityException {
+        String grant = approval.grantId();
+        Charge increment = approval.increment();
         if (shard != 0) {
             throw new IllegalStateException("renewals belong to shard zero");
+        }
+        Signature verifier = Signature.getInstance("Ed25519");
+        verifier.initVerify(plan.issuer());
+        verifier.update(approval(plan, grant, increment));
+        if (!verifier.verify(Base64.getDecoder().decode(approval.signature()))) {
+            throw new GeneralSecurityException("invalid approval");
         }
         return fenced(store, fence, c -> {
             if (!ExposureAuthority.renew(c, fence, grant, increment)) {

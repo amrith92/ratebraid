@@ -28,10 +28,16 @@ public final class EscrowPlan {
     }
 
     private final String fingerprint;
+    private final PublicKey issuer;
     private final List<PublicKey> keys;
     private final List<Budget> budgets;
 
     public EscrowPlan(String deployment, List<PublicKey> keys, List<Budget> budgets) {
+        this(deployment, keys, budgets, null);
+    }
+
+    public EscrowPlan(String deployment, List<PublicKey> keys, List<Budget> budgets, PublicKey issuer) {
+        this.issuer = issuer;
         this.keys = List.copyOf(keys);
         this.budgets = budgets.stream().sorted(Comparator.comparing(Budget::name)).toList();
         var encoded = this.keys.stream().map(k -> Base64.getEncoder().encodeToString(k.getEncoded())).toList();
@@ -41,6 +47,15 @@ public final class EscrowPlan {
             throw new IllegalArgumentException("unique members and budgets required");
         }
         StringBuilder plan = new StringBuilder("ratebraid.escrow.v1|").append(id(deployment));
+        if (issuer != null) {
+            String authority = Base64.getEncoder().encodeToString(issuer.getEncoded());
+            if (encoded.contains(authority)) {
+                throw new IllegalArgumentException("use an independent grant authority");
+            }
+            plan.append("|issuer:").append(authority);
+        } else if (this.budgets.stream().anyMatch(b -> b.mode() == ExposureAuthority.Mode.RENEWABLE)) {
+            throw new IllegalArgumentException("renewable budgets require a grant authority");
+        }
         encoded.forEach(k -> plan.append('|').append(k));
         for (Budget b : this.budgets) {
             plan.append('|').append(b.name()).append(',').append(b.unit())
@@ -64,6 +79,13 @@ public final class EscrowPlan {
     String book(int shard) {
         Objects.checkIndex(shard, keys.size());
         return fingerprint + "." + shard;
+    }
+
+    PublicKey issuer() {
+        if (issuer == null) {
+            throw new IllegalStateException("fixed plan");
+        }
+        return issuer;
     }
 
     PublicKey key(int shard) {
