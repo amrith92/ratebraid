@@ -1,20 +1,37 @@
-# Source-build admission features
+# Advanced admission modes
 
-The latest published Maven Central artifacts are 1.0.0. The APIs on this page
-are available in the source tree after the [conservation and gateway merge](https://github.com/amrith92/ratebraid/commit/6109f5df62cce5ccc3133e713e0e095b6145f75f).
-Existing builder defaults do not change. To try these features, pin that
-revision or a later reviewed revision:
+The 1.1.0 library includes the opt-in modes below. The
+[release notes](RELEASE_1_1.md) explain the changes since 1.0.0 and link to
+publication status. Most users should start with the ordinary builder and
+explicit independent policies. Enable a specialized mode only when it
+solves a measured need. The reference gateway is built from source.
 
-```sh
-git clone https://github.com/amrith92/ratebraid.git
-cd ratebraid
-git checkout 6109f5df62cce5ccc3133e713e0e095b6145f75f
-./gradlew build
-```
+## Choose a storage mode
 
-For a separate consumer, use the [development publication instructions](RELEASING.md#local-verification)
-with a distinct local version (for example `-PreleaseVersion=1.0.0-source-local`).
-Do not overwrite a released 1.0.0 artifact.
+A budget is a rate and burst; a ledger remembers outstanding usage (debt).
+Storage is separate from the policy: a full memory pool must never erase
+live debt. Bounded storage can decline an otherwise eligible request.
+
+| Need | Mode | Boundary |
+| --- | --- | --- |
+| General policies, including larger bursts | Ordinary builder | Default bounded hot-exact and conservative sketch state. |
+| Monotonic integer permit credit | `withConservationLedger()` | Conservative rounding; no promise of exact identity for every key. |
+| Many policies with peaks at different times | Core `withSegmentedExactMemory(sharedSlots, reservePerPolicy, pageSlots)` | Private reserves plus shared exact pages; static fixed-point only, not leases or escrow. Shared memory is not shared quota. |
+| Compositions with contended pinned roots | Core `withStagedAdmission(workers, cpuMillis)` | Keyed preparation, root check, recheck at joined timestamp, then publication under locks. Static allocation; no lease/escrow. |
+| Bursts of exactly one permit, high cardinality | [Compacting tag index](COMPACTING_TAG_INDEX.md) with shared exact placement | Explicit opt-in; private and shared exact storage first, then compact tags and conservative fallback. |
+| Need to retain exact identity in compact cells | [Quotient binding](QUOTIENT_STORAGE.md) | Static full-start, burst-one, bounded placement; refusals possible on saturation; stricter timestamp constraints for grid mode. |
+| Repeated collision refusals | [Retry-aware and optimized reserves](COMPACTING_TAG_INDEX.md#retry-aware-exact-reserve) | Explicit alternative to shared placement; hints change future placement, not eligibility. |
+
+The segmented and compacting builders are low-level core APIs. They are not
+transparent switches for every Spring Boot or YAML configuration. For
+parameters, maintenance, and staged replay, see
+[shared pool design](https://github.com/amrith92/ratebraid/blob/main/benchmarks/SHARED-POOL.md),
+[indexed expiry checks](https://github.com/amrith92/ratebraid/blob/main/formal/pool/INDEXED-CERTIFICATION.md)
+and [storage measurements](BENCHMARKS.md#shared-exact-placement).
+
+Do not replace a running ledger with empty/full state merely to switch
+backends. Preserve outstanding debts or wait for recovery under exclusive
+ownership. Do not run both as independent sources of permits.
 
 ## More precise accounting
 
@@ -147,7 +164,7 @@ When an aggregate is contended, reserving some permits for each worker can
 avoid touching one shared balance on every request. Worker-local transfers
 remain inside the same JVM and cannot expand its member quota. The default
 path stays unchanged; the original `withLocalEscrow(workers, 16, true)`
-is the adaptive-16 baseline. Current source-build variants on both builders:
+is the adaptive-16 baseline. Optional variants on both builders:
 
 | Opt-in | Mechanism |
 | --- | --- |
@@ -162,7 +179,7 @@ wall-clock or goodput guarantee: a selected peer may be busy and reclaim can
 still traverse the pool; grant transitions and consistent snapshots still
 fence it. Read [synchronization measurements](SYNCHRONIZATION.md) and
 [conservation evidence](CONSERVATION_REFINEMENT.md), separately from the
-published [1.0.0 experiments](BENCHMARKS.md).
+historical [1.0.0 experiments](BENCHMARKS.md).
 
 ## Verified scope
 

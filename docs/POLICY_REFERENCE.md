@@ -100,9 +100,39 @@ reserve. Idle capacity is not automatically lent between partition classes.
 Use `Ratebraid.evaluatePolicies(context)` for diagnostics only: it neither admits
 nor reserves tokens. For enforcement call `check` or `checkNanos` exactly once.
 
+## Reclaim unused refill
+
+The ordinary partition above has strict disjoint class ceilings. In 1.1.0
+an opt-in `reclaim: true` can make a two-class partition's rate a reservation
+instead. Example (trusted application attribute):
+
+```yaml
+policies:
+  - id: route
+    limitPerSecond: 100000
+    burst: 100
+    keyBy: [policy]
+    partition:
+      attribute: who
+      shares: {good: 0.4, open: 0.6}
+      fallback: open
+      reclaim: true
+```
+
+Enable `withConservationLedger()` or `withBudgetElimination()`.
+Each class keeps stored burst capacity and has first use of its refill.
+Only refill that would otherwise be clipped at capacity may retire sibling
+debt. The aggregate rate/burst envelope remains conserved, but the
+individual class may exceed its assigned rate when the other is idle.
+Use strict partitioning (omit reclamation) for hard class ceilings.
+Supports one two-class aggregate partition with static, positive whole
+local rates and at least one burst permit per class; leases and escrow are
+excluded. The sibling joins the ordered transaction locks and a rejected
+composition cannot partially spend. Compare [measured results](BENCHMARKS.md#clipped-refill-reclamation).
+
 ## Compiling redundant aggregate budgets
 
-These Java builder methods are merged after 1.0.0; see [source builds](SOURCE_BUILD.md).
+These opt-in 1.1.0 builder methods are described in [advanced admission modes](SOURCE_BUILD.md).
 Use `withConservationLedger()` to enable fixed-point accounting by itself.
 Use `withBudgetElimination()` on the API builder to enable both fixed-point
 accounting and compile-time elimination. Both are opt-in. For example, the

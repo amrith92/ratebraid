@@ -13,7 +13,7 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:ratebraid-spring-boot-starter:1.0.0'
+    implementation 'io.github.amrith92:ratebraid-spring-boot-starter:1.1.0'
     // Your application already supplies the appropriate Spring Boot web stack.
 }
 ```
@@ -166,7 +166,7 @@ security middleware and actual routing configuration.
 
 For a complete runnable application rather than auto-configuration inside an
 existing service, use the [reference checkout gateway](REFERENCE_GATEWAY.md).
-It is a separate source-tree module merged after 1.0.0, built on `ConservedOwner`
+It is a separate source-tree module, built on `ConservedOwner`
 with a durable same-host fence, shadow/enforce/bypass modes, a loopback downstream
 contract and aggregate metrics. The published starter's configuration above is
 unchanged; these gateway controls are not additional starter properties.

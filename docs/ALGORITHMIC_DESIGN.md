@@ -4,8 +4,8 @@ The architecture is organized around safety (conserve capacity), composition
 (one decision over all relevant budgets), predictability (bounded configured
 state and controlled admission work), and isolation (non-overlapping capacity
 entitlements with local checks). These properties do not depend on a minimum
-identity population. The default ledger and the 1.0.0 contract are described first. Optional
-[source-build modes](SOURCE_BUILD.md) refine the accounting and ownership
+identity population. The ordinary ledger is described first. Optional
+[1.1.0 admission modes](SOURCE_BUILD.md) refine the accounting and ownership
 without changing the default builder.
 
 ## Contract
@@ -95,7 +95,7 @@ EWMA and cluster QPS hints remain observability signals, with expiring hints and
 influence on admission. `adaptiveState().share()` is a demand ratio; use
 `quotaShare(now)` to inspect the actual enforcement share.
 
-## Conservation refinement (source build)
+## Conservation refinement
 
 The optional fixed-point mode rounds the allocated rate down to integer
 nano-permits per second and represents virtual time and debt with integer
@@ -120,6 +120,29 @@ from the ordinary limiter's renewable within-ceiling lease.
 [Lean and TLA+](FORMAL_VERIFICATION.md) establish mathematical and bounded-model
 properties; the Java implementation is tested against those contracts rather
 than fully mechanically proved.
+
+## Bounded lifecycle storage and staged composition
+
+The optional fixed-point core can keep outstanding per-key debt in private
+exact slots and borrow cleared pages from a shared arena. Page ownership
+is exclusive; only recovered records can be removed or their debt must
+remain represented conservatively. Partial pages and skew reduce usable
+capacity. Releasing storage does not release quota.
+
+Staged admission prepares keyed constraints under ordered stripe locks,
+checks the shared root, and rechecks at the joined timestamp when needed
+before publishing the successful transaction. On the eligible compacting
+path, shared exact placement precedes short tags and rotating fallback.
+A tag is a compact fingerprint, not a complete key. An alias preserves
+debt conservatively and may refuse an eligible account. A retry hint cannot
+authorize an admission. Exact quotient placement retains identity but
+can itself refuse when its bounded search fails.
+
+The two-class reclaim path holds both class locks through the commit:
+surplus refill that would clip at one cap can reduce sibling debt; stored
+burst and aggregate conservation are preserved. See [policy semantics](POLICY_REFERENCE.md#reclaim-unused-refill).
+The ordinary lock ordering above describes the default, not every specialized
+mode. See [advanced modes](SOURCE_BUILD.md) and [formal scope](FORMAL_VERIFICATION.md).
 
 ## Trade-offs and non-goals
 

@@ -1,7 +1,7 @@
 # Escrow work under changing demand
 
 These experimental controllers are opt-in features in the source tree after
-1.0.0. See [source-build modes](SOURCE_BUILD.md#experimental-worker-escrow).
+1.0.0. See [advanced admission modes](SOURCE_BUILD.md#experimental-worker-escrow).
 
 ## What can be guaranteed
 

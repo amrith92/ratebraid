@@ -6,8 +6,8 @@ first, then resource use and isolation under the same capacity contract.
 The guarantees matter even at moderate identity counts; a million-key replay
 is a stress test of predictability, not a threshold for using the engine.
 
-This page presents measured evidence for the **1.0.0** release, including
-adverse results and limits. A separate [source-build section](#source-build-evidence)
+This page retains the measured evidence for the **1.0.0** release, including
+adverse results and limits. A separate [1.1.0 evidence section](#source-build-evidence)
 covers the later merged conservation and gateway features. It is not a network
 or production load-test report.
 
@@ -135,11 +135,13 @@ either). The distinct forced-reclaim, small-burst case measured 42.69 µs p99 an
 why reclaim and burst shape must be tested. Escrow is an **experimental opt-in**,
 not a universal tail-latency guarantee. See [escrow design](LOCAL_PERMIT_ESCROW.md).
 
-## Source-build evidence
+<a id="source-build-evidence"></a>
 
-The [conservation and gateway integration](https://github.com/amrith92/ratebraid/commit/6109f5df62cce5ccc3133e713e0e095b6145f75f) is newer than
-the published 1.0.0 artifacts. Its opt-in checks and measurements are separate
-from the release figures above.
+## 1.1.0 evidence
+
+The 1.1.0 evidence below covers optional modes and separate experiments from
+the historical 1.0.0 charts above. Each result is tied to its tested revision;
+the figures are not all from one hardware environment or configuration.
 
 | Evidence | Demonstrated result and scope |
 | --- | --- |
@@ -156,6 +158,66 @@ compares legacy and conservation modes. The [competitive protocol](https://githu
 defines matched single-key admitted/denied costs and two-budget trace replays
 with exact controls, Bucket4j and Resilience4j where applicable. Read its
 ownership, time, allocation and latency assumptions when running it.
+
+### Lifecycle and bounded storage
+
+[Indexed expiry (#46)](https://github.com/amrith92/ratebraid/pull/46)
+exchanged some shared exact space for compact overflow and bounded tag-word
+lookup. In seven paired shared-VM runs, median exact-oracle agreement for
+the fresh-identity phase improved from 85.160% to 99.053%, with p99.9
+12.108 → 5.619 µs. Across 84 extended churn phases the minimum agreement
+was 96.17%; the combined initial and independent repeats observed no unsafe
+grants across 122.4 million measured offers. These are specific synthetic
+replays. The lookup bound covers indexed tag comparisons (up to 32 words),
+not all admission overhead; placement, locking, maintenance and clock
+translation matter. [Scope and reproducible checks](https://github.com/amrith92/ratebraid/blob/main/formal/pool/INDEXED-CERTIFICATION.md).
+
+| Burst-one storage experiment | Demonstrated result | Trade-off |
+| --- | --- | --- |
+| [Exact quotient (#49)](QUOTIENT_STORAGE.md) | 100M live debts with aligned 4 ms timestamps, 962,136,680 reachable bytes | Arbitrary-time variant admitted only 79.96% of first offers at comparable cap; grid replacement p99 81.383 µs. |
+| [Compacting tags (#50)](COMPACTING_TAG_INDEX.md#individual-nanosecond-arrivals-full-live-population) | 100M live debts, 962,125,400 reachable bytes; 99.927136% first-offer, 99.997772% refill, 99.854634% replacement served | Explicit extra offers fill shortfalls; refill p99 2.986 µs, replacement p99 8.295 µs. |
+| [Retry-aware reserve (#51)](COMPACTING_TAG_INDEX.md#retry-aware-exact-reserve) | 71,988 of 73,194 initial misses recovered at 100M | Return p99 3.807 → 4.628 µs; p99.9 138 → 261 µs. |
+| [Optimized reserve (#52)](COMPACTING_TAG_INDEX.md#optimized-reserve) | Paired seeded replays and regression checks exercise clock slides and lost hints | Hints cannot authorize a grant, nor guarantee recovery. |
+
+Each scale run used supplied timestamps on a shared VM and measures reachable
+limiter state, not JVM RSS or sustained real-time 100M identity admission.
+
+### Clipped-refill reclamation
+
+[PR #48](https://github.com/amrith92/ratebraid/pull/48) compared two-class
+reservations with and without reclamation, seven additional mandatory keys,
+200,000 offers per workload, five paired blocks on a shared two-vCPU VM.
+In the concentrated and switching cases, grants rose from 60.03% and 50.25%
+to 100% respectively. Concentrated p99 rose from 5.95 to 6.19 µs; the burst
+case maintained 50% grants. The hot-source case improved from 60.03% to
+67.52%. The aggregate-only case also paid additional overhead. A second VM
+reproduced grant counts with matched salts. This is an option for class
+reservations, not an individual class hard ceiling.
+See [semantics](POLICY_REFERENCE.md#reclaim-unused-refill).
+
+### Admission Bench: portable comparison
+
+[Admission Bench 0.2](https://github.com/amrith92/admission-bench/blob/main/SPEC.md)
+defines the exact unit-permit contract for service, tenant and account.
+It publishes independent [results and conformance evidence](https://github.com/amrith92/admission-bench/blob/main/RESULTS.md),
+including 30 sequential decisions and 1,792 recorded bounded histories across
+seven configurations; all histories had a legal ordering, 904 had observed
+overlap. This does not prove all schedules.
+
+In the eight-million-offer replay (four one-million-row public Twitter cache
+samples, each under two imposed policies), exact Java map, dense table,
+Bucket4j/Caffeine with serialized composition, Redis Lua, and the in-process
+Go transition control matched the reference. The native Go/PostgreSQL adapter
+matched its separately scored 8,192-offer prefixes; do not equate that with
+the full trace. The older Ratebraid retry-aware adapter missed 6,919–7,387
+reference approvals across five placements of cluster 006, while no unsafe
+grant was observed. These are synthetic admission policies on production
+cache keys and coarse timestamps, not production admission decisions.
+A restrictive policy can hide storage pressure, and a legal replacement
+approval can hide a missed reference approval in aggregate counts.
+
+The next section tests a newer Ratebraid configuration against the same
+benchmark harness, not a new full seven-adapter ranking.
 
 ### Shared exact placement
 

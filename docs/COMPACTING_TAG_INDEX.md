@@ -1,6 +1,6 @@
 # Compacting tag index
 
-For a source build with a hard memory budget, try the compacting tag
+For static burst-one admission with a configured memory budget, try the compacting tag
 index when a burst-one account ledger has too many outstanding debts
 to retain full identities. The default is unchanged. Prefer exact keys
 when they fit, or consider [quotient storage](QUOTIENT_STORAGE.md) when
@@ -10,7 +10,7 @@ request. This option is unsuitable if every eligible request must pass.
 ## Choosing storage for returning accounts
 
 For static burst-one accounts, start with **shared exact placement** when
-approval accuracy matters. On a source build, the one-argument compacting
+approval accuracy matters. In 1.1.0, the one-argument compacting
 index selector uses this placement. The ordinary limiter builder still
 requires an explicit opt-in to compacting storage.
 

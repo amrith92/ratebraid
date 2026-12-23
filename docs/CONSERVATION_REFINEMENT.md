@@ -2,8 +2,7 @@
 
 Use the fixed-point ledger and [compiler optimization](POLICY_REFERENCE.md#compiling-redundant-aggregate-budgets)
 independently of the experimental escrow controller. Existing defaults remain
-unchanged. These are opt-in source-build features merged after the published
-1.0.0 release; see [source-build instructions](SOURCE_BUILD.md). The [formal model](FORMAL_VERIFICATION.md) covers the arithmetic and
+unchanged. These are opt-in 1.1.0 features; see [advanced admission modes](SOURCE_BUILD.md). The [formal model](FORMAL_VERIFICATION.md) covers the arithmetic and
 the [synchronization study](SYNCHRONIZATION.md) quantifies global work under migration.
 The regional entitlement is still static, or separately authenticated and fenced
 when the optional leased mode is used. Offered regional traffic cannot enlarge

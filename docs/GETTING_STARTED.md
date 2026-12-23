@@ -16,7 +16,7 @@ scenarios, see the [use cases](USE_CASES.md).
 
 ## 1. Install
 
-Ratebraid 1.0.0 is available from Maven Central. Use Java 17 or newer.
+This guide targets Ratebraid 1.1.0. Use Java 17 or newer. Check [Maven Central](https://central.sonatype.com/artifact/io.github.amrith92/ratebraid-api/1.1.0) or [GitHub releases](https://github.com/amrith92/ratebraid/releases) for availability.
 
 Gradle consumer (`build.gradle`):
 
@@ -25,9 +25,9 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:ratebraid-api:1.0.0'
+    implementation 'io.github.amrith92:ratebraid-api:1.1.0'
     // Optional; not needed for plain Ratebraid:
-    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0'
+    implementation 'io.github.amrith92:ratebraid-resilience4j:1.1.0'
 }
 ```
 
@@ -37,7 +37,7 @@ Maven consumer:
 <dependency>
   <groupId>io.github.amrith92</groupId>
   <artifactId>ratebraid-api</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
@@ -56,7 +56,7 @@ Use a full JDK and the Gradle wrapper from a pinned commit or release tag:
 For testing local changes against a consuming application, follow the
 [local publication instructions](RELEASING.md#local-verification). Local
 development coordinates are distinct from immutable releases. For the opt-in
-features merged after 1.0.0, use the [source-build guide](SOURCE_BUILD.md). Add
+modes in 1.1.0, use the [advanced admission guide](SOURCE_BUILD.md). Add
 `mavenLocal()` to the development consumer only, and use the same
 `releaseVersion` across all locally published modules.
 

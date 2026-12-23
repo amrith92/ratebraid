@@ -1,176 +1,80 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 1290" role="img" aria-labelledby="title desc">
-  <title id="title">Ratebraid — safety, composition, predictability and isolation</title>
-  <desc id="desc">The figure illustrates safety, composition, predictability and isolation. The application supplies a checkout route, an authenticated account and a resolved source IP. In one Ratebraid JVM, every matching policy selects its own budget. The route budget has three available permits, the account zero, and the source two. The account is exhausted, so the request is denied and the balances remain three, zero and two. If every budget allows, admission spends one permit from each. A shared route budget uses an exact shared balance or experimental opt-in local worker escrow. Per-identity budgets keep exact resident hot keys and a bounded sketch that preserves committed debt; collisions can conservatively deny. Optional traffic-class partitions reserve separate budgets selected by server-validated application labels (verified or anonymous in this example), and static member allocations split a global rate and burst among uniquely owned JVMs. Idle shares are not automatically borrowed. The split examples use different illustrative policies from the checkout flow. A separate source-build panel shows integer nano-permit accounting, a redundant aggregate omitted only if complete children fit its rate and burst, and same-host generation fencing with an OS lock and durable epoch. These options are merged after 1.0.0 and do not change the default path.</desc>
-  <defs>
-    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 7 4 0 7Z" fill="#111"/></marker>
-    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#111" stroke-width=".7"/></pattern>
-    <pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="3.5" cy="3.5" r=".75" fill="#111"/></pattern>
-    <style>
-      text{font-family:Georgia,'Times New Roman',serif;fill:#111}
-      .title{font-size:30px;font-weight:bold}
-      .heading{font-size:23px;font-weight:bold}
-      .label{font-size:19px;font-weight:bold}
-      .body{font-size:17px}
-      .small{font-size:15px}
-      .micro{font-size:14px}
-      .box{fill:#fff;stroke:#111;stroke-width:1.5}
-      .rule{fill:none;stroke:#111;stroke-width:1.2}
-      .line{fill:none;stroke:#111;stroke-width:1.6}
-      .arrow{fill:none;stroke:#111;stroke-width:1.6;marker-end:url(#arrow)}
-      .dashed{stroke-dasharray:6 4}
-    </style>
-  </defs>
-  <rect width="1060" height="1290" fill="#fff"/>
-  <text x="34" y="41" class="title">Ratebraid: composable admission control</text>
-  <text x="34" y="67" class="body" font-style="italic">A checkout request must find capacity in the route, account and source budgets.</text>
-  <path d="M34 79H1026" class="rule"/>
-
-  <!-- Application context and a single check, before costly work. -->
-  <rect x="34" y="94" width="992" height="88" class="box"/>
-  <text x="51" y="121" class="label">Application supplies request context</text>
-  <text x="51" y="156" class="body"><tspan font-weight="bold">Route</tspan><tspan dx="8">/checkout</tspan></text>
-  <path d="M355 137V170 M674 137V170" class="rule"/>
-  <text x="373" y="156" class="body"><tspan font-weight="bold">Account</tspan><tspan dx="8">A42 (authenticated)</tspan></text>
-  <text x="692" y="156" class="body"><tspan font-weight="bold">Source IP</tspan><tspan dx="8">203.0.113.7</tspan></text>
-  <path d="M530 182V208" class="arrow"/>
-  <text x="545" y="200" class="micro" font-style="italic">One check</text>
-
-  <!-- One transaction; the examples depict checks, not separate debits. -->
-  <rect x="34" y="213" width="992" height="385" class="box" style="stroke-width:2"/>
-  <text x="51" y="244" class="heading">Safety and composition · local admission</text>
-  <text x="1009" y="244" text-anchor="end" class="small">One JVM · no network call</text>
-  <text x="51" y="272" class="body">Match every applicable policy. Inspect the separate budgets before spending any permit.</text>
-
-  <rect x="51" y="291" width="306" height="117" class="box"/>
-  <text x="66" y="318" class="label">Route budget</text>
-  <text x="66" y="341" class="body">500/s · burst 100</text>
-  <text x="66" y="363" class="small">Shared by all checkout requests</text>
-  <path d="M66 374H342" class="rule"/>
-  <text x="66" y="396" class="label">3</text>
-  <text x="89" y="396" class="body">permits available</text>
-
-  <rect x="377" y="291" width="306" height="117" class="box" style="stroke-width:2.3"/>
-  <rect x="377" y="291" width="8" height="117" fill="url(#hatch)" stroke="#111" stroke-width=".7"/>
-  <text x="397" y="318" class="label">Account budget</text>
-  <text x="397" y="341" class="body">5/s · burst 10</text>
-  <text x="397" y="363" class="small">For account A42</text>
-  <path d="M397 374H668" class="rule"/>
-  <text x="397" y="396" class="label">0</text>
-  <text x="420" y="396" class="body" font-weight="bold">permits · exhausted</text>
-
-  <rect x="703" y="291" width="306" height="117" class="box"/>
-  <text x="718" y="318" class="label">Source budget</text>
-  <text x="718" y="341" class="body">25/s · burst 50</text>
-  <text x="718" y="363" class="small">For this source IP</text>
-  <path d="M718 374H994" class="rule"/>
-  <text x="718" y="396" class="label">2</text>
-  <text x="741" y="396" class="body">permits available</text>
-
-  <path d="M204 408V425H856V408 M530 408V438" class="line"/>
-  <path d="M530 425V439" class="arrow"/>
-  <path d="M530 441L638 483 530 525 422 483Z" class="box"/>
-  <text x="530" y="477" text-anchor="middle" class="label">All budgets</text>
-  <text x="530" y="499" text-anchor="middle" class="body">allow?</text>
-
-  <path d="M422 483H389" class="arrow"/>
-  <text x="406" y="472" text-anchor="middle" class="micro">YES</text>
-  <rect x="51" y="443" width="333" height="101" class="box"/>
-  <text x="66" y="470" class="label">ADMIT</text>
-  <text x="66" y="494" class="body">Spend one permit from each budget.</text>
-  <text x="66" y="517" class="small">Return allow; the application starts work.</text>
-
-  <path d="M638 483H671" class="arrow" style="stroke-width:2.5"/>
-  <text x="654" y="472" text-anchor="middle" class="micro" font-weight="bold">NO</text>
-  <rect x="676" y="443" width="333" height="117" class="box" style="stroke-width:2.4"/>
-  <rect x="676" y="443" width="8" height="117" fill="url(#hatch)" stroke="#111" stroke-width=".7"/>
-  <text x="696" y="470" class="label">DENY · this example</text>
-  <text x="696" y="494" class="body">Spend nothing; balances stay 3 / 0 / 2.</text>
-  <text x="696" y="517" class="small">Return an advisory retry delay.</text>
-  <text x="696" y="539" class="small">The application does not start work.</text>
-  <text x="530" y="582" text-anchor="middle" class="body" font-style="italic">All applicable permits are charged together, or none are charged: atomic admission.</text>
-
-  <!-- Supporting mechanisms. These are not additional stages in the request path. -->
-  <text x="34" y="633" class="heading">How capacity is stored and isolated</text>
-  <path d="M34 645H1026" class="rule"/>
-
-  <!-- Local state: exact aggregate, hot exact cache, conservative sketch. -->
-  <rect x="34" y="661" width="480" height="330" class="box"/>
-  <text x="51" y="689" class="label">Predictability · bounded state</text>
-  <text x="51" y="716" class="small">Shared budgets (e.g. a route)</text>
-  <rect x="51" y="725" width="446" height="40" class="box"/>
-  <text x="274" y="751" text-anchor="middle" class="body" font-weight="bold">Exact shared balance</text>
-  <text x="51" y="785" class="micro">Experimental option: reserve permits for individual workers.</text>
-  <path d="M51 797H497" class="rule"/>
-  <text x="51" y="821" class="small">Per-identity budgets (account, source)</text>
-  <rect x="51" y="833" width="202" height="64" class="box"/>
-  <text x="152" y="858" text-anchor="middle" class="body" font-weight="bold">Hot-key cache</text>
-  <text x="152" y="879" text-anchor="middle" class="small">Exact while resident</text>
-  <rect x="295" y="833" width="202" height="64" class="box"/>
-  <text x="396" y="858" text-anchor="middle" class="body" font-weight="bold">Bounded sketch</text>
-  <text x="396" y="879" text-anchor="middle" class="small">Committed debt</text>
-  <path d="M253 865H292" class="arrow"/>
-  <text x="272" y="854" class="micro" text-anchor="middle">mirror</text>
-  <text x="51" y="923" class="small">Recent usage survives cache eviction in the sketch.</text>
-  <text x="51" y="945" class="small">Shared cells may cause extra denials, not extra permits.</text>
-  <text x="51" y="969" class="micro" font-style="italic">State is bounded by configuration, not the number of identities.</text>
-
-  <!-- Independent shares: two separate numerical examples. -->
-  <rect x="530" y="661" width="496" height="330" class="box"/>
-  <text x="547" y="689" class="label">Isolation · optional capacity splits</text>
-  <text x="547" y="714" class="small">Traffic lanes · reserve capacity for server-verified requests</text>
-  <text x="1009" y="736" text-anchor="end" class="micro">Total 1,000/s · burst 200</text>
-  <rect x="547" y="743" width="462" height="18" class="box"/>
-  <rect x="547" y="743" width="369.6" height="18" fill="url(#dots)" stroke="#111" stroke-width=".8"/>
-  <rect x="916.6" y="743" width="92.4" height="18" fill="url(#hatch)" stroke="#111" stroke-width=".8"/>
-  <text x="547" y="783" class="small"><tspan font-weight="bold">Verified:</tspan><tspan dx="4">800/s · burst 160</tspan></text>
-  <text x="1009" y="783" text-anchor="end" class="small"><tspan font-weight="bold">Anonymous:</tspan><tspan dx="4">200/s · burst 40</tspan></text>
-  <path d="M547 797H1009" class="rule"/>
-  <text x="547" y="821" class="small">Fixed member shares · one portion per live JVM</text>
-  <text x="1009" y="843" text-anchor="end" class="micro">Total 1,000/s · burst 100</text>
-  <rect x="547" y="850" width="138.6" height="18" fill="url(#dots)" stroke="#111" stroke-width="1"/>
-  <rect x="685.6" y="850" width="138.6" height="18" fill="url(#hatch)" stroke="#111" stroke-width="1"/>
-  <rect x="824.2" y="850" width="184.8" height="18" fill="#fff" stroke="#111" stroke-width="1"/>
-  <text x="616.3" y="889" class="micro" text-anchor="middle" font-weight="bold">Member A</text>
-  <text x="754.9" y="889" class="micro" text-anchor="middle" font-weight="bold">Member B</text>
-  <text x="916.6" y="889" class="micro" text-anchor="middle" font-weight="bold">Member C</text>
-  <text x="616.3" y="908" class="small" text-anchor="middle">300/s · 30</text>
-  <text x="754.9" y="908" class="small" text-anchor="middle">300/s · 30</text>
-  <text x="916.6" y="908" class="small" text-anchor="middle">400/s · 40</text>
-  <text x="547" y="936" class="small">No automatic borrowing; one live owner per member ID.</text>
-  <text x="547" y="957" class="small">Optional leases cannot exceed the member ceiling.</text>
-  <text x="547" y="977" class="micro" font-style="italic">Separate illustrative splits, not extra checkout checks.</text>
-
-  <!-- Optional source-tree improvements; separate from the released request path. -->
-  <text x="34" y="1031" class="heading">Optional refinements in the current source tree</text>
-  <text x="1026" y="1031" text-anchor="end" class="small" font-style="italic">Not in 1.0.0 artifacts</text>
-  <path d="M34 1043H1026" class="rule"/>
-  <rect x="34" y="1058" width="480" height="182" class="box"/>
-  <text x="51" y="1084" class="label">Conserve credit; omit redundant work</text>
-  <text x="51" y="1106" class="small">Fixed-point ledger: 1 permit = 1 billion nano-permits.</text>
-  <rect x="51" y="1119" width="446" height="28" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="6 4"/>
-  <text x="274" y="1138" text-anchor="middle" class="small">Route parent · 100/s · burst 20 (may omit)</text>
-  <path d="M274 1147V1156 M153 1156H395 M153 1156V1164 M395 1156V1164" class="rule"/>
-  <rect x="51" y="1164" width="204" height="34" class="box"/>
-  <rect x="278" y="1164" width="219" height="34" class="box"/>
-  <text x="153" y="1186" text-anchor="middle" class="small">Verified · 80/s · burst 16</text>
-  <text x="387.5" y="1186" text-anchor="middle" class="small">Anonymous · 20/s · burst 4</text>
-  <text x="51" y="1216" class="micro">Omit only with proved coverage and both sums within the parent.</text>
-  <text x="51" y="1231" class="micro" font-style="italic">Other independent budgets remain mandatory.</text>
-  <rect x="530" y="1058" width="496" height="182" class="box"/>
-  <text x="547" y="1084" class="label">Fence a member across restarts</text>
-  <text x="547" y="1106" class="small">One live owner per member on the same host.</text>
-  <rect x="547" y="1119" width="203" height="70" class="box"/>
-  <text x="648.5" y="1143" text-anchor="middle" class="body" font-weight="bold">Generation 7</text>
-  <text x="648.5" y="1163" text-anchor="middle" class="small">Close; release OS lock</text>
-  <text x="648.5" y="1180" text-anchor="middle" class="micro">Stop admitting</text>
-  <path d="M750 1154H801" class="arrow"/>
-  <rect x="805" y="1119" width="204" height="70" class="box"/>
-  <text x="907" y="1143" text-anchor="middle" class="body" font-weight="bold">Generation 8</text>
-  <text x="907" y="1163" text-anchor="middle" class="small">Acquire; start empty</text>
-  <text x="907" y="1180" text-anchor="middle" class="micro">New owner</text>
-  <text x="547" y="1210" class="micro">Private durable epoch rejects stale generations.</text>
-  <text x="547" y="1231" class="micro" font-style="italic">Cross-host exclusion remains external.</text>
-  <path d="M34 1255H1026" class="rule"/>
-  <text x="34" y="1276" class="small"><tspan font-weight="bold">Fig. 1.</tspan><tspan dx="5">Illustrative policies; released 1.0.0 admission above, opt-in source refinements below.</tspan></text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 1190" role="img" aria-labelledby="title description">
+<title id="title">Ratebraid: compose budgets, conserve credit, bound storage, isolate ownership</title>
+<desc id="description">An illustrative request selects service, tenant and account budgets. If a budget is exhausted no budget is charged. If all permit, all are charged. The ordinary ledger uses pinned or shared scalar budgets and bounded exact hot keys with conservative sketch debt. Optional staged storage uses private exact slots, shared exact pages, compact tags and conservative fallback; exact quotient and retry-aware reserves are alternatives. Shared pages do not share quota. A separate example partitions 1,000 permits per second and burst 100 into two unique members with 600/60 and 400/40. Local checks do not call a quota service. Fixed-point accounting, proven redundant budget elimination and conservative restart fencing are optional. No universal latency or acceptance guarantee.</desc>
+<defs>
+ <marker id="arrow" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#171717"/></marker>
+ <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#555" stroke-width="1"/></pattern>
+ <style>
+ text{font-family:Georgia,'Times New Roman',serif;fill:#171717}
+ .h1{font-size:31px;font-weight:bold}.h2{font-size:23px;font-weight:bold}.h3{font-size:19px;font-weight:bold}.body{font-size:17px}.small{font-size:15px}.micro{font-size:14px}
+ .rect{stroke:#171717;fill:white;stroke-width:1.5}.panel{stroke:#171717;fill:#fff;stroke-width:1.7}.arrow{stroke:#171717;stroke-width:1.5;fill:none;marker-end:url(#arrow)}.line{stroke:#171717;stroke-width:1.4;fill:none}.dash{stroke:#171717;stroke-width:1.4;stroke-dasharray:6 4;fill:none}.dark{stroke:#171717;fill:#171717}.shade{stroke:#171717;fill:url(#hatch)}
+ </style>
+</defs>
+<rect width="1040" height="1190" fill="white"/>
+<text x="30" y="42" class="h1">RATEBRAID / ADMISSION BEFORE WORK</text>
+<text x="30" y="68" class="body">One request, independent constraints, one decision. Local capacity is conserved.</text>
+<rect x="30" y="91" width="980" height="334" rx="2" class="panel"/>
+<text x="50" y="121" class="h2">I. Safety and composition</text>
+<rect x="50" y="139" width="940" height="44" class="rect"/>
+<text x="520" y="166" class="body" text-anchor="middle">Trusted context: checkout route · tenant T · account A</text>
+<path d="M520 183 V203" class="arrow"/>
+<text x="520" y="221" class="small" text-anchor="middle">Match policies; select three independent budgets</text>
+<g transform="translate(70 234)">
+ <rect width="270" height="76" class="rect"/><text x="14" y="25" class="h3">Service</text><text x="14" y="58" class="small">3 permits</text>
+ <circle cx="177" cy="48" r="11" class="dark"/><circle cx="209" cy="48" r="11" class="dark"/><circle cx="241" cy="48" r="11" class="dark"/>
+</g>
+<g transform="translate(385 234)">
+ <rect width="270" height="76" class="rect"/><text x="14" y="25" class="h3">Tenant T</text><text x="14" y="58" class="small">2 permits</text>
+ <circle cx="209" cy="48" r="11" class="dark"/><circle cx="241" cy="48" r="11" class="dark"/>
+</g>
+<g transform="translate(700 234)">
+ <rect width="270" height="76" class="rect"/><text x="14" y="25" class="h3">Account A</text><text x="14" y="58" class="small">0 permits</text>
+ <circle cx="241" cy="48" r="11" class="rect"/>
+</g>
+<path d="M205 310 V325 H835 M520 310 V332 M835 310 V325" class="line"/>
+<rect x="85" y="341" width="405" height="65" class="rect"/><rect x="550" y="341" width="405" height="65" class="rect"/>
+<text x="287" y="365" class="h3" text-anchor="middle">Any budget exhausted: DENY</text><text x="287" y="389" class="body" text-anchor="middle">Balances remain (3, 2, 0)</text>
+<text x="752" y="365" class="h3" text-anchor="middle">All budgets funded: ADMIT</text><text x="752" y="389" class="body" text-anchor="middle">Spend one permit on each; start work</text>
+<path d="M520 332 H287 V341" class="arrow"/><path d="M520 332 H752 V341" class="arrow"/>
+<rect x="30" y="442" width="980" height="414" class="panel"/>
+<text x="50" y="473" class="h2">II. Predictability: keep debt, bound state</text>
+<text x="50" y="499" class="body">Permit debt represents usage that has not yet refilled. Never erase live debt to make room.</text>
+<rect x="52" y="522" width="936" height="83" class="rect"/>
+<text x="70" y="548" class="h3">Ordinary builder</text><text x="70" y="575" class="body">Known aggregate: shared scalar / pinned</text>
+<path d="M491 532 V592" class="line"/><text x="510" y="548" class="h3">Keyed budgets</text><text x="510" y="575" class="body">Exact hot keys + conservative sketch</text>
+<text x="52" y="633" class="h3">Optional static burst-one staged storage</text>
+<text x="52" y="656" class="small">Prepare keyed budgets → check root → recheck if clock advanced → commit all under ownership</text>
+<g transform="translate(52 675)">
+ <rect width="201" height="86" class="rect"/><text x="100" y="23" text-anchor="middle" class="h3">Private exact</text><text x="100" y="44" text-anchor="middle" class="small">Per-policy reserve</text>
+ <rect x="22" y="57" width="35" height="15" class="dark"/><rect x="63" y="57" width="35" height="15" class="dark"/><rect x="104" y="57" width="35" height="15" class="rect"/><rect x="145" y="57" width="35" height="15" class="rect"/>
+</g>
+<g transform="translate(297 675)">
+ <rect width="201" height="86" class="rect"/><text x="100" y="23" text-anchor="middle" class="h3">Shared exact</text><text x="100" y="44" text-anchor="middle" class="small">Borrow cleared pages</text>
+ <rect x="22" y="57" width="35" height="15" class="dark"/><rect x="63" y="57" width="35" height="15" class="shade"/><rect x="104" y="57" width="35" height="15" class="rect"/><rect x="145" y="57" width="35" height="15" class="rect"/>
+</g>
+<g transform="translate(542 675)">
+ <rect width="201" height="86" class="rect"/><text x="100" y="23" text-anchor="middle" class="h3">Compacting tags</text><text x="100" y="44" text-anchor="middle" class="small">Short tag + deadline</text>
+ <rect x="22" y="57" width="157" height="15" class="shade"/><path d="M61 57V72 M100 57V72 M139 57V72" class="line"/>
+</g>
+<g transform="translate(787 675)">
+ <rect width="201" height="86" class="rect"/><text x="100" y="23" text-anchor="middle" class="h3">Fallback</text><text x="100" y="44" text-anchor="middle" class="small">Conservative debt</text>
+ <rect x="22" y="57" width="157" height="15" class="shade"/>
+</g>
+<path d="M253 718H294" class="arrow"/><path d="M498 718H539" class="arrow"/><path d="M743 718H784" class="arrow"/>
+<text x="52" y="789" class="body">Prefer exact placement before tags; aliases can deny eligible requests.</text>
+<text x="52" y="815" class="small">Alternatives: exact quotient binding, direct indexed spill, retry-aware tag reserves.</text>
+<text x="52" y="837" class="small">Pool sharing does not share quota. Bounded state is not a wall-clock latency guarantee.</text>
+<rect x="30" y="873" width="980" height="273" class="panel"/>
+<text x="50" y="905" class="h2">III. Isolation: separate entitlements, local decisions</text>
+<text x="520" y="937" text-anchor="middle" class="body">Illustrative global budget: 1,000/s · burst 100</text>
+<path d="M520 946 V957 H278 V973" class="arrow"/><path d="M520 957 H762 V973" class="arrow"/>
+<rect x="55" y="973" width="445" height="66" class="rect"/>
+<text x="277" y="998" text-anchor="middle" class="h3">Member 1 · 60% (600/s, burst 60)</text><text x="277" y="1022" text-anchor="middle" class="small">Local check · unique live ownership</text>
+<rect x="540" y="973" width="445" height="66" class="rect"/>
+<text x="762" y="998" text-anchor="middle" class="h3">Member 2 · 40% (400/s, burst 40)</text><text x="762" y="1022" text-anchor="middle" class="small">Local check · unique live ownership</text>
+<text x="520" y="1063" text-anchor="middle" class="body">No per-request quota RPC. Do not duplicate member ownership.</text>
+<path d="M55 1078H985" class="line"/>
+<text x="55" y="1101" class="small">Optional: fixed-point accounting; omit a provably redundant parent; fence same-host restarts.</text>
+<text x="55" y="1125" class="small">Class partitions reserve capacity; optional clipped-refill reclaim lends only otherwise wasted refill.</text>
+<text x="30" y="1172" class="micro">Ratebraid 1.1.0 · Schematic, not a data-path benchmark. Quantities are illustrative.</text>
 </svg>
-

@@ -31,9 +31,9 @@ denials for generic keyed budgets, and reserves fixed deployment shares rather
 than automatically pooling unused capacity. No mechanism guarantees a better
 p99 than every alternative. This guide compares contracts and deployment models.
 
-The selection matrices describe released 1.0.0 behavior. The current
-[source-build guide](SOURCE_BUILD.md) separately describes the merged opt-in
-conservation ledger, budget elimination and same-host fencing.
+The selection matrices describe the ordinary admission contract. The
+[advanced admission guide](SOURCE_BUILD.md) describes 1.1.0 opt-in
+conservation, storage selection, reclamation and same-host fencing.
 For practical examples of overlapping constraints and local entitlement models,
 see [workload archetypes in production](USE_CASES.md#workload-archetypes-in-production).
 These are documented problem patterns rather than evidence of Ratebraid adoption
@@ -207,10 +207,27 @@ the scope and limitations of each measurement are part of its interpretation.
 | Predictability (operation cost) | [Matched JMH against Ratebraid's own archived baseline](BENCHMARKS.md#reduce-admission-overhead). | Short one-fork cases, with no denials; unique-key p99.9 regressed from 24.10 to 34.33 µs. |
 | Predictability (local reclaim) | [Experimental JVM-local escrow](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity) improved tested skewed-worker goodput. | Reclaim can be expensive; a separate forced-reclaim case had 42.69 µs p99. Not a universal throughput or tail claim. |
 
-For the later merged source tree, [verified evidence](BENCHMARKS.md#source-build-evidence)
-includes hosted mathematical/model verification and Java builds, closed-partition
-compiler measurements and paired incremental escrow work counts. These establish
-specific properties and workload results, not an across-library speed ranking.
+The 1.1.0 [measured evidence](BENCHMARKS.md#source-build-evidence) extends
+the conservation checks, bounded lifecycle storage, staged admission and
+reclamation. The [Admission Bench 0.2 specification](https://github.com/amrith92/admission-bench/blob/main/SPEC.md)
+compares service/tenant/account transactions in several languages and
+storage architectures:
+
+| Approach | Demonstrated in Admission Bench |
+| --- | --- |
+| Exact Java map and preindexed dense deadline table | Matched all eight million decisions. Dense indexing assumes a precomputed ID dictionary. |
+| Bucket4j + Caffeine | Matched all eight million with a benchmark-owned serialized transaction wrapper; independent checks alone are not atomic. |
+| Redis Lua | Matched all eight million with one script reading all budgets and writing only on success; no TTL or eviction in this test. |
+| Go transition / native Go PostgreSQL | Transition control matched eight million under an in-process wrapper; native strict atomic batches matched 8,192 separately scored prefix events. |
+| Ratebraid retry-aware tags | Older configuration missed 6,919–7,387 reference approvals across five cluster 006 placements; no unsafe grants observed. |
+| Ratebraid shared exact placement | Newer configuration matched all 40 million repeated Twitter decisions in a separate study; synthetic returning offers still suffered conservative denials. |
+
+[Full benchmark results](https://github.com/amrith92/admission-bench/blob/main/RESULTS.md)
+and [newer shared-placement study](BENCHMARKS.md#shared-exact-placement).
+The protocols differ in state, transaction wrapper and deployment semantics;
+logical-time replay establishes decision behavior, not external-store latency
+or cross-library speed. Ratebraid's storage and local ownership are useful
+where these constraints matter; the exact alternatives are valid choices.
 
 See [benchmark data and reproduction](BENCHMARKS.md) for configurations,
 methodology and observed results, including adverse ones.

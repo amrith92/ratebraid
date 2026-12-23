@@ -181,10 +181,9 @@ budget. Small bursts default to the shared scalar path.
 See [escrow design](LOCAL_PERMIT_ESCROW.md) and its
 [measured trade-offs](BENCHMARKS.md#reduce-local-contention-without-stranding-capacity).
 
-## Optional improvements in the current source tree
+## Optional admission modes in 1.1.0
 
-These changes preserve the admission contract above. They are opt-in source-build
-features, not part of the published 1.0.0 artifacts.
+These opt-in changes preserve the underlying admission contract.
 
 - **Conserve permit credit with integers.** A budget earns permits as time
   passes, spends them on admitted work, and may discard unused credit; it must
@@ -200,7 +199,18 @@ features, not part of the published 1.0.0 artifacts.
   a recorded generation rejects stale restarts. A replacement starts empty.
   Deployments across hosts still need an external exclusion mechanism.
 
-See the [source-build guide](SOURCE_BUILD.md) for how to enable these features.
+- **Keep more exact debt within a fixed memory budget.** A policy can borrow
+  unused exact storage pages without borrowing another policy's permits.
+  When a static burst-one ledger runs out of exact storage, compact tags
+  retain conservative debt; collisions may refuse eligible requests.
+  Shared exact placement is recommended before trying retry reserves.
+- **Reclaim surplus refill.** A two-class partition may optionally use unused
+  refill that would otherwise be discarded to retire sibling debt. The class
+  rates then represent reserves, not strict individual ceilings.
+
+See the [advanced admission guide](SOURCE_BUILD.md), [policy reference](POLICY_REFERENCE.md#reclaim-unused-refill)
+and [Admission Bench](https://github.com/amrith92/admission-bench) for
+reproducible comparisons.
 
 ## Read the evidence correctly
 
@@ -211,8 +221,9 @@ Keep the following measurements distinct:
 - **Safety:** whether each admission fits every applicable exact budget.
 - **Composition:** whether a denied multi-budget decision leaves admission
   credit untouched and an admitted one charges every selected budget.
-- **Reference fidelity:** total admissions compared with a reference
-  implementation using exact state and the same policies. High fidelity
+- **Reference fidelity:** matching approvals compared with an exact reference
+  using the same policies and timestamps. Report missed and other legal approvals
+  individually, not merely the difference of total grants. High fidelity
   does not imply high legitimate goodput.
 - **Legitimate goodput:** admitted legitimate requests divided by all offered
   legitimate requests. An admitted request may still fail downstream, so

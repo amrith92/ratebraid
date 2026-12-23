@@ -1,6 +1,6 @@
 # Reference checkout gateway (source build)
 
-This runnable Spring Boot application, merged after 1.0.0, demonstrates how
+This source-tree Spring Boot application demonstrates how
 admission, ownership and successful downstream work fit together. It is
 separate from the [published Spring Boot starter](SPRING_BOOT.md); it is a
 local reference application, not a production ingress proxy.
@@ -21,7 +21,7 @@ if downstream work subsequently fails.
 
 ## Run it locally
 
-Build a [pinned source revision](SOURCE_BUILD.md), then run the self-contained
+Check out a reviewed [release or source revision](https://github.com/amrith92/ratebraid/releases), then run the self-contained
 integration test:
 
 ```sh

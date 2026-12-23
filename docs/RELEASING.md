@@ -3,7 +3,7 @@
 Ratebraid publishes signed library artifacts under `io.github.amrith92` from
 `amrith92/ratebraid`. The first stable release is
 [v1.0.0](https://github.com/amrith92/ratebraid/releases/tag/v1.0.0).
-This guide is for maintainers publishing subsequent immutable versions.
+For 1.1.0 see the [release notes](RELEASE_1_1.md). This guide is for maintainers publishing immutable versions.
 
 ## One-time owner setup
 
@@ -38,7 +38,7 @@ This guide is for maintainers publishing subsequent immutable versions.
 ## Release
 
 Choose a new, unpublished final semantic version following the API compatibility
-contract. Merge all applicable reviewed changes, confirm the exact main CI results,
+contract. Merge all applicable reviewed changes, confirm the exact main Java and formal CI results,
 then manually select Actions → Stable release to Maven Central → Run workflow
 on main and provide the version. No tag push by itself can publish. Preserve
 existing tags and historical benchmark refs.

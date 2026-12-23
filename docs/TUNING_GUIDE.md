@@ -165,11 +165,11 @@ shows recovery under skew, but a distinct forced-reclaim case also showed costly
 tail latency. Compare with escrow disabled, test migrating hotspots, skewed demand,
 small bursts and exhausted budgets, and monitor CPU, p99/p99.9, goodput and reclaim
 activity. Use worker-affined reusable sessions only with exclusive ownership.
-Pinned wait spinning (`withPinnedWaitSpins`, core in 1.0.0; also facade in source builds) is another opt-in contention
+Pinned wait spinning (`withPinnedWaitSpins`, core since 1.0.0; facade in 1.1.0) is another opt-in contention
 experiment: evaluate CPU as well as tail latency. Do not combine tuning changes
 without establishing separate baselines.
 
-## Example 5: enable conservation without changing the policy (source build)
+## Example 5: enable conservation without changing the policy
 
 Start with fixed-point accounting alone:
 
@@ -199,8 +199,29 @@ includes both lower sampled tails and adverse timing results.
 The optional incremental/gated/coalesced/conservation escrow controllers are
 experimental; use the [synchronization evidence](SYNCHRONIZATION.md) to
 interpret work counts, rather than treating fewer mutex acquisitions as a
-latency guarantee. [Source-build instructions](SOURCE_BUILD.md) distinguish
+latency guarantee. [Advanced admission modes](SOURCE_BUILD.md) distinguish
 these APIs from the released ones.
+
+## Example 6: returning accounts under a bounded memory budget
+
+A static account budget allows one request per second, with burst one.
+Start with the general ledger. If live debt surpasses exact memory, use
+staged admission and compare the [shared-exact-first compacting setting](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts)
+against the direct and retry-aware modes. Choose a total shared arena,
+private reserve per policy, and tag arena separately. If full key
+identity must be preserved, evaluate [quotient storage](QUOTIENT_STORAGE.md);
+even exact bounded placement can refuse on saturation.
+
+In [Admission Bench](https://github.com/amrith92/admission-bench), the older
+retry-aware configuration missed thousands of reference approvals on the
+repeated-key cache trace, even though total grants looked similar. The newer
+shared-exact placement matched all 40 million repeated replay decisions,
+but still missed a median 23,765 of 100,000 synthetic returning offers.
+Do not interpret this as a universal collision bound. Run churn, returns at
+refill, skew, hot aggregate, and scarce stock with matched byte and arrival
+budgets; record unsafe grants, missed approvals, repeat refusals, p99/p99.9
+and reachable state. Include driver-independent heap/CPU and end-to-end
+latency when sizing deployment resources. See [data](BENCHMARKS.md#shared-exact-placement).
 
 ## Rollout checklist
 

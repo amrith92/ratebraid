@@ -6,13 +6,13 @@ and ownership rules prevent credit from being spent partially or duplicated.
 These laws concern every valid trace, not a minimum number of identities or a
 particular traffic distribution. The formal specification is independent of Java performance heuristics and
 is now accompanied by an opt-in [Java refinement](CONSERVATION_REFINEMENT.md)
-merged after 1.0.0.
+included in 1.1.0.
 
 **Scope:** exact integer-credit models, pure snapshot transactions, static
 quota ownership, and a bounded abstract interleaving model. This is not yet a
 proof of JVM arithmetic, Java memory-model behavior, delivery of leases,
 production goodput or latency. Default runtime behavior is unchanged; the
-[source-build guide](SOURCE_BUILD.md) describes the optional modes.
+[advanced admission guide](SOURCE_BUILD.md) describes the optional modes.
 
 ## The kernel
 
@@ -207,6 +207,26 @@ uses durable file locking and generation persistence, but authentic allocation,
 cross-host exclusion and crash-safe reconfiguration remain operator assumptions.
 The proofs do not establish unconditional collision rates, goodput, latency or
 complete operational-semantics refinement of Java.
+
+## Storage and reclamation verification in 1.1.0
+
+The newer stages extend the verification obligations beyond the original
+conservation/synchronization models. They do not turn a bounded state
+representation into an exact unlimited dictionary.
+
+| Component | Evidence and scope |
+| --- | --- |
+| Lifecycle and shared memory | [Hybrid lifecycle](https://github.com/amrith92/ratebraid/tree/main/formal/hybrid) and [shared pool](https://github.com/amrith92/ratebraid/tree/main/formal/pool) Lean results and finite TLA+ models cover debt coverage, exclusive page ownership, expired page reuse, compaction, staged publication and mutation controls. |
+| Indexed spill | [Certification](https://github.com/amrith92/ratebraid/blob/main/formal/pool/INDEXED-CERTIFICATION.md) covers bounded tag-word lookup, conservative rounding, aliasing and staged publication under static grants and exclusive locks. It explicitly establishes no universal recovery threshold. |
+| Pinned and reclaimed class refill | [PR #48](https://github.com/amrith92/ratebraid/pull/48) records 14 additional Lean results, bounded pinned/reclamation state exploration and five mutation detections; assumes monotonic logical time and successful physical writes. |
+| Quotient and compacting storage | [Quotient models](https://github.com/amrith92/ratebraid/tree/main/formal/quotient) and [compacting checks](https://github.com/amrith92/ratebraid/tree/main/formal/compacting) include symbolic obligations, compiled packing/reserve checks, and bounded staged control-flow checks. These are separately reproducible component checks, not all part of the standard hosted Lean/TLC workflow. |
+| Observed concurrency | [Admission Bench 0.2](https://github.com/amrith92/admission-bench/blob/main/RESULTS.md) independently audits finite histories and partial-debit probes; the newer [#53 comparison](https://github.com/amrith92/ratebraid/pull/53) reports 256 candidate histories with legal serializations. |
+
+The [merged #53 revision's hosted formal run](https://github.com/amrith92/ratebraid/actions/runs/51248099957)
+completed successfully. The older theorem counts above are historical, not
+a count of all current storage and component proofs. All checks are scoped
+to their named model, tested revision, assumptions and tool. See the linked
+component instructions to reproduce them.
 
 ## Java refinement and migration
 

@@ -21,7 +21,7 @@ only rejected requests.
 | Single JVM | Default or explicit `withQuotaShare(1)` | Local budget; fresh startup burst unless empty start selected. |
 | Multiple JVMs with independent limits | Default per JVM | Total capacity grows with JVM count. |
 | Fixed global entitlement | `withStaticQuotaPlan(plan, memberId)` | Sum of non-overlapping allocations at most global quota; no control plane. |
-| Fenced fixed share (source build) | `ConservedOwner.open(...)` | Same-host durable generation fence and empty-start; cross-host exclusion is external. |
+| Fenced fixed share | `ConservedOwner.open(...)` | Same-host durable generation fence and empty-start; cross-host exclusion is external. |
 | Manual fixed fractions | `withQuotaShare(share).withEmptyStart(true)` | Operator must ensure fractions sum to at most one, including overlapping deployments. |
 | Trusted allocator already exists | `withLeasedQuotaShare(ceiling)` | Missing or expired lease denies; allocator can only reduce/renew within ceiling. |
 
@@ -47,7 +47,7 @@ non-overlapping reallocation. Unused capacity elsewhere is intentionally not
 borrowed based on offered load. Region assignment and traffic-class assignment
 are distinct isolation mechanisms.
 
-### Same-host ownership (source build)
+### Same-host ownership
 
 The optional [fenced owner](SOURCE_BUILD.md#one-live-owner-for-a-fixed-share)
 wraps admission in a lifecycle guard and uses an OS lock and durable generation
@@ -115,6 +115,15 @@ with a separate bulkhead or concurrency limiter.
 
 ## Sizing and telemetry
 
+For specialized burst-one policies, distinguish a full exact slot from a
+collision and from exhaustion of the actual rate budget. Review
+[storage selection](SOURCE_BUILD.md#choose-a-storage-mode); pool ownership
+does not ensure goodput when another policy consumes the borrowable pages.
+Track missed and repeat eligible approvals with an exact trace oracle, and
+measure service time and scheduled-arrival delay separately. Use
+[Admission Bench](https://github.com/amrith92/admission-bench) as a starting
+point, not a production SLA.
+
 See [tuning guide](TUNING_GUIDE.md) for memory per active policy. Include generated
 class policies in max policy counts. Pre-size for peak cardinality and verify
 under churn; do not estimate capacity from hot-cache hit rate alone.
@@ -169,7 +178,7 @@ replay; production telemetry cannot know ground-truth attacker labels.
 For evidence see [traffic replay](TRAFFIC_SHAPES.md), [allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
 and [contended admission](CONTENDED_ADMISSION.md). Benchmark results are not deployment SLOs.
 
-### Experimental incremental escrow (source build)
+### Experimental incremental escrow
 
 `withIncrementalEscrow(workers)` limits ordinary reclaim to the
 borrower and one peer at a time. Slow requests still serialize. Keep

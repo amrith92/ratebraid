@@ -29,9 +29,12 @@ They are not prerequisites for needing it.
 These are the admission contract and design objectives, not a claim of universally bounded latency or a fully proved Java implementation. Capacity guarantees rely on the configured rate/burst, trusted request context and valid, non-overlapping ownership. See [algorithm and guarantees](ALGORITHMIC_DESIGN.md)
 and [formal verification](FORMAL_VERIFICATION.md).
 
-![Ratebraid admission contract: safe all-or-none spending across independent budgets, predictable bounded state and isolated entitlements; source-build conservation, compilation and fencing.](assets/ratebraid-architecture.svg)
+![Ratebraid admission contract: safe all-or-none spending across independent budgets, predictable bounded state and isolated entitlements; optional staged storage and conservation.](assets/ratebraid-architecture.svg)
 
-**Version note:** Maven Central's latest published release is **1.0.0**. Features marked *source build* are merged on `main` after that release; build from a pinned source revision to use them. See [source-build features](SOURCE_BUILD.md).
+**Version 1.1.0 documentation.** [Publication status](https://central.sonatype.com/artifact/io.github.amrith92/ratebraid-api/1.1.0) · [Release notes](RELEASE_1_1.md) · [GitHub releases](https://github.com/amrith92/ratebraid/releases).
+
+The ordinary admission path remains the default. Choose new storage and
+accounting modes explicitly, using the [advanced admission guide](SOURCE_BUILD.md).
 
 ## Where it fits
 
@@ -51,13 +54,16 @@ served by an ordinary exact bucket.
 - [Policy reference](POLICY_REFERENCE.md) — matchers, independent key dimensions, partitions and validation.
 - [Spring Boot](SPRING_BOOT.md) — opt-in MVC auto-configuration and trusted request identity.
 - [Reference checkout gateway (source build)](REFERENCE_GATEWAY.md) — live HTTP example with a fenced owner, shadow/enforce modes and metrics.
-- [Source-build features](SOURCE_BUILD.md) — exact permit accounting, safe budget elimination and durable single-host ownership.
+- [Advanced admission modes](SOURCE_BUILD.md) — accounting, staged composition, storage selection, class reclamation and fenced ownership.
 - [Resilience4j](RESILIENCE4J.md) — outbound decorators, retries, circuit breakers and async handling.
 - [Production guide](PRODUCTION_GUIDE.md) — rollout, metrics, quota modes, failure handling and operations.
 - [Shared exact placement](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts) — configure staged burst-one storage and compare approval accuracy.
 - [Tuning guide](TUNING_GUIDE.md) — budget memory, conservative denials and admission overhead.
 
 ## Design and evidence
+
+- [Admission Bench](https://github.com/amrith92/admission-bench) — portable three-budget specification, sequential and concurrent conformance tests, and public trace replays; [results](https://github.com/amrith92/admission-bench/blob/main/RESULTS.md).
+- [1.1.0 release notes](RELEASE_1_1.md) — feature scope, compatibility, and demonstrated results.
 
 - [Benchmarks and visualizations](BENCHMARKS.md) — evidence for safety, composition, predictability and isolation.
 - [Algorithm and guarantees](ALGORITHMIC_DESIGN.md)

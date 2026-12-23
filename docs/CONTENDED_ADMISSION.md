@@ -8,7 +8,7 @@ and no contention-based rejection.
 
 For the current source tree's optional collapsed aggregate plans and facade
 spin control, see [conservation measurements](CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination).
-The ordinary 1.0.0 pinning path below remains the default.
+The ordinary pinning path below remains the default.
 
 ## Shared-budget fast path
 
@@ -34,6 +34,15 @@ The ordinary 1.0.0 pinning path below remains the default.
   The allocation snapshot and all debt preparation/commits remain inside it.
   Static and leased grants use the same rules as before. Generic sketch rebasing
   remains unchanged; no new lock-free or wait-free claim is made.
+
+## Standalone pinned bucket
+
+For a single known local budget, `Ratebraid.pinned(100, Duration.ofSeconds(1), 25, false)`
+constructs a shared standalone bucket with 100 permits per second, burst 25,
+and full start. It needs a whole-nanosecond refill interval. Share one instance
+per entitlement; zero from `checkNanos()` grants one permit. This is not an
+atomic multi-budget API: never chain independent pinned checks to implement
+composition. Use the compiled gate or a reusable admission batch instead.
 
 ## Admission lanes
 
