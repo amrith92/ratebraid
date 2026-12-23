@@ -111,3 +111,24 @@ integration charges every instruction in full against that ceiling.
 
 Run `./gradlew :exposure:check` as an unprivileged user. Tests start disposable
 PostgreSQL instances, including a database restart with retained data.
+
+### Bounded verification
+
+[Exposure.tla](../formal/exposure/Exposure.tla) explores three overlapping
+instructions with four budgets, one renewable grant and three ownership
+generations. It compares held and spent balances against the request history
+and checks the authorized ceiling and fencing. Each database transaction is
+one action. Rollback, recovery and identical retries are assumed to stutter.
+This checks the abstract transition system within these bounds. JDBC isolation
+and durability remain database assumptions tested separately.
+
+From `formal/exposure`, run the following with the TLA+ tools jar.
+
+```sh
+java -cp "$TLA_JAR" tlc2.TLC -config Exposure.cfg Exposure
+```
+
+The default configuration explores 516 distinct states. To exercise negative
+controls, change the value of `Fault` in a temporary copy of the configuration
+to `"partial"`, `"replay"` or `"unfenced"` and rerun with that copy.
+Each must violate `Safe`.

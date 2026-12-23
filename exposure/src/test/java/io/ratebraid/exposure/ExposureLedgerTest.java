@@ -201,6 +201,66 @@ class ExposureLedgerTest {
     }
 
     @Test
+    void rotatingIdentitiesStillConsumeTheSameAggregate() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            String payer = "payer." + i;
+            String recipient = "recipient." + i;
+            authority.provision(fence, payer, "paise", FIXED, 100);
+            authority.provision(fence, recipient, "paise", FIXED, 100);
+            var p = new Intent("tx." + i, "binding." + i, List.of(
+                    new Charge("count", "requests", 1), new Charge(payer, "paise", 30),
+                    new Charge(recipient, "paise", 30), new Charge("global", "paise", 30)));
+            if (i < 3) {
+                assertEquals(HELD, ledger.reserve(p));
+                ledger.commit(p);
+            } else {
+                assertEquals(DECLINED, ledger.reserve(p));
+                assertEquals(100, ledger.balance(payer).available());
+                assertEquals(100, ledger.balance(recipient).available());
+            }
+        }
+        assertEquals(90, ledger.balance("global").spent());
+        assertEquals(3, ledger.balance("count").spent());
+    }
+
+    @Test
+    void transferRacingCommitLeavesExactlyOneDebit() throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 8; i++) {
+                var p = payment("race." + i, 10);
+                Fence before = fence;
+                var previous = new ExposureLedger(worker, before);
+                assertEquals(HELD, previous.reserve(p));
+                var start = new CountDownLatch(1);
+                var attempt = pool.submit(() -> {
+                    start.await();
+                    try {
+                        return previous.commit(p);
+                    } catch (IllegalStateException stale) {
+                        assertEquals("stale owner", stale.getMessage());
+                        return HELD;
+                    }
+                });
+                var handoff = pool.submit(() -> {
+                    start.await();
+                    return authority.transfer(before, before.owner().equals("A") ? "B" : "A");
+                });
+                start.countDown();
+                fence = handoff.get();
+                var successor = new ExposureLedger(worker, fence);
+                assertEquals(attempt.get(), successor.status(p).orElseThrow());
+                assertThrows(IllegalStateException.class, () -> previous.commit(p));
+                assertEquals(COMMITTED, successor.commit(p));
+                assertEquals(10L * (i + 1), successor.balance("global").spent());
+                assertEquals(0, successor.balance("global").held());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void sqlFailureAfterFirstDebitRollsBackWholeReservation() throws Exception {
         String book = fence.book();
         try (var c = admin.getConnection(); var s = c.createStatement()) {
