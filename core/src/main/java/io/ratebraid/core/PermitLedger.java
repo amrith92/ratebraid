@@ -102,7 +102,8 @@ class PermitLedger {
         this.fine = rotate && arena != null ? arena.stripe() : null;
         this.observationNanos = observationWindow.toNanos();
         this.debt = fixed ? null : new double[depth][width];
-        this.rotating = rotate ? new RotatingOverflow(depth, width, fractional) : null;
+        int slices = arena instanceof IndexedOverflow.Arena index ? index.slices : 0;
+        this.rotating = rotate ? new RotatingOverflow(depth, width, fractional, slices) : null;
         this.fixedDebt = fixed && !rotate ? new long[depth][width] : null;
         this.fixedResidues = fractional && !rotate ? new int[depth][width] : null;
         this.salts = new long[depth];

@@ -157,6 +157,52 @@ defines matched single-key admitted/denied costs and two-budget trace replays
 with exact controls, Bucket4j and Resilience4j where applicable. Read its
 ownership, time, allocation and latency assumptions when running it.
 
+### Shared exact placement
+
+For staged burst-one accounts, [shared exact placement](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts)
+is the recommended compacting configuration. The [comparison and raw results](https://github.com/amrith92/ratebraid/tree/main/benchmarks/shared-contention)
+use [Admission Bench](https://github.com/amrith92/admission-bench/tree/5296537f6a41d61f8fe01a21942e348671736c72)
+with the [optimized source build](https://github.com/amrith92/ratebraid/commit/77fc834536c3ffe80fc180ab9fac1b00bcfb2687).
+Direct uses a retry reserve of eight entries per stripe. Shared uses the
+same private and shared pool sizes but borrows exact pages before using
+tags and has no retry reserve. The placement and reserve both differ.
+
+**Approval accuracy.** Four one-million-offer Twitter cache samples ran
+under two synthetic policies with five fresh placements each. Client IDs
+stand in for tenants and whole keys for accounts. Arrivals are evenly
+spaced in source order within each second. These traces contain no
+production admission decisions. Shared matched all 40 million reference
+decisions. Neither adapter made an unsafe grant in the replay matrix.
+
+| Median missed approvals per run | Direct retry | Shared |
+| --- | ---: | ---: |
+| Twitter 006 initial, 373,624 reference approvals | 6,990 | 0 |
+| Synthetic churn, 100,000 offers | 1,245 | 848 |
+| Synthetic returning, 100,000 offers | 31,699 | 23,765 |
+| Synthetic flash, hot route and scarce stock, each | 0 | 0 |
+
+Direct also missed 11 and one approval in two initial cluster 001 runs.
+A separate 17-million-offer comparison with identical salt sequences
+matched every decision digest before and after the optimization.
+
+**Contention.** All eight workers shared one tenant and one pinned
+service, with distinct accounts. Each burst offered 100,000 requests.
+Values are medians of ten closed-loop runs on a shared Linux VM with
+nine visible CPUs and OpenJDK 21. They include refusals and lock wait.
+
+| Build and adapter | Calls/s | p99 µs | p99.9 ms |
+| --- | ---: | ---: | ---: |
+| Earlier shared | 334,088 | 22.96 | 3.43 |
+| Optimized direct retry | 492,124 | 55.85 | 2.71 |
+| Optimized shared | 596,570 | 29.36 | 2.20 |
+
+Shared p99 rose in the mixed suite. In a separate 24-run hot-tenant
+test per build it fell from 32.40 to 13.78 µs. From scheduled arrival,
+shared churn p99 fell from 9.99 to 6.92 ms, while all four other synthetic
+cases had higher median p99. The host and the direct control varied.
+These runs support the storage choice for accuracy without establishing
+a general tail-latency advantage.
+
 ## Data, provenance and reproduction
 
 All charts are generated from checked-in CSVs, not illustrative or extrapolated

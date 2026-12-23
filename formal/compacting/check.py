@@ -9,8 +9,8 @@ def check(label,statement,want='unsat'):
  result=solve(script);print(label,result)
  assert result==want
 # Search for counterexamples. B buckets, a,b bucket ids, x,y logical blocks,
-# H head. Every reachable directory uses one power of two in [32,65536].
-check('directory_range','(and (<= 32 B 65536) (<= 0 a) (< a B) (= p (+ B (* 8 a) (mod x 8))) (or (< p B) (>= p (* 9 B)) (> p 2147483647)))')
+# H head. Every reachable directory uses one power of two in [1,65536].
+check('directory_range','(and (<= 1 B 65536) (<= 0 a) (< a B) (= p (+ B (* 8 a) (mod x 8))) (or (< p B) (>= p (* 9 B)) (> p 2147483647)))')
 check('directory_injective','(and (<= 0 x 7) (<= 0 y 7) (or (distinct x y) (distinct a b)) (= (+ (* 8 a) (mod (+ H x) 8)) (+ (* 8 b) (mod (+ H y) 8))))')
 check('physical','(and (<= 1 a b 33554432) (<= 0 x 15) (= p (+ (* 16 (- a 1)) x)) (or (< p 0) (>= p (* 16 b)) (> (+ p 1) 2147483647) (>= (div p 4) (* 4 b))))')
 check('distinct_blocks','(and (distinct a b) (<= 0 x 15) (<= 0 y 15) (= (+ (* 16 a) x) (+ (* 16 b) y)))')
@@ -107,3 +107,17 @@ pre="""(and (<= 0 O B) (>= R 0) (= U (ite (> (+ O R) B) B (+ O R)))
 check('joined_conservation',f'(and {pre} (or (< V 0) (> (+ V J) (+ O R)) (> V B) (and (= J 1) (or (> D t) (> H t) (< (- a D) p) (< (- b H) m)))))')
 check('joined_atomic',f'(and {pre} (not (or (and (= J 0) (= V U) (= a D) (= b H)) (and (= J 1) (= V (- U 1)) (= a (+ t p)) (= b (+ t m))))))')
 check('broken_debit',f'(and {pre} (= J 0) (> U 0) (distinct (- U 1) V))','sat')
+# For every lane with integer deadline a and fractional residue f, L is a
+# lower bound on its whole deadline (in the current origin). A newly stored
+# deadline b can be earlier. Renewing a tag takes max, deleting a subset
+# preserves the bound, and changing origin resets the bound to zero.
+check('floor_insert', '''(and (<= 0 L a) (<= 0 b)
+ (= x (* 524288 (div (ite (< L b) L b) 524288))) (or (> x a) (> x b)))''')
+check('floor_first_or_rescan', '(and (<= 0 b a) (> (* 524288 (div b 524288)) a))')
+check('floor_renew', '(and (<= 0 L a) (> L (ite (> a b) a b)))')
+check('floor_reset', '(and (<= 0 a) (> 0 (ite (< a x) 0 (- a x))))')
+live_floor = '(and (<= 0 L a) (<= 0 f 999999999) (<= 0 g 999999999) (<= 0 t))'
+expired_lane = '(<= (+ (* a 1000000000) f) (+ (* t 1000000000) g))'
+check('floor_skip', f'(and {live_floor} (< t L) {expired_lane})')
+check('broken_skip_equality', f'(and {live_floor} (<= t L) {expired_lane})', 'sat')
+check('broken_retain_on_insert', '(and (<= 0 b t) (< t L) (<= L a))', 'sat')

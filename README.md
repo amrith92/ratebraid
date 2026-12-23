@@ -45,6 +45,12 @@ explains the merged opt-in conservation ledger, safe budget elimination, durable
 single-host ownership fence and reference gateway. These features are not in the
 published 1.0.0 artifacts. Released defaults are unchanged.
 
+For burst-one accounts using staged compacting storage, start with
+[shared exact placement](docs/COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts).
+`withCompactingTagIndex(slots)` lets accounts borrow exact pages before
+using tags. It matched all 40 million Twitter replay decisions under the
+tested budgets. [See the synthetic misses and contention results](docs/BENCHMARKS.md#shared-exact-placement).
+
 ## Where Ratebraid fits
 
 Choose Ratebraid for the admission semantics a workload needs, not a minimum identity count.
