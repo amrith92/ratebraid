@@ -19,6 +19,7 @@ import java.security.KeyPairGenerator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,9 +71,22 @@ class AdaptiveReplayTest {
             case "skew" -> 36;
             case "reverse" -> window < 6 ? 36 : 4;
             case "swing" -> window % 2 == 0 ? 38 : 2;
+            case "burst" -> window < 5 ? 36 : window == 5 ? 120 : 0;
+            case "trap" -> window < 5 ? 36 : window == 5 ? 0 : 5;
             case "jitter" -> 2 * (1 + new java.util.SplittableRandom(907L * trial + window).nextInt(19));
             default -> throw new IllegalArgumentException(profile);
         };
+    }
+
+    // A spike hits the depleted receiver or the recent donor before the next delayed ticket arrives.
+    private static int width(String profile, int window) {
+        if (window >= 5 && profile.equals("burst")) {
+            return window == 5 ? 120 : 20;
+        }
+        if (window >= 5 && profile.equals("trap")) {
+            return window == 5 ? 180 : 5;
+        }
+        return WIDTH;
     }
 
     private static final class Stats {
@@ -116,14 +130,17 @@ class AdaptiveReplayTest {
         private final WeightedEscrow[] shards;
         private final KeyPair[] keys;
         private final boolean delayed;
+        private final DelayBound policy;
         private final DemandBalancer.Sample[] previous = new DemandBalancer.Sample[2];
         private final List<Ticket> pending = new ArrayList<>();
         private int transfers;
 
-        Controller(WeightedEscrow[] shards, KeyPair[] keys, boolean delayed) {
+        Controller(WeightedEscrow[] shards, KeyPair[] keys, String mode) {
             this.shards = shards;
             this.keys = keys;
-            this.delayed = delayed;
+            delayed = mode.equals("lag") || mode.equals("boundedLag");
+            policy = mode.startsWith("bounded")
+                    ? new DelayBound(delayed ? 1 : 0, Map.of("tokens", 48L, "work", 5L, "bill", 10L)) : null;
         }
 
         void tick(int round) throws Exception {
@@ -135,8 +152,8 @@ class AdaptiveReplayTest {
             var b = shards[1].sample(round, previous[1]);
             previous[0] = a;
             previous[1] = b;
-            shards[0].redistribute(a, b, keys[0].getPrivate()).ifPresent(pending::add);
-            shards[1].redistribute(b, a, keys[1].getPrivate()).ifPresent(pending::add);
+            shards[0].redistribute(a, b, keys[0].getPrivate(), policy).ifPresent(pending::add);
+            shards[1].redistribute(b, a, keys[1].getPrivate(), policy).ifPresent(pending::add);
             transfers += pending.size();
             if (!delayed) {
                 for (Ticket t : pending) {
@@ -154,15 +171,17 @@ class AdaptiveReplayTest {
         Stats x = new Stats();
         Stats y = new Stats();
         int offset = 0;
+        int other = 0;
         long overhead = 0;
         long maxTick = 0;
         long start = System.nanoTime();
         for (int window = 0; window < WINDOWS; window++) {
             int n = leftCount(profile, window, trial);
-            int other = window * WIDTH - offset;
+            int count = width(profile, window) - n;
             var first = left.subList(offset, offset + n);
-            var second = right.subList(other, other + WIDTH - n);
+            var second = right.subList(other, other + count);
             offset += n;
+            other += count;
             var go = new CountDownLatch(1);
             var one = threads.submit(() -> {
                 x.execute(a, first, go);
@@ -175,7 +194,7 @@ class AdaptiveReplayTest {
             go.countDown();
             one.get();
             two.get();
-            if (mode.equals("online") || mode.equals("lag")) {
+            if (control != null && !mode.equals("static") && window + 1 < WINDOWS) {
                 long before = System.nanoTime();
                 control.tick(window + 1);
                 long duration = System.nanoTime() - before;
@@ -233,7 +252,7 @@ class AdaptiveReplayTest {
         var second = WeightedEscrow.initialize(b, plan, 1, "b");
         try (var x = WeightedEscrow.open(a, plan, 0, first);
              var y = WeightedEscrow.open(b, plan, 1, second)) {
-            var controller = new Controller(new WeightedEscrow[]{x, y}, keys, mode.equals("lag"));
+            var controller = new Controller(new WeightedEscrow[]{x, y}, keys, mode);
             measure(threads, trial, profile, mode, plan, new Client(x::reserve, x::settle),
                     new Client(y::reserve, y::settle), controller, null);
         }
@@ -254,9 +273,10 @@ class AdaptiveReplayTest {
                      var c = pool.getConnection(); var s = c.createStatement()) {
                     s.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
-                var modes = List.of("postgres", "static", "online", "lag");
+                var modes = List.of("postgres", "static", "online", "lag", "bounded", "boundedLag");
                 for (int trial = 0; trial <= 5; trial++) {
-                    for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter")) {
+                    for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
+                            "burst", "trap")) {
                         for (int i = 0; i < modes.size(); i++) {
                             compare(directory, pool, keys, threads, trial, profile,
                                     modes.get((i + trial) % modes.size()));

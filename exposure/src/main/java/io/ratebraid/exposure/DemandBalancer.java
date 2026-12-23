@@ -98,6 +98,10 @@ public final class DemandBalancer {
 
     /** Pair samples from the same interval. A proposal conveys no spending authority. */
     public static Optional<Transfer> propose(Sample donor, Sample peer) {
+        return propose(donor, peer, null);
+    }
+
+    static Optional<Transfer> propose(Sample donor, Sample peer, DelayBound policy) {
         if (!donor.deployment().equals(peer.deployment()) || donor.round() != peer.round()
                 || donor.shard() == peer.shard() || !donor.meters().keySet().equals(peer.meters().keySet())) {
             throw new IllegalArgumentException("incompatible samples");
@@ -111,14 +115,17 @@ public final class DemandBalancer {
                 throw new IllegalArgumentException("unit mismatch");
             }
             // A change of direction can leave both sides continually funding yesterday's hot shard.
-            // Wait one observation on a reversal. Stable or tied demand needs no extra delay.
+            // With delay, another wait can lose a window. For immediate bounded moves suppress
+            // exactly cancelling reversals only. The original controller waits on any reversal.
             Meter before = donor.previous().get(budget);
             Meter there = peer.previous().get(budget);
-            if (before != null && there != null && Long.compare(before.demand(), there.demand())
-                    * Long.compare(local.demand(), remote.demand()) < 0) {
+            boolean reversed = before != null && there != null && Long.compare(before.demand(), there.demand())
+                    * Long.compare(local.demand(), remote.demand()) < 0;
+            if (reversed && (policy == null || (policy.delayWindows() == 0
+                    && before.demand() - there.demand() == remote.demand() - local.demand()))) {
                 continue;
             }
-            long amount = donation(local, remote);
+            long amount = policy == null ? donation(local, remote) : policy.donation(budget, local, remote);
             if (amount > 0) {
                 charges.add(new Charge(budget, local.unit(), amount));
             }

@@ -208,21 +208,28 @@ public final class WeightedEscrow implements AutoCloseable {
 
     /** Debit the complete vector and persist the outbox before signing. Retry with the identical transfer. */
     public Ticket send(Transfer t, PrivateKey key) throws SQLException, GeneralSecurityException {
-        return export(t, key, null).orElseThrow();
+        return export(t, key, null, null).orElseThrow();
     }
 
     /** Background only. The transport delivers returned tickets asynchronously. */
     public Optional<Ticket> redistribute(DemandBalancer.Sample own, DemandBalancer.Sample peer, PrivateKey key)
             throws SQLException, GeneralSecurityException {
+        return redistribute(own, peer, key, null);
+    }
+
+    /** Opt into a maximum-weight and delay-aware placement policy. Admission remains entirely local. */
+    public Optional<Ticket> redistribute(DemandBalancer.Sample own, DemandBalancer.Sample peer, PrivateKey key,
+                                         DelayBound policy) throws SQLException, GeneralSecurityException {
         if (!own.fence().equals(fence) || own.shard() != shard || !plan.book(0).equals(own.deployment())
                 || !plan.book(peer.shard()).equals(peer.fence().book())) {
             throw new IllegalArgumentException("wrong sample owner");
         }
-        Optional<Transfer> proposed = DemandBalancer.propose(own, peer);
-        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own);
+        Optional<Transfer> proposed = DemandBalancer.propose(own, peer, policy);
+        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own, policy);
     }
 
-    private Optional<Ticket> export(Transfer t, PrivateKey key, DemandBalancer.Sample sample)
+    private Optional<Ticket> export(Transfer t, PrivateKey key, DemandBalancer.Sample sample,
+                                    DelayBound policy)
             throws SQLException, GeneralSecurityException {
         if (shard != t.from()) {
             throw new IllegalArgumentException("wrong sender");
@@ -239,7 +246,9 @@ public final class WeightedEscrow implements AutoCloseable {
                 }
                 for (Charge charge : t.charges()) {
                     long free = ExposureLedger.balance(c, fence.book(), charge.budget()).available();
-                    if (free - charge.amount() < sample.meters().get(charge.budget()).peak()) {
+                    var meter = sample.meters().get(charge.budget());
+                    long floor = policy == null ? meter.peak() : policy.floor(charge.budget(), meter);
+                    if (free - charge.amount() < floor) {
                         return false;
                     }
                 }
