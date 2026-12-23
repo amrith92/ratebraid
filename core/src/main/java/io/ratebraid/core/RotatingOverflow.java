@@ -34,7 +34,9 @@ final class RotatingOverflow {
         } else {
             ring = new Bank[slices + 1];
             int size = Math.toIntExact(Math.max(1, 2 * words / ring.length));
-            for (int i = 0; i < ring.length; i++) ring[i] = new Bank(size);
+            for (int i = 0; i < ring.length; i++) {
+                ring[i] = new Bank(size);
+            }
             current = ring[0];
         }
     }
@@ -53,8 +55,12 @@ final class RotatingOverflow {
             for (int n = 1; n < ring.length; n++) {
                 i = i == 0 ? ring.length - 1 : i - 1;
                 Bank bank = ring[i];
-                if (!bank.live(now, part)) break;
-                if (bank.contains(hash)) return bank;
+                if (!bank.live(now, part)) {
+                    break;
+                }
+                if (bank.contains(hash)) {
+                    return bank;
+                }
             }
             return null;
         }
@@ -96,7 +102,9 @@ final class RotatingOverflow {
             current.rebase(origin);
             previous.rebase(origin);
         } else {
-            for (Bank bank : ring) bank.rebase(origin);
+            for (Bank bank : ring) {
+                bank.rebase(origin);
+            }
         }
         if (rotateAt < origin) {
             rotatePart = 0;

@@ -1,9 +1,11 @@
 package io.ratebraid.core;
 
 import io.ratebraid.core.policy.LimitPolicy;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.SplittableRandom;
-import org.junit.jupiter.api.Test;
+
 import static io.ratebraid.core.FixedPointQuota.ONE;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,16 +33,16 @@ class SizedOverflowTest {
             long width = ONE / s;
             for (int i = 0; i < 64; ++i) {
                 long t = i * width;
-                banks.spill(2L*i, t, 9);
-                banks.spill(2L*i+1, t+width, 8);
+                banks.spill(2L * i, t, 9);
+                banks.spill(2L * i + 1, t + width, 8);
                 // All live grants must have a matching deadline at least their own.
-                for (int j = Math.max(0, i-s+1); j <= i; j++) {
-                    var hit = banks.match(2L*j, t+width, 8);
+                for (int j = Math.max(0, i - s + 1); j <= i; j++) {
+                    var hit = banks.match(2L * j, t + width, 8);
                     assertNotNull(hit);
-                    assertFalse(LifecycleExactTier.less(hit.deadline(), hit.residue(), j*width+ONE, 9));
+                    assertFalse(LifecycleExactTier.less(hit.deadline(), hit.residue(), j * width + ONE, 9));
                 }
             }
-            banks.rebase(64*width+ONE);
+            banks.rebase(64 * width + ONE);
             assertNotNull(banks.match(127, 0, 7));
             assertNull(banks.match(127, 0, 8));
             banks.spill(128, 0, 9);
@@ -52,12 +54,12 @@ class SizedOverflowTest {
     @Test void earlierGroupStopsAccumulatingLaterDeadlines() {
         var banks = new RotatingOverflow(4, 64, false, 4);
         banks.spill(1, 0, 0);
-        banks.spill(2, ONE/4-1, 0);
+        banks.spill(2, ONE / 4 - 1, 0);
         // Observe the old bank directly. A real lookup may also match the new one by alias.
-        var old = banks.match(1, ONE/4-1, 0);
-        banks.spill(3, ONE/4, 0);
-        assertEquals(ONE+ONE/4-1, old.deadline());
-        assertEquals(ONE+ONE/4, banks.match(3, ONE, 0).deadline());
+        var old = banks.match(1, ONE / 4 - 1, 0);
+        banks.spill(3, ONE / 4, 0);
+        assertEquals(ONE + ONE / 4 - 1, old.deadline());
+        assertEquals(ONE + ONE / 4, banks.match(3, ONE, 0).deadline());
     }
 
     @Test void jointGrantsRespectAllBudgetsEvenWhenAlmostEverythingSpills() {
@@ -65,9 +67,15 @@ class SizedOverflowTest {
             var builder = RatebraidLimiter.builder().withPolicies(List.of()).withMaxPolicies(3)
                     .withSketch(4, 32).withShardCapacity(16).withSegmentedExactMemory(4, 4, 4)
                     .withStagedAdmission(1, 1000).withSizedOverflow(4);
-            if (mode == 0) builder.withCompactingTagIndex(16, false);
-            if (mode == 1) builder.withRetryAwareTagIndex(16, 8);
-            if (mode == 2) builder.withOptimizedRetryAwareTagIndex(16, 8);
+            if (mode == 0) {
+                builder.withCompactingTagIndex(16, false);
+            }
+            if (mode == 1) {
+                builder.withRetryAwareTagIndex(16, 8);
+            }
+            if (mode == 2) {
+                builder.withOptimizedRetryAwareTagIndex(16, 8);
+            }
             var limiter = builder.build();
             var root = limiter.bindPinned(new LimitPolicy("root", 500, 20, 60), 1);
             var tenant = limiter.bind(new LimitPolicy("tenant", 10, 1, 60));
@@ -81,10 +89,10 @@ class SizedOverflowTest {
                 now += rand.nextInt(500000);
                 int x = rand.nextInt(a.length), y = rand.nextInt(u.length);
                 batch.add(root, 1);
-                batch.add(tenant, y+1);
-                batch.add(account, x+1);
+                batch.add(tenant, y + 1);
+                batch.add(account, x + 1);
                 if (batch.checkNanos(now) == 0) {
-                    assertTrue(now >= a[x] && now >= u[y] && now + 19*2000000L >= service);
+                    assertTrue(now >= a[x] && now >= u[y] && now + 19 * 2000000L >= service);
                     service = Math.max(now, service) + 2000000;
                     a[x] = now + 400000000;
                     u[y] = now + 100000000;
