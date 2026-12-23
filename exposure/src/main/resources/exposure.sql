@@ -42,7 +42,13 @@ CREATE TABLE rb_charge (
     budget_id varchar(128),
     unit varchar(128) NOT NULL,
     amount bigint NOT NULL CHECK (amount > 0),
+    actual bigint CHECK (actual >= 0 AND actual <= amount),
     PRIMARY KEY (book_id, request_id, budget_id),
     FOREIGN KEY (book_id, request_id) REFERENCES rb_request,
     FOREIGN KEY (book_id, budget_id) REFERENCES rb_budget
+);
+
+CREATE TABLE rb_donation (
+    destination integer PRIMARY KEY,
+    last_round bigint NOT NULL CHECK (last_round > 0)
 );

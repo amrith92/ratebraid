@@ -55,6 +55,17 @@ public final class ExposureLedger {
         }
     }
 
+    /** Final metered use. Every reserved coordinate must be supplied, including explicit zeros. */
+    public record Usage(String budget, String unit, long amount) {
+        public Usage {
+            id(budget);
+            id(unit);
+            if (amount < 0) {
+                throw new IllegalArgumentException("negative usage");
+            }
+        }
+    }
+
     public record Balance(String unit, boolean renewable, long authorized, long held, long spent) {
         public long available() {
             return authorized - spent - held;
@@ -144,25 +155,69 @@ public final class ExposureLedger {
 
     /** Irreversibly consume the hold. A repeat commit succeeds without a new debit. */
     public Outcome commit(Intent intent) throws SQLException {
-        return finish(intent, Outcome.COMMITTED);
+        return settle(intent, intent.charges().stream()
+                .map(c -> new Usage(c.budget(), c.unit(), c.amount())).toList());
+    }
+
+    /** Commit measured costs exactly once and free the unused portion of each hold. */
+    public Outcome settle(Intent intent, List<Usage> actual) throws SQLException {
+        var usage = actual.stream().sorted(Comparator.comparing(Usage::budget)).toList();
+        if (intent.charges().size() != usage.size()) {
+            throw new IllegalArgumentException("incomplete settlement");
+        }
+        for (int i = 0; i < usage.size(); i++) {
+            Charge limit = intent.charges().get(i);
+            Usage cost = usage.get(i);
+            if (!limit.budget().equals(cost.budget()) || !limit.unit().equals(cost.unit())
+                    || cost.amount() > limit.amount()) {
+                throw new IllegalArgumentException("settlement outside reserved vector");
+            }
+        }
+        return finish(intent, Outcome.COMMITTED, usage);
+    }
+
+    /** Recover the exact committed vector following an ambiguous acknowledgement. */
+    public Optional<List<Usage>> settled(Intent intent) throws SQLException {
+        return fenced(source, fence, c -> status(c, intent).orElse(null) == Outcome.COMMITTED
+                ? Optional.of(receipt(c, intent)) : Optional.empty());
+    }
+
+    private List<Usage> receipt(Connection c, Intent intent) throws SQLException {
+        var rows = query(c, "SELECT budget_id,unit,actual FROM rb_charge WHERE book_id=? AND request_id=?", r -> {
+            long amount = r.getLong(3);
+            if (r.wasNull()) {
+                throw new SQLException("missing settlement receipt");
+            }
+            return new Usage(r.getString(1), r.getString(2), amount);
+        }, fence.book(), intent.request());
+        rows.sort(Comparator.comparing(Usage::budget));
+        return List.copyOf(rows);
     }
 
     /** Only after independently confirming that the instruction cannot execute. */
     public Outcome release(Intent intent) throws SQLException {
-        return finish(intent, Outcome.RELEASED);
+        return finish(intent, Outcome.RELEASED, List.of());
     }
 
-    private Outcome finish(Intent intent, Outcome target) throws SQLException {
+    private Outcome finish(Intent intent, Outcome target, List<Usage> usage) throws SQLException {
         return fenced(source, fence, c -> {
             Outcome current = status(c, intent).orElseThrow(() -> new IllegalStateException("unknown request"));
             if (current == target) {
+                if (target == Outcome.COMMITTED && !receipt(c, intent).equals(usage)) {
+                    throw new IllegalArgumentException("conflicting settlement replay");
+                }
                 return current;
             }
             if (current != Outcome.HELD) {
                 throw new IllegalStateException("cannot change terminal outcome");
             }
-            for (Charge charge : intent.charges()) {
-                long spent = target == Outcome.COMMITTED ? charge.amount() : 0L;
+            for (int i = 0; i < intent.charges().size(); i++) {
+                Charge charge = intent.charges().get(i);
+                long spent = target == Outcome.COMMITTED ? usage.get(i).amount() : 0L;
+                if (target == Outcome.COMMITTED) {
+                    change(c, "UPDATE rb_charge SET actual=? WHERE book_id=? AND request_id=? AND budget_id=?",
+                            spent, fence.book(), intent.request(), charge.budget());
+                }
                 change(c, "UPDATE rb_budget SET held=held-?, spent=spent+? WHERE book_id=? AND budget_id=?",
                         charge.amount(), spent, fence.book(), charge.budget());
             }

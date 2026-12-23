@@ -4,6 +4,7 @@ import io.ratebraid.exposure.EscrowPlan.Budget;
 import io.ratebraid.exposure.ExposureLedger.Charge;
 import io.ratebraid.exposure.ExposureLedger.Fence;
 import io.ratebraid.exposure.ExposureLedger.Intent;
+import io.ratebraid.exposure.ExposureLedger.Usage;
 import io.ratebraid.exposure.WeightedEscrow.Ticket;
 import io.ratebraid.exposure.WeightedEscrow.Transfer;
 import org.junit.jupiter.api.BeforeEach;
@@ -176,5 +177,66 @@ class WeightedEscrowTest {
         assertThrows(IllegalArgumentException.class, () -> new Transfer(0, 0, "self", costs(1)));
         assertThrows(IllegalArgumentException.class, () ->
                 new EscrowPlan("fleet", List.of(left.getPublic(), left.getPublic()), plan.budgets()));
+    }
+
+    @Test
+    void refundCanMoveAndSurvivesHandoffAndDelayedDelivery() throws Exception {
+        var job = request(0, 50);
+        var usage = List.of(new Usage("bill", "paise", 9), new Usage("gpu", "work", 2),
+                new Usage("tokens", "token", 45));
+        Ticket ticket;
+        Fence next;
+        try (var hot = WeightedEscrow.open(a, plan, 0, first);
+             var cold = WeightedEscrow.open(b, plan, 1, second)) {
+            assertEquals(HELD, hot.reserve(job));
+            assertEquals(COMMITTED, hot.settle(job, usage));
+            assertEquals(COMMITTED, hot.reserve(job));
+            var x = hot.sample(1, null);
+            var y = cold.sample(1, null);
+            assertEquals(45, x.meters().get("tokens").demand());
+            assertEquals(0, hot.sample(2, x).meters().get("tokens").demand());
+            assertThrows(IllegalArgumentException.class, () -> DemandBalancer.propose(x, cold.sample(2, null)));
+            assertTrue(hot.redistribute(x, y, left.getPrivate()).isEmpty());
+            ticket = cold.redistribute(y, x, right.getPrivate()).orElseThrow();
+            assertTrue(cold.redistribute(y, x, right.getPrivate()).isEmpty());
+            assertEquals(6, hot.balance("tokens").available());
+            assertEquals(0, cold.balance("tokens").available());
+            next = hot.handoff("new");
+            assertThrows(IllegalStateException.class, () -> hot.settle(job, usage));
+        }
+        try (var successor = WeightedEscrow.open(a, plan, 0, next)) {
+            assertEquals(usage, successor.settled(job).orElseThrow());
+            assertEquals(COMMITTED, successor.settle(job, usage));
+            assertThrows(IllegalArgumentException.class, () -> successor.commit(job));
+            assertTrue(successor.receive(ticket));
+            assertFalse(successor.receive(ticket));
+            assertEquals(56, successor.balance("tokens").available());
+        }
+    }
+
+    @Test
+    void staleAdviceCannotSpendHeldRights() throws Exception {
+        try (var hot = WeightedEscrow.open(a, plan, 0, first);
+             var cold = WeightedEscrow.open(b, plan, 1, second)) {
+            var p = request(0, 60);
+            assertEquals(DECLINED, hot.reserve(p));
+            var x = hot.sample(1, null);
+            var y = cold.sample(1, null);
+            assertEquals(60, x.meters().get("tokens").demand());
+            assertTrue(DemandBalancer.propose(y, x).isPresent());
+            assertEquals(HELD, cold.reserve(request(1, 50)));
+            assertTrue(cold.redistribute(y, x, right.getPrivate()).isEmpty());
+            assertTrue(cold.outbox(null, 10).isEmpty());
+            assertEquals(50, cold.balance("tokens").held());
+        }
+    }
+
+    @Test
+    void billionScaleSignalsCannotWrapOrCreateFreeRights() {
+        var idle = new DemandBalancer.Meter("units", Long.MAX_VALUE, 0, 1);
+        var hot = new DemandBalancer.Meter("units", 0, Long.MAX_VALUE, 3);
+        assertEquals(Long.MAX_VALUE - 1, DemandBalancer.donation(idle, hot));
+        assertEquals(Long.MAX_VALUE, hot.plus(123, 4).demand());
+        assertEquals(0, DemandBalancer.donation(hot, idle));
     }
 }

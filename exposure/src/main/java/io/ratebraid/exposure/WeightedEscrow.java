@@ -5,6 +5,7 @@ import io.ratebraid.exposure.ExposureLedger.Charge;
 import io.ratebraid.exposure.ExposureLedger.Fence;
 import io.ratebraid.exposure.ExposureLedger.Intent;
 import io.ratebraid.exposure.ExposureLedger.Outcome;
+import io.ratebraid.exposure.ExposureLedger.Usage;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -121,6 +122,19 @@ public final class WeightedEscrow implements AutoCloseable {
         return ledger.commit(home(intent));
     }
 
+    public Outcome settle(Intent intent, List<Usage> actual) throws SQLException {
+        return ledger.settle(home(intent), actual);
+    }
+
+    public Optional<List<Usage>> settled(Intent intent) throws SQLException {
+        return ledger.settled(home(intent));
+    }
+
+    /** Sample unique local demand since the preceding sample, without contacting peers. */
+    public DemandBalancer.Sample sample(long round, DemandBalancer.Sample prior) throws SQLException {
+        return fenced(store, fence, c -> DemandBalancer.read(c, plan, shard, fence, round, prior));
+    }
+
     public Outcome release(Intent intent) throws SQLException {
         return ledger.release(home(intent));
     }
@@ -194,17 +208,55 @@ public final class WeightedEscrow implements AutoCloseable {
 
     /** Debit the complete vector and persist the outbox before signing. Retry with the identical transfer. */
     public Ticket send(Transfer t, PrivateKey key) throws SQLException, GeneralSecurityException {
+        return export(t, key, null).orElseThrow();
+    }
+
+    /** Background only. The transport delivers returned tickets asynchronously. */
+    public Optional<Ticket> redistribute(DemandBalancer.Sample own, DemandBalancer.Sample peer, PrivateKey key)
+            throws SQLException, GeneralSecurityException {
+        if (!own.fence().equals(fence) || own.shard() != shard || !plan.book(0).equals(own.deployment())
+                || !plan.book(peer.shard()).equals(peer.fence().book())) {
+            throw new IllegalArgumentException("wrong sample owner");
+        }
+        Optional<Transfer> proposed = DemandBalancer.propose(own, peer);
+        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own);
+    }
+
+    private Optional<Ticket> export(Transfer t, PrivateKey key, DemandBalancer.Sample sample)
+            throws SQLException, GeneralSecurityException {
         if (shard != t.from()) {
             throw new IllegalArgumentException("wrong sender");
         }
         byte[] bytes = payload(t);
         Signature signer = Signature.getInstance("Ed25519");
         signer.initSign(key);
-        fenced(store, fence, c -> move(c, t, false));
+        boolean ready = fenced(store, fence, c -> {
+            if (sample != null) {
+                var previous = query(c, "SELECT last_round FROM rb_donation WHERE destination=?",
+                        row -> row.getLong(1), t.to());
+                if (!previous.isEmpty() && previous.get(0) >= sample.round()) {
+                    return false;
+                }
+                for (Charge charge : t.charges()) {
+                    long free = ExposureLedger.balance(c, fence.book(), charge.budget()).available();
+                    if (free - charge.amount() < sample.meters().get(charge.budget()).peak()) {
+                        return false;
+                    }
+                }
+                change(c, "INSERT INTO rb_donation(destination,last_round) VALUES(?,?) "
+                        + "ON CONFLICT(destination) DO UPDATE SET last_round=excluded.last_round",
+                        t.to(), sample.round());
+            }
+            move(c, t, false);
+            return true;
+        });
+        if (!ready) {
+            return Optional.empty();
+        }
         signer.update(bytes);
         Ticket ticket = new Ticket(t, Base64.getEncoder().encodeToString(signer.sign()));
         verify(ticket);
-        return ticket;
+        return Optional.of(ticket);
     }
 
     /** Signed transfers stay valid across handoffs. A duplicate never returns additional credit. */

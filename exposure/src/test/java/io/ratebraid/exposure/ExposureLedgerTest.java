@@ -4,6 +4,7 @@ import io.ratebraid.exposure.ExposureLedger.Charge;
 import io.ratebraid.exposure.ExposureLedger.Fence;
 import io.ratebraid.exposure.ExposureLedger.Intent;
 import io.ratebraid.exposure.ExposureLedger.Outcome;
+import io.ratebraid.exposure.ExposureLedger.Usage;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -302,5 +303,54 @@ class ExposureLedgerTest {
             assertEquals(COMMITTED, reopened.commit(p));
             assertEquals(1, reopened.balance("cash").available());
         }
+    }
+
+    @Test
+    void actualUsageIsExactCompleteAndIdempotent() throws Exception {
+        Intent p = payment("meter", 90);
+        var count = new Usage("count", "requests", 1);
+        var zero = new Usage("account", "paise", 0);
+        var global = new Usage("global", "paise", 30);
+        assertEquals(HELD, ledger.reserve(p));
+        assertThrows(IllegalArgumentException.class, () -> new Usage("count", "requests", -1));
+        assertThrows(IllegalArgumentException.class, () -> ledger.settle(p, List.of(count, zero)));
+        assertThrows(IllegalArgumentException.class, () -> ledger.settle(p, List.of(count, count, global)));
+        assertThrows(IllegalArgumentException.class, () ->
+                ledger.settle(p, List.of(count, zero, new Usage("global", "tokens", 30))));
+        assertThrows(IllegalArgumentException.class, () ->
+                ledger.settle(p, List.of(count, zero, new Usage("global", "paise", 91))));
+        assertTrue(ledger.settled(p).isEmpty());
+        assertEquals(90, ledger.balance("account").held());
+        assertEquals(COMMITTED, ledger.settle(p, List.of(global, count, zero)));
+        assertEquals(COMMITTED, ledger.settle(p, List.of(zero, count, global)));
+        assertEquals(List.of(zero, count, global), ledger.settled(p).orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> ledger.commit(p));
+        assertThrows(IllegalStateException.class, () -> ledger.release(p));
+        assertEquals(200, ledger.balance("account").available());
+        assertEquals(70, ledger.balance("global").available());
+        assertEquals(1, ledger.balance("count").spent());
+    }
+
+    @Test
+    void settlementFaultRollsBackReceiptAndRefund() throws Exception {
+        var p = payment("fault", 70);
+        var costs = List.of(new Usage("account", "paise", 10), new Usage("count", "requests", 0),
+                new Usage("global", "paise", 12));
+        ledger.reserve(p);
+        try (var c = admin.getConnection(); var s = c.createStatement()) {
+            s.execute("ALTER TABLE rb_charge ADD CONSTRAINT settle_fault CHECK (book_id <> '" + fence.book()
+                    + "' OR budget_id <> 'global' OR actual IS NULL)");
+            try {
+                assertThrows(SQLException.class, () -> ledger.settle(p, costs));
+                assertEquals(HELD, ledger.status(p).orElseThrow());
+                assertTrue(ledger.settled(p).isEmpty());
+                assertEquals(70, ledger.balance("account").held());
+                assertEquals(0, ledger.balance("account").spent());
+                assertEquals(1, ledger.balance("count").held());
+            } finally {
+                s.execute("ALTER TABLE rb_charge DROP CONSTRAINT settle_fault");
+            }
+        }
+        assertEquals(COMMITTED, ledger.settle(p, costs));
     }
 }
