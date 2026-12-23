@@ -1,5 +1,10 @@
 # Ratebraid tuning
 
+For burst-one accounts with high churn, start with
+[shared exact placement and compare direct storage](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts).
+The same guide covers optional directory sizing and expiry windows.
+
+
 Tune for predictable resource consumption while preserving the configured
 capacity contract. Start with the set of independent budgets, their rates and
 bursts, and their ownership. Then set a memory budget and measure conservative

@@ -7,6 +7,56 @@ when they fit, or consider [quotient storage](QUOTIENT_STORAGE.md) when
 identities must be recoverable. A tag collision can delay an eligible
 request. This option is unsuitable if every eligible request must pass.
 
+## Choosing storage for returning accounts
+
+For a workload with a few thousand simultaneous one-second account debts,
+prefer shared exact placement when matching approvals is the priority.
+A starting configuration for Admission Bench is
+
+```java
+var limiter = RatebraidLimiter.builder()
+        .withPolicies(List.of()).withMaxPolicies(3)
+        .withShardCapacity(16_384).withSketch(4, 4_096)
+        .withSegmentedExactMemory(8_192, 2_048, 16)
+        .withCompactingTagIndex(16_384, false)
+        .withStagedAdmission(1, 1_000).build();
+```
+
+False means that eligible accounts can borrow shared exact pages before
+they reach the tags. This matched all four Twitter samples under both
+policies across five runs. The direct retry reserve missed a median of
+7,049 reference approvals on cluster 006 under the initial policy.
+Shared placement still missed 23,784 of 100,000 on synthetic returning
+accounts. At eight callers with one hot tenant, median per-run p99 rose
+from 23.5 to 47.7 microseconds on a shared VM. Measure your contention
+before switching. Keep the direct configuration as a separate control.
+Changing a live ledger requires draining or preserving outstanding debt.
+
+## Optional directory sizing and shorter expiry windows
+
+Add `.withSizedOverflow(1)` to a staged compacting index to size the small
+directory with a target of two 16-slot blocks per destination. Start at
+the largest power of two no greater than slots / (32 × stripes), clipped
+to [1, 32], then apply the large-arena growth rule below. With 64 stripes
+and 16,384 slots this starts at eight buckets instead of 32. Fewer routes
+reduce fragmentation but can increase tag aliases and compaction work.
+On the direct path, initial cluster 006 median misses fell to 11, while
+one placement introduced six misses on cluster 001.
+
+The same option accepts 2, 4 or 8 for finer expiry. S slices use S + 1
+rotating banks. Partition the old two-bank bit budget across them, rounding
+down to whole words with a one-word minimum per bank. Include object and
+array overhead in sizing. A bank accepts inserts for less than 1/S of a
+refill period, and its latest expiry covers every member. An unrelated
+positive match can still delay admission. Under synthetic churn the
+four-slice direct option missed a median 2,807 approvals compared with
+1,265 for sizing alone. Leave slicing off unless measured data supports
+it. Existing configurations retain their original routing and expiry.
+
+See the [verification scope](../formal/compacting/README.md) and
+[Admission Bench](https://github.com/amrith92/admission-bench) for the
+benchmark contract. These cache traces use imposed budgets and timing.
+
 ## Configure once, before admission
 
 ```java
@@ -95,7 +145,7 @@ figures below use separate traces.
 The first argument is a count of slots, a multiple of 16 from 16 through
 536,870,912. The shared arena consumes eight payload bytes per slot.
 Each eligible policy also needs a directory in each keyed stripe.
-For S slots, start with B = 32 buckets and double B while S exceeds
+By default, for S slots, start with B = 32 buckets and double B while S exceeds
 64 × 112 × B, up to B = 65,536. Directory payload is 36 × B bytes
 per stripe per eligible policy. Add Java object and array headers,
 private reserves, shared exact storage, observation counters, rotating

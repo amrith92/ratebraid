@@ -116,3 +116,33 @@ This last part is a model, with the link to the implementation tested by
 LocalEpochTest. It assumes serialized header writes under the stripe lock.
 The rotating witness may miss collisions or cause redundant hints. It is
 never a credential for admission.
+
+## Sized directories and expiry slices
+
+Run the following in addition to the packing, ownership, staged and pool
+checks. Use Lean 4.19.0, Python 3.10+ and Z3.
+
+```bash
+lean -DwarningAsError=true formal/compacting/Overflow.lean
+python3 formal/compacting/slices.py
+```
+
+The directory range obligation includes one through 65,536 buckets.
+For each supported window count, the SMT model represents one arbitrary
+live account, its deadline and the matching bits of each bank. It checks
+insertion, order, retention on rotation, translation and lookup. One
+permit period P uses S equal slices and S + 1 banks. The last insertion
+into a bank is strictly before its start plus P/S, and reopening it takes
+at least P + P/S. The Java path independently tests expiry before clearing.
+The negative controls remove a bank or clear a live bank, spend only the
+root or bypass a live account. Each must produce a counterexample.
+
+Lean checks the newest-first scan for any sorted list, safe reuse,
+translation of a live deadline and a conservative three-budget decision.
+The existing run conservation and general composition proofs live in
+`formal/lean/RatebraidFormal.lean`. The staging checker separately covers
+the compiled decision path. This is a refinement argument over normal
+completion under exclusive ledger locks. It assumes monotone virtual
+time, correct hash insertion without lost bits and faithful conversion
+of whole and fractional time. It does not model faults during publication,
+arbitrary JVM executions, or a bound on false positives.

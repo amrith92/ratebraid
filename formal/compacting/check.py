@@ -9,8 +9,8 @@ def check(label,statement,want='unsat'):
  result=solve(script);print(label,result)
  assert result==want
 # Search for counterexamples. B buckets, a,b bucket ids, x,y logical blocks,
-# H head. Every reachable directory uses one power of two in [32,65536].
-check('directory_range','(and (<= 32 B 65536) (<= 0 a) (< a B) (= p (+ B (* 8 a) (mod x 8))) (or (< p B) (>= p (* 9 B)) (> p 2147483647)))')
+# H head. Every reachable directory uses one power of two in [1,65536].
+check('directory_range','(and (<= 1 B 65536) (<= 0 a) (< a B) (= p (+ B (* 8 a) (mod x 8))) (or (< p B) (>= p (* 9 B)) (> p 2147483647)))')
 check('directory_injective','(and (<= 0 x 7) (<= 0 y 7) (or (distinct x y) (distinct a b)) (= (+ (* 8 a) (mod (+ H x) 8)) (+ (* 8 b) (mod (+ H y) 8))))')
 check('physical','(and (<= 1 a b 33554432) (<= 0 x 15) (= p (+ (* 16 (- a 1)) x)) (or (< p 0) (>= p (* 16 b)) (> (+ p 1) 2147483647) (>= (div p 4) (* 4 b))))')
 check('distinct_blocks','(and (distinct a b) (<= 0 x 15) (<= 0 y 15) (= (+ (* 16 a) x) (+ (* 16 b) y)))')

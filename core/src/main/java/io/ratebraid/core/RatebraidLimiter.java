@@ -99,18 +99,23 @@ public final class RatebraidLimiter {
         if (builder.indexed && builder.compactingTags && !staged) {
             throw new IllegalArgumentException("compacting tags require staged admission");
         }
+        int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
+        int slices = builder.overflowSlices;
+        if (slices != 0 && !(builder.indexed && builder.compactingTags)) {
+            throw new IllegalArgumentException("sized overflow requires a compacting tag index");
+        }
+        int stripes = slices == 0 ? 0 : poolStripes;
         fineArena = builder.indexed && builder.collisionSlots > 0
                 ? builder.optimizedRetry
-                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots)
-                    : new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots)
+                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots, stripes, slices)
+                    : new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots, stripes, slices)
                 : builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
-                        builder.compactingTags)
+                        builder.compactingTags, stripes, slices)
                 : builder.compact ? new CompactOverflow.Arena(builder.fineSlots)
                 : builder.fineSlots == 0 ? null : builder.blocked
                 ? new BlockOverflow.Arena(builder.fineSlots)
                 : new FineOverflow.Arena(builder.fineSlots, builder.grouped);
         reservedExactSlots = builder.reservedExactSlots;
-        int poolStripes = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
         if (builder.sharedExactSlots != 0 && (reservedExactSlots < poolStripes * 4 || capacity / poolStripes < 4
                 || reservedExactSlots % (poolStripes * 4) != 0 || builder.escrowWorkers != 0)) {
             throw new IllegalArgumentException("shared exact reserve must align with stripes; escrow unsupported");
@@ -1629,6 +1634,7 @@ public final class RatebraidLimiter {
         private boolean compact;
         private boolean indexed;
         private boolean compactingTags;
+        private int overflowSlices;
         private int collisionSlots;
         private boolean optimizedRetry;
         private boolean direct;
@@ -1843,6 +1849,21 @@ public final class RatebraidLimiter {
             }
             indexedOverflow(slots, true, true);
             collisionSlots = reservePerStripe;
+            return this;
+        }
+
+        /**
+         * Size small compacting directories by available blocks. A value of 1
+         * retains two-bank expiry. Values 2, 4 and 8 partition the same bit
+         * budget (rounded to whole words) across slices + 1 banks. More banks
+         * reduce expiry lag but can increase false positives and lookup cost.
+         * Only static staged compacting indexes support this opt-in.
+         */
+        public Builder withSizedOverflow(int slices) {
+            if (slices < 1 || slices > 8 || Integer.bitCount(slices) != 1) {
+                throw new IllegalArgumentException("overflow slices must be 1, 2, 4 or 8");
+            }
+            overflowSlices = slices;
             return this;
         }
 

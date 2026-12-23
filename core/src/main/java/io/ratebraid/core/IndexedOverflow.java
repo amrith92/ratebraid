@@ -37,13 +37,21 @@ class IndexedOverflow extends SpillQueue {
         final boolean direct;
         private final boolean compacting;
         private volatile int first = 1;
+        final int slices;
+        private final int stripes;
 
         Arena(int slots, boolean direct) {
             this(slots, direct, false);
         }
 
         Arena(int slots, boolean direct, boolean compacting) {
+            this(slots, direct, compacting, 0, 0);
+        }
+
+        Arena(int slots, boolean direct, boolean compacting, int stripes, int slices) {
             validate(slots, compacting);
+            this.stripes = stripes;
+            this.slices = slices;
             this.compacting = compacting;
             this.direct = direct;
             tags = new long[slots / 4];
@@ -95,7 +103,11 @@ class IndexedOverflow extends SpillQueue {
         private final int slotsPerStripe;
 
         RetryArena(int slots, int slotsPerStripe) {
-            super(slots, true, true);
+            this(slots, slotsPerStripe, 0, 0);
+        }
+
+        RetryArena(int slots, int slotsPerStripe, int stripes, int slices) {
+            super(slots, true, true, stripes, slices);
             this.slotsPerStripe = slotsPerStripe;
         }
 
@@ -108,6 +120,10 @@ class IndexedOverflow extends SpillQueue {
     static final class LocalArena extends RetryArena {
         LocalArena(int slots, int slotsPerStripe) {
             super(slots, slotsPerStripe);
+        }
+
+        LocalArena(int slots, int slotsPerStripe, int stripes, int slices) {
+            super(slots, slotsPerStripe, stripes, slices);
         }
     }
 
@@ -144,18 +160,23 @@ class IndexedOverflow extends SpillQueue {
 
     private IndexedOverflow(Arena arena) {
         this.arena = arena;
-        int slots = arena.high.length;
         if (!arena.compacting) {
             directory = new char[MIN_BUCKETS * 9];
             return;
         }
-        int count = MIN_BUCKETS;
-        // Preserve the small layout. For large arenas aim for <=112 physical
-        // slots per bucket across 64 stripes, with a hard 128-position FIFO.
+        directory = new int[directorySize(arena.high.length, arena.stripes) * 9];
+    }
+
+    // Two blocks per destination on average for one active policy. Other
+    // policies may compete for the same arena. Unavailable blocks still spill.
+    static int directorySize(int slots, int stripes) {
+        int count = stripes == 0 ? MIN_BUCKETS : Math.min(MIN_BUCKETS,
+                Integer.highestOneBit(Math.max(1, slots / stripes / (2 * LANES))));
+        // Keep the old large-arena growth rule and the eight-block limit.
         while (count < MAX_BUCKETS && slots > MAX_STRIPES * 112 * count) {
             count *= 2;
         }
-        directory = new int[count * 9];
+        return count;
     }
 
     private int buckets() {
