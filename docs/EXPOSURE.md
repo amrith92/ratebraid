@@ -59,7 +59,11 @@ if (outcome == Outcome.HELD) {
 * Reserve validates the full vector and persists HELD or DECLINED. Declines
   debit nothing and remain declined after renewal. Malformed or unknown
   targets fail without a decision. Request IDs are scoped to the book.
-* Commit turns a hold into irreversible spend. Release returns a hold to
+* Commit turns a hold into irreversible spend. For metered resources,
+  `settle(intent, usage)` consumes the actual vector and returns unused
+  capacity in the same transaction. The [settlement and upgrade guide](WEIGHTED_ESCROW.md#metered-settlement)
+  applies to both backends.
+* Release returns a hold to
   available capacity only when execution has been ruled out. Neither operation
   changes a different terminal outcome. Holds never expire on a timer.
 * After any ambiguous result, retry the same operation or use

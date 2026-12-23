@@ -42,7 +42,7 @@ operation including tenant, model, limits and policy version. Issue stable
 request IDs server-side. Client-selected routing can concentrate load.
 Commit consumes the entire vector. For uncertain inference costs, enforce
 a hard upper bound before starting work or use separately identified chunks
-that must each reserve before execution. There is no partial settlement.
+that must each reserve before execution. Settle measured usage once per reservation.
 These cumulative budgets do not model automatically returned concurrency slots.
 
 Available + held + committed across shards, plus exported rights still in
@@ -51,6 +51,90 @@ transit, equals initial issuance plus unique grants for each budget.
 and held. Local reads collected at different times are not a global snapshot.
 A local decline persists for that request even if rights arrive later.
 Use a new attempt only when it is safe to do so at the business layer.
+
+## Metered settlement
+
+Both backends accept the same explicit, final usage vector. In this example
+the earlier reservation for 4,096 tokens, 12 work units and 75 paise has
+already succeeded. Replace the full commit above with this call after
+obtaining authoritative final measurements.
+
+```java
+var actual = List.of(new Usage("tenant.47.tokens", "token", 2500),
+                     new Usage("gpu.pool", "work", 9),
+                     new Usage("tenant.47.bill", "INR-paise", 53));
+local.settle(intent, actual);
+var saved = local.settled(intent);
+```
+
+The transaction releases the full hold, records the measured spend and
+returns 1,596 tokens, 3 work units and 22 paise to the respective budgets.
+Supply each reserved budget once, in its original unit, including explicit
+zeros. Missing, repeated, negative, wrong-unit or over-limit measurements
+fail atomically. `commit(intent)` is equivalent to settling at the full
+reservation. A retry must match the persisted usage even after a handoff.
+`settled` returns a budget-sorted list only for a committed intent. A release
+and a zero-cost settlement have different terminal states.
+
+Always enforce the reserved ceiling during execution. If final usage is
+uncertain, keep the hold until reconciliation. Never let a client report
+unverified usage. An overrun rejected after execution cannot undo real work.
+
+For **existing pre-settlement data**, stop old writers, apply
+[settlement-upgrade.sql](../exposure/src/main/resources/settlement-upgrade.sql)
+once in an offline transaction on every store, then reapply
+[worker.sql](../exposure/src/main/resources/worker.sql) on PostgreSQL.
+Earlier commits consumed the full charge. The migration backfills that
+amount. Fresh installations already include the new schema.
+
+## Observed-demand redistribution
+
+Run the following on a separate control loop at comparable intervals.
+The application pairs shards and transports their authenticated samples
+and signed tickets. Admission, settlement and retry never call this loop.
+
+```java
+var a = east.sample(round, previousEast);  // null on first observation
+var b = west.sample(round, previousWest);
+var outbound = east.redistribute(a, b, eastPrivateKey);
+var inbound = west.redistribute(b, a, westPrivateKey);
+previousEast = a;
+previousWest = b;
+// Deliver each present ticket to its destination using receive(ticket).
+```
+
+For larger fleets rotate disjoint pairs. Use the same strictly increasing
+positive round number on peers, including across restarts. Reserve transfer
+IDs beginning with `demand.` for the controller. Skip missing peers and
+resume delivery from the outbox after failure. Do not interpret a missing
+response as permission to mint or refund rights. A duplicate control round
+can return empty even though a ticket is awaiting delivery.
+
+* A sample reads local free balances and new charge rows using the prior
+  SQLite row ID cursor. Each request contributes once. Committed work uses
+  actual cost, declined and pending work use the requested bound, released
+  work contributes zero. A later settlement does not revise an earlier
+  sample. The controller retains the largest reservation seen this window
+  and saturates its demand counter on overflow.
+* When a peer has less than two observed windows of demand plus one peak
+  reservation left, divide the free pool above the two peaks in proportion
+  to observed demand. Cap the recipient target at four windows plus its peak.
+  Ignore sub-peak adjustments unless the peer is below its peak. Skip a
+  coordinate for one window when relative demand changes direction.
+  These heuristics estimate future demand without seeing upcoming requests.
+* Under the donor fence, recheck current free rights, retain the observed
+  donor peak and atomically record the transfer, debit and per-peer round.
+  A failed guard cancels the entire offer. Each accepted ticket has the
+  same replay and recovery rules as a manual transfer. Only free balances
+  can move. An outstanding hold remains at the request home.
+* Sampling uses a local transaction and can contend with requests. Persist
+  samples outside the hot path. After a handoff or database maintenance
+  that changes SQLite row IDs, start a new baseline with null, discard its
+  historical demand and begin fresh intervals. Keep the round counter
+  monotonic. A first scan reads retained history. Protect the signal from
+  fabricated demand and constrain pair selection to permitted peers.
+  The controller assumes neither prompt delivery nor accurate demand for
+  safety. Delayed tickets can lower utilization or cause oversupply.
 
 ## Moving rights without double spending
 
@@ -121,6 +205,7 @@ from the repository root run the commands below with Lean 4.19 and TLC.
 
 ```sh
 lean -DwarningAsError=true formal/weighted/Weighted.lean
+python3 formal/weighted/matrix.py "$TLA_JAR" formal/weighted
 cd formal/weighted
 java -cp "$TLA_JAR" tlc2.TLC -config Distributed.cfg Distributed
 ```
@@ -129,8 +214,8 @@ Lean proves algebraic conservation and all-or-none admission over arbitrary
 coordinates assuming legal transitions. TLC checks the protocol with two
 homes, two weighted dimensions, one home-bound request per shard, one grant,
 one transfer, crashes and up to two generations per shard. In temporary
-copies of the configuration, set Fault to partial, replay, stale, grant or
-refund. Each must violate Safe. The proofs assume atomic local transactions,
+copies of the configuration, set Fault to partial, replay, stale, grant,
+refund, repeat, over or torn. Each must violate Safe. The proofs assume atomic local transactions,
 stable storage and authentic messages. They do not establish a full Java
 refinement or liveness under permanent partition.
 
@@ -149,3 +234,30 @@ mode, committed count, run time, transfer time, all-request p50 and p99,
 then successful p50 and p99. Durations are nanoseconds. Compute successful
 throughput as committed count divided by run time plus transfer time in
 seconds. Inspect acceptance alongside both latency distributions.
+
+
+### Online replay
+
+Run `./gradlew :exposure:test --tests "*AdaptiveReplayTest" --rerun-tasks`.
+Each profile uses two closed-loop clients and ten windows of 40 requests.
+Both stores reserve 48 tokens, 5 work units and 10 paise per intent.
+Actual costs alternate between (40, 2, 8) and (24, 4, 6), with the starting
+phase varying by trial. Capacity equals the exact total measured demand.
+The final reservations can still fail if the available balance covers actual
+cost but falls short of the requested maximum.
+
+Compare PostgreSQL, static shares, immediate online transfers and transfers
+delayed by one window. The latter deliver after the next window of requests.
+Only the trace generator knows the future. The controller sees one completed
+window at a time. Five measured trials after warm-up rotate implementation
+order. Profiles cover balanced demand, 90/10, a reversal after six windows,
+alternating 95/5 and seeded irregular demand. The harness places control
+work between windows, includes it in elapsed time and reports it separately.
+Call latencies exclude inter-window waiting and external execution.
+
+Each ADAPT_CSV line lists trial, profile, mode, completions by home (two),
+tokens used, work used, paise used, elapsed ns, reserve p99 ns, successful
+reserve-through-settle p99 ns, all-attempt p99 ns, total and longest control
+tick ns, then transfer count. Divide measured usage by 12,800, 1,200 and
+2,800 respectively. Use all-attempt and successful latency alongside
+utilization. A lower successful p99 alone can result from more declines.

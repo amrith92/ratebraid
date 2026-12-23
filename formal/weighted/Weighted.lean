@@ -42,6 +42,46 @@ theorem acceptAtomic (s : State B) (localFree w : B → Nat)
          (attempt s localFree w).held b = s.held b + w b := by
   simp [attempt, h, reserve, add, sub]
 
+/- A receipt carries the entire reserved vector. A final measurement must be
+   bounded by that particular receipt, not just by total outstanding holds. -/
+def settle (s : State B) (limit actual : B → Nat) : State B :=
+  {s with free := add s.free (sub limit actual),
+          held := sub s.held limit, spent := add s.spent actual}
+
+def finalize (s : State B) (limit actual : B → Nat) (openReceipt : Bool)
+    [Decidable (Fits limit actual)] : State B :=
+  if openReceipt then (if Fits limit actual then settle s limit actual else s) else s
+
+theorem replayUnchanged (s : State B) (limit actual : B → Nat)
+    [Decidable (Fits limit actual)] : finalize s limit actual false = s := by
+  rfl
+
+theorem overrunAtomic (s : State B) (limit actual : B → Nat)
+    [Decidable (Fits limit actual)] (bad : ∃ b, limit b < actual b) :
+    finalize s limit actual true = s := by
+  obtain ⟨b, hb⟩ := bad
+  have h : ¬Fits limit actual := fun ok => Nat.not_le_of_lt hb (ok b)
+  simp [finalize, h]
+
+theorem settlementAtomic (s : State B) (limit actual : B → Nat)
+    [Decidable (Fits limit actual)] (reserved : Fits s.held limit) (within : Fits limit actual) :
+    ∀ b, let t := finalize s limit actual true
+         t.free b + actual b = s.free b + limit b ∧
+         t.held b + limit b = s.held b ∧ t.spent b = s.spent b + actual b := by
+  intro b
+  simp [finalize, within, settle, add, sub]
+  specialize reserved b
+  specialize within b
+  omega
+
+/- No prediction assumption. Any proposed vector satisfying the local guard
+   preserves the donor floor and cannot export held or in-flight rights. -/
+theorem guardedExport (s : State B) (localFree floor offer : B → Nat)
+    (owned : Fits s.free localFree) (guarded : Fits localFree (add floor offer)) :
+    Fits s.free offer ∧ Fits (sub localFree offer) floor := by
+  constructor <;> intro b <;> specialize owned b <;> specialize guarded b <;>
+    simp only [add, sub] at * <;> omega
+
 /- Successful transitions require the actual local rights, outstanding hold
    or unique message. Those protocol preconditions imply the weaker aggregate
    bounds below. The finite protocol model tests the receipt and fence guards. -/
@@ -51,6 +91,8 @@ inductive Step : State B → State B → Prop
       Step s {s with held := sub s.held w, spent := add s.spent w}
   | release (s : State B) (w : B → Nat) (ok : Fits s.held w) :
       Step s {s with held := sub s.held w, free := add s.free w}
+  | measured (s : State B) (limit actual : B → Nat)
+      (reserved : Fits s.held limit) (within : Fits limit actual) : Step s (settle s limit actual)
   | exportRights (s : State B) (w : B → Nat) (ok : Fits s.free w) : Step s (send s w)
   | importRights (s : State B) (w : B → Nat) (ok : Fits s.flight w) :
       Step s {s with flight := sub s.flight w, free := add s.free w}
@@ -61,7 +103,13 @@ inductive Step : State B → State B → Prop
 theorem preserves {s t : State B} (safe : Safe s) (step : Step s t) : Safe t := by
   intro b
   specialize safe b
-  cases step <;> (try simp only [reserve, send, sub, add]) <;>
+  cases step
+  case measured limit actual reserved within =>
+    specialize reserved b
+    specialize within b
+    simp only [settle, add, sub]
+    omega
+  all_goals (try simp only [reserve, send, sub, add]) <;>
     try assumption
   all_goals
     try solve | omega
@@ -86,6 +134,10 @@ theorem exposureBound {s : State B} (history : Reachable s) (b : B) :
 
 #print axioms declineAtomic
 #print axioms acceptAtomic
+#print axioms replayUnchanged
+#print axioms overrunAtomic
+#print axioms settlementAtomic
+#print axioms guardedExport
 #print axioms conservation
 #print axioms exposureBound
 end Weighted
