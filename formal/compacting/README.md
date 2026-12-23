@@ -5,10 +5,12 @@ Run the following at the repository root with JDK 21, Python 3.10+ and Z3
 by the build. Use a clean build when comparing revisions.
 
 ```sh
-bash gradlew :core:classes :core:test --tests '*CompactingTagIndexTest' --tests '*IndexedExpiryCertificateTest'
+bash gradlew :core:classes :core:test --tests '*CompactingTagIndexTest' --tests '*IndexedExpiryCertificateTest' --tests '*SharedRetry*' --tests '*OptimizedReserveIntegrationTest'
 python3 formal/compacting/check.py
 python3 formal/compacting/reserve.py
 python3 formal/compacting/local.py
+python3 formal/compacting/shared_retry.py
+python3 formal/compacting/pressure.py
 python3 formal/compacting/side_bytecode.py core/build/classes/java/main
 python3 formal/quotient/interleave.py
 python3 formal/compacting/packed_bytecode.py core/build/classes/java/main
@@ -182,3 +184,45 @@ It requires a shift of exactly now minus origin followed by a floor
 reset. This guards against interpreting bits 11 through 23 as a local
 retry epoch. The regression tests exercise both manual rebasing and
 implicit translation at the deadline horizon.
+
+## Shared placement and the retry reserve
+
+The stripe lock protects each packed directory. `shared_retry.py` checks
+address ranges and 16/24-bit ID round trips including all neighbors in
+the affected quartet. The number of buckets is a power of two and the
+array length is 5, 7 or 9 times this count, so its lowest set bit recovers
+the count. The small FIFO directory keeps its original layout.
+
+In the shared retry layout bits 0–10 hold the count and circular head.
+Bit 31 stays set once the bucket could have a reserve entry. With bit 30
+clear, bits 11–13 hold the epoch and 14–29 hold a lower bound rounded
+down to a multiple of 2^18. Otherwise bits 11–23 hold the full epoch
+and 24–29 hold a bound rounded down to a multiple of 2^28. Both
+layouts retain all 34 bits of the actual lane deadline. An epoch spans
+2^33 units. The bound excludes fractional residue.
+
+* `packed_bytecode.py` translates the compiled conditional helpers into
+  bit-vector expressions. It checks the epoch, lower bound, interest bit,
+  head and count, including clearing the bound when moving the clock.
+* `pressure.py` checks the bound for an arbitrary live or expired lane.
+  An insertion takes the lower of the existing bound and the new deadline.
+  Renewal cannot shorten a lane. Removing a subset preserves the bound.
+  A scan recomputes it and clock translation clears it. An empty bucket
+  ignores its old value. Strictly below the bound, every occupied lane
+  survives, so the existing Lean filter identity applies. At equality
+  the fractional comparison is required. Negative controls exercise
+  equality, a stale bound and a lost interest bit.
+* A single interest bit may cause extra probes. The proof assumes a
+  stable mapping of key to group and a preceding observation for every
+  matching hint or owner. The exact key, group and time checks still
+  decide the result. A hint cannot authorize an admission.
+* Block-wise iteration uses the same source lanes and copies a whole
+  packed payload whenever a survivor moves. The staged admission protocol
+  is unchanged. A rejection can advance time or mark a collision but
+  cannot debit one of the budgets. Publication still requires every
+  budget to be ready at the common time.
+
+The checks compose storage invariants with the existing staged model,
+compiled helper and bounded interleaving checks. They assume the stated
+lock discipline, valid clocks and stable key mapping. They do not prove
+every Java execution or guarantee an eligible retry will succeed.
