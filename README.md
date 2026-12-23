@@ -20,6 +20,9 @@ reason to use Ratebraid.
 
 ![Ratebraid: one multi-budget decision, bounded exact and conservative storage, and isolated deployment entitlements.](docs/assets/ratebraid-architecture.svg)
 
+For exact integer costs, persistent reservations and fenced ownership, see the
+[experimental PostgreSQL exposure ledger](docs/EXPOSURE.md) (source build only).
+
 ## Get started
 
 The documentation below targets **1.1.0**. Check the

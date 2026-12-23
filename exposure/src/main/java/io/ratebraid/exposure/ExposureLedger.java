@@ -1,0 +1,170 @@
+package io.ratebraid.exposure;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import javax.sql.DataSource;
+
+import static io.ratebraid.exposure.Transactions.change;
+import static io.ratebraid.exposure.Transactions.fenced;
+import static io.ratebraid.exposure.Transactions.id;
+import static io.ratebraid.exposure.Transactions.query;
+
+/**
+ * Exact weighted admission for a trusted execution service. Every operation serializes
+ * on the same PostgreSQL book as its ownership changes. A receipt describes ledger
+ * state only. It never grants permission to repeat an external side effect.
+ */
+public final class ExposureLedger {
+    public enum Outcome {
+        HELD, DECLINED, COMMITTED, RELEASED
+    }
+
+    public record Fence(String book, String owner, long generation) {
+        public Fence {
+            id(book);
+            id(owner);
+            if (generation <= 0) {
+                throw new IllegalArgumentException("positive generation required");
+            }
+        }
+    }
+
+    public record Charge(String budget, String unit, long amount) {
+        public Charge {
+            id(budget);
+            id(unit);
+            if (amount <= 0) {
+                throw new IllegalArgumentException("positive cost required");
+            }
+        }
+    }
+
+    /** Bind a stable request ID to the full canonical instruction and its distinct budgets. */
+    public record Intent(String request, String binding, List<Charge> charges) {
+        public Intent {
+            id(request);
+            id(binding);
+            charges = charges.stream().sorted(Comparator.comparing(Charge::budget)).toList();
+            if (charges.isEmpty() || charges.stream().map(Charge::budget).distinct().count() != charges.size()) {
+                throw new IllegalArgumentException("provide one charge per distinct budget");
+            }
+        }
+    }
+
+    public record Balance(String unit, boolean renewable, long authorized, long held, long spent) {
+        public long available() {
+            return authorized - spent - held;
+        }
+    }
+
+    private final DataSource source;
+    private final Fence fence;
+
+    public ExposureLedger(DataSource source, Fence fence) {
+        this.source = Objects.requireNonNull(source);
+        this.fence = Objects.requireNonNull(fence);
+    }
+
+    public Balance balance(String budget) throws SQLException {
+        return fenced(source, fence, c -> balance(c, fence.book(), id(budget)));
+    }
+
+    static Balance balance(Connection c, String book, String budget) throws SQLException {
+        var rows = query(c, "SELECT unit, renewable, authorized, held, spent FROM rb_budget "
+                        + "WHERE book_id=? AND budget_id=?",
+                r -> new Balance(r.getString(1), r.getBoolean(2), r.getLong(3), r.getLong(4), r.getLong(5)),
+                book, budget);
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("unprovisioned budget");
+        }
+        return rows.get(0);
+    }
+
+    public Optional<Outcome> status(Intent intent) throws SQLException {
+        return fenced(source, fence, c -> status(c, intent));
+    }
+
+    private Optional<Outcome> status(Connection c, Intent intent) throws SQLException {
+        var rows = query(c, "SELECT binding, outcome FROM rb_request WHERE book_id=? AND request_id=?", r -> {
+            if (!intent.binding().equals(r.getString(1))) {
+                throw new IllegalArgumentException("request ID bound to another instruction");
+            }
+            return Outcome.valueOf(r.getString(2));
+        }, fence.book(), intent.request());
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        var charges = query(c, "SELECT budget_id, unit, amount FROM rb_charge WHERE book_id=? AND request_id=?",
+                r -> new Charge(r.getString(1), r.getString(2), r.getLong(3)), fence.book(), intent.request());
+        if (!new Intent(intent.request(), intent.binding(), charges).equals(intent)) {
+            throw new IllegalArgumentException("request ID bound to other charges");
+        }
+        return Optional.of(rows.get(0));
+    }
+
+    /** Persist the decision, including a decline. Replays return the current outcome. */
+    public Outcome reserve(Intent intent) throws SQLException {
+        return fenced(source, fence, c -> {
+            var previous = status(c, intent);
+            if (previous.isPresent()) {
+                return previous.get();
+            }
+            String book = fence.book();
+            Outcome decision = Outcome.HELD;
+            for (Charge charge : intent.charges()) {
+                Balance balance = balance(c, book, charge.budget());
+                if (!balance.unit().equals(charge.unit())) {
+                    throw new IllegalArgumentException("incorrect budget unit");
+                }
+                if (charge.amount() > balance.available()) {
+                    decision = Outcome.DECLINED;
+                }
+            }
+            change(c, "INSERT INTO rb_request(book_id, request_id, binding, outcome) VALUES (?,?,?,?)",
+                    book, intent.request(), intent.binding(), decision.name());
+            for (Charge charge : intent.charges()) {
+                change(c, "INSERT INTO rb_charge(book_id, request_id, budget_id, unit, amount) VALUES (?,?,?,?,?)",
+                        book, intent.request(), charge.budget(), charge.unit(), charge.amount());
+                if (decision == Outcome.HELD) {
+                    change(c, "UPDATE rb_budget SET held=held+? WHERE book_id=? AND budget_id=?",
+                            charge.amount(), book, charge.budget());
+                }
+            }
+            return decision;
+        });
+    }
+
+    /** Irreversibly consume the hold. A repeat commit succeeds without a new debit. */
+    public Outcome commit(Intent intent) throws SQLException {
+        return finish(intent, Outcome.COMMITTED);
+    }
+
+    /** Only after independently confirming that the instruction cannot execute. */
+    public Outcome release(Intent intent) throws SQLException {
+        return finish(intent, Outcome.RELEASED);
+    }
+
+    private Outcome finish(Intent intent, Outcome target) throws SQLException {
+        return fenced(source, fence, c -> {
+            Outcome current = status(c, intent).orElseThrow(() -> new IllegalStateException("unknown request"));
+            if (current == target) {
+                return current;
+            }
+            if (current != Outcome.HELD) {
+                throw new IllegalStateException("cannot change terminal outcome");
+            }
+            for (Charge charge : intent.charges()) {
+                long spent = target == Outcome.COMMITTED ? charge.amount() : 0L;
+                change(c, "UPDATE rb_budget SET held=held-?, spent=spent+? WHERE book_id=? AND budget_id=?",
+                        charge.amount(), spent, fence.book(), charge.budget());
+            }
+            change(c, "UPDATE rb_request SET outcome=? WHERE book_id=? AND request_id=?",
+                    target.name(), fence.book(), intent.request());
+            return target;
+        });
+    }
+}
