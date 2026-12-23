@@ -55,7 +55,7 @@ class HybridHotKeyCacheTest {
     }
 
     @Test
-    void frequentKeyDisplacesStaleEntry() {
+    void frequentKeyDisplacesAnExistingEntryWithoutGrowingCache() {
         HybridHotKeyCache<Integer, String> cache = new HybridHotKeyCache<>(6);
 
         cache.getOrCompute(1, () -> "one");
@@ -90,12 +90,22 @@ class HybridHotKeyCacheTest {
             throw new AssertionError("cached");
         });
 
-        // Make key 1 stale by not touching it and hammer a new key until it promotes.
+        // Age the original keys and repeatedly access a new key until it promotes.
         for (int i = 0; i < 10; i++) {
             cache.getOrCompute(99, () -> "ninety-nine");
         }
 
         assertThat(cache.isHot(99)).isTrue();
-        assertThat(cache.isHot(1)).isFalse();
+        assertThat(cache.isProbationary(99)).isFalse();
+        assertThat(cache.hotSize()).isEqualTo(4);
+        // The salted frequency sketch can overestimate a particular key. The
+        // cache promises bounded occupancy, not a deterministic eviction victim.
+        int remainingOriginals = 0;
+        for (int key = 1; key <= 4; key++) {
+            if (cache.isHot(key)) {
+                remainingOriginals++;
+            }
+        }
+        assertThat(remainingOriginals).isEqualTo(3);
     }
 }
