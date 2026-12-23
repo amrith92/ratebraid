@@ -5,9 +5,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
-import static java.math.BigInteger.valueOf;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
+import static java.math.BigInteger.valueOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -56,6 +56,22 @@ class DelayBoundTest {
                 }
             }
         }
+    }
+
+    @Test
+    void protectLiveReservations() {
+        var maxima = Map.of("work", 5L);
+        var actual = Map.of("work", 3L);
+        var guard = new DelayBound(1, maxima, 7, actual);
+        Meter sender = new Meter("inference", 400, 12, 5);
+        Meter receiver = new Meter("inference", 50, 108, 5);
+        assertEquals(31, guard.floor("work", sender));
+        // Effective receiver stock is 32. Of 224 missing units, 116 are lost before delivery.
+        assertEquals(108, guard.donation("work", sender, receiver));
+        assertThrows(IllegalArgumentException.class, () -> new DelayBound(1, maxima, 7, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> new DelayBound(1, maxima, 7, Map.of("work", 6L)));
+        var huge = new DelayBound(1, Map.of("work", Long.MAX_VALUE), 7, actual);
+        assertEquals(Long.MAX_VALUE, huge.floor("work", sender));
     }
 
     @Test

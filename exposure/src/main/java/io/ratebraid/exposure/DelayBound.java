@@ -12,9 +12,30 @@ import static java.math.BigInteger.valueOf;
  * Background policy. The map supplies maximum reservation weights in each budget's native unit.
  * Past spend estimates demand, never authority. See formal/weighted/Delay.lean.
  */
-public record DelayBound(int delayWindows, Map<String, Long> maximum) {
+public record DelayBound(int delayWindows, Map<String, Long> maximum,
+                         int outstanding, Map<String, Long> maxActual) {
+    /** Original scalar policy. */
+    public DelayBound(int delayWindows, Map<String, Long> maximum) {
+        this(delayWindows, maximum, 0, Map.of());
+    }
+
+    /** Supply a maximum settled cost per work unit in every budget to enable burst protection. */
+    public boolean burstProtection() {
+        return !maxActual.isEmpty();
+    }
+
     public DelayBound {
         maximum = Map.copyOf(maximum);
+        maxActual = Map.copyOf(maxActual);
+        if (outstanding < 0 || ((!maxActual.isEmpty() || outstanding != 0)
+                && !maximum.keySet().equals(maxActual.keySet()))) {
+            throw new IllegalArgumentException("incomplete concurrency envelope");
+        }
+        for (var entry : maxActual.entrySet()) {
+            if (entry.getValue() <= 0 || entry.getValue() > maximum.get(entry.getKey())) {
+                throw new IllegalArgumentException("invalid actual cost ceiling");
+            }
+        }
         if (delayWindows < 0 || maximum.isEmpty() || maximum.values().stream().anyMatch(w -> w <= 0)) {
             throw new IllegalArgumentException("invalid horizon or maximum weight");
         }
@@ -25,7 +46,10 @@ public record DelayBound(int delayWindows, Map<String, Long> maximum) {
         if (w == null || w < meter.peak()) {
             throw new IllegalArgumentException("missing or exceeded reservation maximum");
         }
-        return w;
+        // At most H earlier jobs may still consume their maximum instead of their settled ceiling.
+        long extra = w - maxActual.getOrDefault(budget, w);
+        return valueOf(extra).multiply(valueOf(outstanding)).add(valueOf(w))
+                .min(valueOf(Long.MAX_VALUE)).longValueExact();
     }
 
     long floor(String budget, Meter here) {
@@ -42,8 +66,23 @@ public record DelayBound(int delayWindows, Map<String, Long> maximum) {
         }
         BigInteger delay = valueOf(delayWindows);
         BigInteger horizon = valueOf(1L + delayWindows);
-        return choose(here.free(), there.free(), w, cap, valueOf(here.demand()).multiply(horizon),
-                valueOf(there.demand()).multiply(horizon), valueOf(there.demand()).multiply(delay));
+        BigInteger local = valueOf(here.demand()).multiply(horizon);
+        BigInteger remote = valueOf(there.demand()).multiply(horizon);
+        BigInteger early = valueOf(there.demand()).multiply(delay);
+        if (burstProtection()) {
+            // Split uncommitted surplus equally. Limit speculation to one observed window,
+            // discounted for both legs of a possible reversal.
+            BigInteger spare = valueOf(here.free()).add(valueOf(there.free())).subtract(local).subtract(remote)
+                    .subtract(valueOf(w - 1).shiftLeft(1)).max(ZERO);
+            BigInteger allowance = valueOf(here.demand()).add(valueOf(there.demand()))
+                    .divide(valueOf(1 + 2L * delayWindows)).min(spare.shiftRight(1));
+            local = local.add(allowance);
+            remote = remote.add(allowance);
+            if (delayWindows > 0) {
+                early = early.add(allowance);
+            }
+        }
+        return choose(here.free(), there.free(), w, cap, local, remote, early);
     }
 
     // Least shipment attaining the minimum worst shortfall. Signed intermediates can exceed 64 bits.

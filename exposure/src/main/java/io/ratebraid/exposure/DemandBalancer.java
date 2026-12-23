@@ -32,10 +32,16 @@ public final class DemandBalancer {
     }
 
     public record Sample(String deployment, int shard, Fence fence, long round, long cursor,
-                         Map<String, Meter> meters, Map<String, Meter> previous) {
+                         Map<String, Meter> meters, Map<String, Meter> previous, Map<String, Meter> older) {
+        public Sample(String deployment, int shard, Fence fence, long round, long cursor,
+                      Map<String, Meter> meters, Map<String, Meter> previous) {
+            this(deployment, shard, fence, round, cursor, meters, previous, Map.of());
+        }
+
         public Sample {
             meters = Map.copyOf(meters);
             previous = Map.copyOf(previous);
+            older = Map.copyOf(older);
         }
     }
 
@@ -70,7 +76,7 @@ public final class DemandBalancer {
             }
         }
         return new Sample(plan.book(0), shard, fence, round, cursor, meters,
-                prior == null ? Map.of() : prior.meters());
+                prior == null ? Map.of() : prior.meters(), prior == null ? Map.of() : prior.previous());
     }
 
     /**
@@ -96,6 +102,29 @@ public final class DemandBalancer {
         return amount < peer.peak() && peer.free() >= peer.peak() ? 0 : amount;
     }
 
+    private static long difference(Map<String, Meter> a, Map<String, Meter> b, String budget) {
+        Meter x = a.get(budget);
+        Meter y = b.get(budget);
+        return x == null || y == null ? 0 : x.demand() - y.demand();
+    }
+
+    private static boolean skipReversal(Sample donor, Sample peer, String budget, DelayBound policy) {
+        long now = difference(donor.meters(), peer.meters(), budget);
+        long last = difference(donor.previous(), peer.previous(), budget);
+        if (Long.signum(now) * Long.signum(last) >= 0) {
+            return false;
+        }
+        if (policy == null) {
+            return true;
+        }
+        if (policy.burstProtection()) {
+            // Suppress repeated flips, allowing an isolated shift to take effect immediately.
+            long older = difference(donor.older(), peer.older(), budget);
+            return Long.signum(now) == Long.signum(older);
+        }
+        return policy.delayWindows() == 0 && last == -now;
+    }
+
     /** Pair samples from the same interval. A proposal conveys no spending authority. */
     public static Optional<Transfer> propose(Sample donor, Sample peer) {
         return propose(donor, peer, null);
@@ -114,15 +143,7 @@ public final class DemandBalancer {
             if (!local.unit().equals(remote.unit())) {
                 throw new IllegalArgumentException("unit mismatch");
             }
-            // A change of direction can leave both sides continually funding yesterday's hot shard.
-            // With delay, another wait can lose a window. For immediate bounded moves suppress
-            // exactly cancelling reversals only. The original controller waits on any reversal.
-            Meter before = donor.previous().get(budget);
-            Meter there = peer.previous().get(budget);
-            boolean reversed = before != null && there != null && Long.compare(before.demand(), there.demand())
-                    * Long.compare(local.demand(), remote.demand()) < 0;
-            if (reversed && (policy == null || (policy.delayWindows() == 0
-                    && before.demand() - there.demand() == remote.demand() - local.demand()))) {
+            if (skipReversal(donor, peer, budget, policy)) {
                 continue;
             }
             long amount = policy == null ? donation(local, remote) : policy.donation(budget, local, remote);

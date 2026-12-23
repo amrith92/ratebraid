@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -73,13 +74,26 @@ class AdaptiveReplayTest {
             case "swing" -> window % 2 == 0 ? 38 : 2;
             case "burst" -> window < 5 ? 36 : window == 5 ? 120 : 0;
             case "trap" -> window < 5 ? 36 : window == 5 ? 0 : 5;
+            case "shock" -> {
+                var random = new java.util.SplittableRandom(12011L * trial);
+                int spike = 4 + random.nextInt(2);
+                boolean left = random.nextBoolean();
+                if (window == spike) {
+                    yield left ? 100 : 20;
+                }
+                yield window < 6 ? 32 : 10;
+            }
             case "jitter" -> 2 * (1 + new java.util.SplittableRandom(907L * trial + window).nextInt(19));
             default -> throw new IllegalArgumentException(profile);
         };
     }
 
     // A spike hits the depleted receiver or the recent donor before the next delayed ticket arrives.
-    private static int width(String profile, int window) {
+    private static int width(String profile, int window, int trial) {
+        if (profile.equals("shock")) {
+            int spike = 4 + new java.util.SplittableRandom(12011L * trial).nextInt(2);
+            return window == spike ? 120 : window < 6 ? WIDTH : 20;
+        }
         if (window >= 5 && profile.equals("burst")) {
             return window == 5 ? 120 : 20;
         }
@@ -89,32 +103,50 @@ class AdaptiveReplayTest {
         return WIDTH;
     }
 
+    private record Pending(Job job, long start) {
+    }
+
     private static final class Stats {
         final List<Long> all = new ArrayList<>();
         final List<Long> good = new ArrayList<>();
         final List<Long> admission = new ArrayList<>();
         final long[] used = new long[3];
 
-        void execute(Client client, List<Job> trace, CountDownLatch go) throws Exception {
+        void execute(Client client, List<Job> trace, CountDownLatch go, int depth) throws Exception {
+            var live = new ArrayDeque<Pending>();
             go.await();
             for (Job job : trace) {
                 long begin = System.nanoTime();
                 Outcome outcome = client.reserve().apply(job.intent());
                 long admitted = System.nanoTime();
-                if (outcome == Outcome.HELD) {
-                    outcome = client.settle().apply(job.intent(), job.use());
-                }
-                long end = System.nanoTime();
                 admission.add(admitted - begin);
-                all.add(end - begin);
-                if (outcome == Outcome.COMMITTED) {
-                    good.add(end - begin);
-                    for (int i = 0; i < used.length; i++) {
-                        used[i] += job.use().get(i).amount();
+                if (outcome == Outcome.HELD) {
+                    live.addLast(new Pending(job, begin));
+                    maxLive = Math.max(maxLive, live.size());
+                    if (live.size() == depth) {
+                        finish(client, live.removeFirst());
                     }
                 } else {
+                    all.add(admitted - begin);
                     assertEquals(Outcome.DECLINED, outcome);
                 }
+            }
+            while (!live.isEmpty()) {
+                finish(client, live.removeFirst());
+            }
+        }
+
+        int maxLive;
+
+        private void finish(Client client, Pending pending) throws Exception {
+            Job job = pending.job();
+            Outcome result = client.settle().apply(job.intent(), job.use());
+            long duration = System.nanoTime() - pending.start();
+            assertEquals(Outcome.COMMITTED, result);
+            all.add(duration);
+            good.add(duration);
+            for (int i = 0; i < used.length; i++) {
+                used[i] += job.use().get(i).amount();
             }
         }
     }
@@ -135,12 +167,17 @@ class AdaptiveReplayTest {
         private final List<Ticket> pending = new ArrayList<>();
         private int transfers;
 
-        Controller(WeightedEscrow[] shards, KeyPair[] keys, String mode) {
+        Controller(WeightedEscrow[] shards, KeyPair[] keys, String mode, int depth) {
             this.shards = shards;
             this.keys = keys;
-            delayed = mode.equals("lag") || mode.equals("boundedLag");
-            policy = mode.startsWith("bounded")
-                    ? new DelayBound(delayed ? 1 : 0, Map.of("tokens", 48L, "work", 5L, "bill", 10L)) : null;
+            delayed = mode.equals("lag") || mode.endsWith("Lag");
+            var weights = Map.of("tokens", 48L, "work", 5L, "bill", 10L);
+            if (mode.startsWith("guard")) {
+                policy = new DelayBound(delayed ? 1 : 0, weights, depth - 1,
+                        Map.of("tokens", 40L, "work", 4L, "bill", 8L));
+            } else {
+                policy = mode.startsWith("bounded") ? new DelayBound(delayed ? 1 : 0, weights) : null;
+            }
         }
 
         void tick(int round) throws Exception {
@@ -164,6 +201,8 @@ class AdaptiveReplayTest {
         }
     }
 
+    private int depth;
+
     private void measure(ExecutorService threads, int trial, String profile, String mode, EscrowPlan plan,
                          Client a, Client b, Controller control, ExposureLedger pg) throws Exception {
         var left = jobs(plan, 0, trial);
@@ -177,18 +216,18 @@ class AdaptiveReplayTest {
         long start = System.nanoTime();
         for (int window = 0; window < WINDOWS; window++) {
             int n = leftCount(profile, window, trial);
-            int count = width(profile, window) - n;
+            int count = width(profile, window, trial) - n;
             var first = left.subList(offset, offset + n);
             var second = right.subList(other, other + count);
             offset += n;
             other += count;
             var go = new CountDownLatch(1);
             var one = threads.submit(() -> {
-                x.execute(a, first, go);
+                x.execute(a, first, go, depth);
                 return true;
             });
             var two = threads.submit(() -> {
-                y.execute(b, second, go);
+                y.execute(b, second, go, depth);
                 return true;
             });
             go.countDown();
@@ -203,6 +242,7 @@ class AdaptiveReplayTest {
             }
         }
         long elapsed = System.nanoTime() - start;
+        assertEquals(depth, Math.max(x.maxLive, y.maxLive));
         assertEquals(N, x.all.size() + y.all.size());
         long[] actual = new long[3];
         for (int i = 0; i < budgets.size(); i++) {
@@ -224,7 +264,8 @@ class AdaptiveReplayTest {
             }
         }
         if (trial > 0) {
-            System.out.println("ADAPT_CSV," + trial + "," + profile + "," + mode + "," + x.good.size() + ","
+            String label = depth == 1 ? "ADAPT_CSV," : "PIPE_CSV,";
+            System.out.println(label + trial + "," + profile + "," + mode + "," + x.good.size() + ","
                     + y.good.size() + "," + actual[0] + "," + actual[1] + "," + actual[2] + "," + elapsed + ","
                     + p99(x.admission, y.admission) + "," + p99(x.good, y.good) + "," + p99(x.all, y.all) + ","
                     + overhead + "," + maxTick + "," + (control == null ? 0 : control.transfers));
@@ -233,7 +274,7 @@ class AdaptiveReplayTest {
 
     private void compare(Path dir, HikariDataSource pool, KeyPair[] keys, ExecutorService threads,
                          int trial, String profile, String mode) throws Exception {
-        String name = "adaptive." + trial + "." + profile + "." + mode;
+        String name = "adaptive." + depth + "." + trial + "." + profile + "." + mode;
         var plan = new EscrowPlan(name, List.of(keys[0].getPublic(), keys[1].getPublic()), budgets);
         if (mode.equals("postgres")) {
             var admin = new ExposureAuthority(pool);
@@ -252,7 +293,7 @@ class AdaptiveReplayTest {
         var second = WeightedEscrow.initialize(b, plan, 1, "b");
         try (var x = WeightedEscrow.open(a, plan, 0, first);
              var y = WeightedEscrow.open(b, plan, 1, second)) {
-            var controller = new Controller(new WeightedEscrow[]{x, y}, keys, mode);
+            var controller = new Controller(new WeightedEscrow[]{x, y}, keys, mode, depth);
             measure(threads, trial, profile, mode, plan, new Client(x::reserve, x::settle),
                     new Client(y::reserve, y::settle), controller, null);
         }
@@ -273,19 +314,26 @@ class AdaptiveReplayTest {
                      var c = pool.getConnection(); var s = c.createStatement()) {
                     s.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
-                var modes = List.of("postgres", "static", "online", "lag", "bounded", "boundedLag");
-                for (int trial = 0; trial <= 5; trial++) {
-                    for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
-                            "burst", "trap")) {
-                        for (int i = 0; i < modes.size(); i++) {
-                            compare(directory, pool, keys, threads, trial, profile,
-                                    modes.get((i + trial) % modes.size()));
-                        }
-                    }
+                for (int live : List.of(1, 8)) {
+                    depth = live;
+                    replay(directory, pool, keys, threads);
                 }
             }
         } finally {
             threads.shutdownNow();
+        }
+    }
+
+    private void replay(Path directory, HikariDataSource pool, KeyPair[] keys, ExecutorService threads)
+            throws Exception {
+        var modes = List.of("postgres", "static", "online", "lag", "bounded", "boundedLag", "guard", "guardLag");
+        for (int trial = 0; trial <= 5; trial++) {
+            for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
+                    "burst", "trap", "shock")) {
+                for (int i = 0; i < modes.size(); i++) {
+                    compare(directory, pool, keys, threads, trial, profile, modes.get((i + 3 * trial) % modes.size()));
+                }
+            }
         }
     }
 }
