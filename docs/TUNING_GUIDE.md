@@ -1,8 +1,12 @@
 # Ratebraid tuning
 
-For burst-one accounts with high churn, start with
-[shared exact placement and compare direct storage](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts).
-The same guide covers optional directory sizing and expiry windows.
+For static burst-one accounts with high churn, start with
+[shared exact placement](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts)
+using `withCompactingTagIndex(slots)`, segmented exact memory and staged
+admission. Leave sizing and slicing off initially. On a quiescent limiter,
+check `liveSharedExactSlots()` and `availableSharedExactPages()` to see how
+much of the pool is in use. Compare with direct placement on the same
+offers, including [returning accounts and hot tenants](BENCHMARKS.md#shared-exact-placement).
 
 
 Tune for predictable resource consumption while preserving the configured

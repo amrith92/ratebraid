@@ -9,28 +9,45 @@ request. This option is unsuitable if every eligible request must pass.
 
 ## Choosing storage for returning accounts
 
-For a workload with a few thousand simultaneous one-second account debts,
-prefer shared exact placement when matching approvals is the priority.
-A starting configuration for Admission Bench is
+For static burst-one accounts, start with **shared exact placement** when
+approval accuracy matters. On a source build, the one-argument compacting
+index selector uses this placement. The ordinary limiter builder still
+requires an explicit opt-in to compacting storage.
 
 ```java
 var limiter = RatebraidLimiter.builder()
         .withPolicies(List.of()).withMaxPolicies(3)
         .withShardCapacity(16_384).withSketch(4, 4_096)
         .withSegmentedExactMemory(8_192, 2_048, 16)
-        .withCompactingTagIndex(16_384, false)
+        .withCompactingTagIndex(16_384)
         .withStagedAdmission(1, 1_000).build();
 ```
 
-False means that eligible accounts can borrow shared exact pages before
-they reach the tags. This matched all four Twitter samples under both
-policies across five runs. The direct retry reserve missed a median of
-7,049 reference approvals on cluster 006 under the initial policy.
-Shared placement still missed 23,784 of 100,000 on synthetic returning
-accounts. At eight callers with one hot tenant, median per-run p99 rose
-from 23.5 to 47.7 microseconds on a shared VM. Measure your contention
-before switching. Keep the direct configuration as a separate control.
-Changing a live ledger requires draining or preserving outstanding debt.
+Each account first uses a private exact slot. When its private sets
+fill, the stripe can borrow pages from the 8,192-slot shared pool before
+falling back to compacting tags and then rotating filters. Each policy
+keeps its own 2,048-slot reserve. The tag arena has a separate 16,384
+slots. The example uses the Admission Bench settings. Size the worker
+and CPU arguments for your deployment.
+
+| Selector | Placement for eligible accounts |
+| --- | --- |
+| `withCompactingTagIndex(slots)` or `withCompactingTagIndex(slots, false)` | Private exact slots, then shared exact pages, then tags |
+| `withCompactingTagIndex(slots, true)` | Direct to tags after private exact slots for rates on the compact grid |
+| `withRetryAwareTagIndex(slots, reserve)` | Direct where eligible, with an additional exact reserve for collisions |
+
+Choose the backend before admitting traffic. Drain or preserve outstanding
+debt before changing it. Avoid running both limiters as independent sources
+of permits during a migration.
+
+### Measured trade-offs
+
+The [Admission Bench comparison](BENCHMARKS.md#shared-exact-placement)
+matched all 40 million Twitter decisions with shared placement. Returning
+accounts still lost a median 23,765 approvals per 100,000 synthetic offers.
+The shared configuration outperformed the direct retry control on hot-tenant
+throughput in this run. Tail results varied by workload. Measure scheduled
+latency, missed approvals and repeat refusals together.
 
 ## Optional directory sizing and shorter expiry windows
 
@@ -53,11 +70,13 @@ four-slice direct option missed a median 2,807 approvals compared with
 1,265 for sizing alone. Leave slicing off unless measured data supports
 it. Existing configurations retain their original routing and expiry.
 
-See the [verification scope](../formal/compacting/README.md) and
+See the [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting) and
 [Admission Bench](https://github.com/amrith92/admission-bench) for the
 benchmark contract. These cache traces use imposed budgets and timing.
 
 ## Configure once, before admission
+
+This example uses shared placement with a larger tag arena.
 
 ```java
 var limiter = RatebraidLimiter.builder()
@@ -66,7 +85,7 @@ var limiter = RatebraidLimiter.builder()
         .withShardCapacity(16_384)
         .withSegmentedExactMemory(1_024, 1_024, 64)
         .withStagedAdmission(2, 1_200)
-        .withCompactingTagIndex(1_143_920, true)
+        .withCompactingTagIndex(1_143_920)
         .build();
 var account = limiter.bind(new LimitPolicy("account", 1.0 / 64, 1, 60));
 var service = limiter.bindPinned(new LimitPolicy("root", 10_000_000, 2_000_000, 60), 1);
@@ -149,7 +168,7 @@ By default, for S slots, start with B = 32 buckets and double B while S exceeds
 64 × 112 × B, up to B = 65,536. Directory payload is 36 × B bytes
 per stripe per eligible policy. Add Java object and array headers,
 private reserves, shared exact storage, observation counters, rotating
-banks and transaction workspaces. The example measured 9,888,856
+banks and transaction workspaces. The earlier direct-placement example measured 9,888,856
 reachable bytes with one caller. Measure again after binding every
 policy in your own application.
 
@@ -164,6 +183,12 @@ The staged protocol still locks the keyed stripes before the root,
 rechecks at the joined timestamp when necessary and publishes the root
 only if all mandatory probes succeed. The keyed locks protect pending
 commits while the root becomes available to another transaction.
+
+Compacting stripes without a retry reserve store a lower bound on the
+earliest whole deadline in 21 spare bucket header bits. Strictly before
+that bound, every lane is live and the stripe can skip the scan. At the
+boundary it checks fractional deadlines. Changing the clock origin clears
+the bound. Only local retry stripes interpret these bits as clock offsets.
 
 An in-place renewal retains the later deadline. If another entry in the
 same batch has already claimed the same tag, commit rechecks it under

@@ -1,0 +1,4 @@
+recording,samples,compactInclusive,expiredInclusive,acquireInclusive,ledgerParks,ledgerParkNs,monitorEnters
+before/ratebraid-direct.jfr,3105,842,8,904,40806,34257424782,0
+before/ratebraid-shared.jfr,3705,825,2,1160,61865,34966478745,0
+after/ratebraid-shared.jfr,2141,210,0,613,21349,26894355808,0

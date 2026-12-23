@@ -19,6 +19,46 @@ public final class CompactingTagIndexTest {
         }
     }
 
+    private static RatebraidLimiter.Builder oneStripe() {
+        return RatebraidLimiter.builder().withPolicies(List.of()).withMaxPolicies(2)
+                .withSketch(4, 32).withShardCapacity(16).withSegmentedExactMemory(4, 4, 4)
+                .withStagedAdmission(1, 1000);
+    }
+
+    @Test
+    void compactingUsesSharedPagesByDefaultAndPreservesExplicitPlacement() {
+        verifyPlacement(oneStripe().withCompactingTagIndex(16).build(), true);
+        verifyPlacement(oneStripe().withCompactingTagIndex(16, false).build(), true);
+        verifyPlacement(oneStripe().withRetryAwareTagIndex(16, 8).withCompactingTagIndex(16).build(), true);
+        verifyPlacement(oneStripe().withCompactingTagIndex(16).withCompactingTagIndex(16, true).build(), false);
+        verifyPlacement(oneStripe().withCompactingTagIndex(16).withRetryAwareTagIndex(16, 8).build(), false);
+    }
+
+    private static void verifyPlacement(RatebraidLimiter limiter, boolean shared) {
+        var account = limiter.bind(new LimitPolicy("account", 1, 1, 60));
+        // One spill suffices to distinguish direct placement without relying on tag collisions.
+        int grants = shared ? 8 : 5;
+        var root = limiter.bindPinned(new LimitPolicy("service", grants, grants, 60), 1);
+        var batch = limiter.newBatch();
+        // One private set holds four keys. Keys five through eight fit in one borrowed page.
+        for (int key = 1; key <= grants; key++) {
+            batch.add(account, key);
+            batch.add(root, 1);
+            check(batch.checkNanos(0) == 0);
+            check(limiter.liveSharedExactSlots() == (shared ? Math.max(0, key - 4) : 0));
+            batch.add(account, key);
+            batch.add(root, 1);
+            check(batch.checkNanos(0) > 0);
+        }
+        check(limiter.availableSharedExactPages() == (shared ? 0 : 1));
+        // Rejected repeats did not debit the root. Only the distinct grants exhausted it.
+        check(root.checkNanos(1, 0) > 0);
+        check(limiter.reclaimSharedExactMemory(999_999_999L, 2) == 0);
+        check(limiter.reclaimSharedExactMemory(1_000_000_000L, 2) == (shared ? 1 : 0));
+        check(limiter.availableSharedExactPages() == 1);
+        check(account.checkNanos(5, 1_000_000_000L) == 0);
+    }
+
     @Test
     void compactingFloorHandlesSignBitEarlierInsertAndFractionalTie() {
         var q = new IndexedOverflow.Arena(16, false, true).stripe();

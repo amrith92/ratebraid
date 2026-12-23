@@ -1800,12 +1800,28 @@ public final class RatebraidLimiter {
         }
 
         /**
+         * Use shared exact placement before compacting tags for static burst-one budgets.
+         * Each key can use its policy's private reserve, then borrow shared exact pages.
+         * Requires segmented exact memory and staged admission. The argument counts tag
+         * slots (a multiple of 16), separate from both exact allocations. Once exact
+         * storage fills, conservative overflow can delay eligible requests.
+         *
+         * @see #withCompactingTagIndex(int, boolean)
+         * @see #withSegmentedExactMemory(int, int, int)
+         * @see #withStagedAdmission(int, int)
+         */
+        public Builder withCompactingTagIndex(int slots) {
+            return withCompactingTagIndex(slots, false);
+        }
+
+        /**
          * Opt in to compacting 16-bit tags for static burst-one spill. Requires
          * staged admission and segmented exact memory. The arena is shared, but
          * each eligible policy pays for its own stripe directories. Allocate
          * 16..536870912 slots in multiples of 16. A tag collision can postpone
          * admission. The configured slot count is not a guarantee of service.
-         * Direct placement follows the same rate rule as withIndexedOverflow.
+         * Prefer {@link #withCompactingTagIndex(int)} for shared exact placement.
+         * Passing true bypasses shared pages for rates eligible under withIndexedOverflow.
          */
         public Builder withCompactingTagIndex(int slots, boolean direct) {
             return indexedOverflow(slots, direct, true);

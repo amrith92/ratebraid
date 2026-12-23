@@ -5,6 +5,31 @@ with this checkout. Both versions run the same Admission Bench code. Both
 use the original direct and shared configurations, including the same
 8,192-slot exact pool and 16,384 tag slots. No production salts are fixed.
 
+## Recorded comparison
+
+[Raw CSVs](results) compare the baseline above with
+[77fc834](https://github.com/amrith92/ratebraid/commit/77fc834536c3ffe80fc180ab9fac1b00bcfb2687).
+The shared adapter used `withCompactingTagIndex(16384, false)`. The
+one-argument selector `withCompactingTagIndex(16384)` delegates to that
+same configuration. The [results and limitations](../../docs/BENCHMARKS.md#shared-exact-placement)
+include the adverse synthetic results.
+
+Each version has separate direct and shared matrix files, five paced
+rounds, two contention and focus JVMs, bounded histories and a paired
+replay. [JFR counts](results/samples.csv) refer to separate recordings.
+Compaction appeared in 825 of 3,705 shared worker samples before the
+change and 210 of 2,141 after it. Total sampled ledger park time fell
+from 34.97 to 26.89 worker-seconds. The archive omits recordings and raw
+cache inputs.
+
+To audit the recorded rows without rerunning the study, start in the
+pinned Admission Bench checkout and set `study` to the absolute path of
+this directory.
+
+```bash
+PYTHONPATH=. python3 "$study/check.py" "$study/results"
+```
+
 ## Run
 
 Use Linux with JDK 21, Python 3.10+, Git and the tools required by

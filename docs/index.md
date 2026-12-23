@@ -54,6 +54,7 @@ served by an ordinary exact bucket.
 - [Source-build features](SOURCE_BUILD.md) — exact permit accounting, safe budget elimination and durable single-host ownership.
 - [Resilience4j](RESILIENCE4J.md) — outbound decorators, retries, circuit breakers and async handling.
 - [Production guide](PRODUCTION_GUIDE.md) — rollout, metrics, quota modes, failure handling and operations.
+- [Shared exact placement](COMPACTING_TAG_INDEX.md#choosing-storage-for-returning-accounts) — configure staged burst-one storage and compare approval accuracy.
 - [Tuning guide](TUNING_GUIDE.md) — budget memory, conservative denials and admission overhead.
 
 ## Design and evidence
