@@ -104,10 +104,13 @@ public final class RatebraidLimiter {
         if (slices != 0 && !(builder.indexed && builder.compactingTags)) {
             throw new IllegalArgumentException("sized overflow requires a compacting tag index");
         }
+        if (slices != 0 && builder.optimizedRetry && !builder.direct) {
+            throw new IllegalArgumentException("shared retry requires the standard directory geometry");
+        }
         int stripes = slices == 0 ? 0 : poolStripes;
         fineArena = builder.indexed && builder.collisionSlots > 0
                 ? builder.optimizedRetry
-                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots, stripes, slices)
+                    ? new IndexedOverflow.LocalArena(builder.fineSlots, builder.collisionSlots, stripes, slices, builder.direct)
                     : new IndexedOverflow.RetryArena(builder.fineSlots, builder.collisionSlots, stripes, slices)
                 : builder.indexed ? new IndexedOverflow.Arena(builder.fineSlots, builder.direct,
                         builder.compactingTags, stripes, slices)
@@ -1849,6 +1852,24 @@ public final class RatebraidLimiter {
         public Builder withOptimizedRetryAwareTagIndex(int slots, int reservePerStripe) {
             withRetryAwareTagIndex(slots, reservePerStripe);
             optimizedRetry = true;
+            return this;
+        }
+
+        /**
+         * Experimental shared exact placement with a retry reserve paid for
+         * by narrower block IDs. Keeps all tag slots. Requires standard
+         * directories, segmented exact memory and staged admission. The
+         * sizing allowance is a layout estimate, not a JVM heap guarantee.
+         */
+        public Builder withSharedRetryAwareTagIndex(int slots) {
+            IndexedOverflow.Arena.validate(slots, true);
+            if (slots / 16 > 0xffffff) {
+                throw new IllegalArgumentException("shared retry requires block IDs of at most 24 bits");
+            }
+            int saving = (slots / 16 <= 65535 ? 16 : 8) * IndexedOverflow.directorySize(slots, 0);
+            int owners = Integer.highestOneBit((saving - 192) / 24);
+            withOptimizedRetryAwareTagIndex(slots, owners);
+            direct = false;
             return this;
         }
 

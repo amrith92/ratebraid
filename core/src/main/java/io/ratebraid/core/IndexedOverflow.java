@@ -108,7 +108,11 @@ class IndexedOverflow extends SpillQueue {
         }
 
         RetryArena(int slots, int slotsPerStripe, int stripes, int slices) {
-            super(slots, true, true, stripes, slices);
+            this(slots, slotsPerStripe, stripes, slices, true);
+        }
+
+        RetryArena(int slots, int slotsPerStripe, int stripes, int slices, boolean direct) {
+            super(slots, direct, true, stripes, slices);
             this.slotsPerStripe = slotsPerStripe;
         }
 
@@ -124,7 +128,11 @@ class IndexedOverflow extends SpillQueue {
         }
 
         LocalArena(int slots, int slotsPerStripe, int stripes, int slices) {
-            super(slots, slotsPerStripe, stripes, slices);
+            this(slots, slotsPerStripe, stripes, slices, true);
+        }
+
+        LocalArena(int slots, int slotsPerStripe, int stripes, int slices, boolean direct) {
+            super(slots, slotsPerStripe, stripes, slices, direct);
         }
     }
 
@@ -165,7 +173,7 @@ class IndexedOverflow extends SpillQueue {
             directory = new char[MIN_BUCKETS * 9];
             return;
         }
-        directory = new int[directorySize(arena.high.length, arena.stripes) * 9];
+        directory = new int[directorySize(arena.high.length, arena.stripes) * directoryWords()];
     }
 
     // Two blocks per destination on average for one active policy. Other
@@ -180,18 +188,52 @@ class IndexedOverflow extends SpillQueue {
         return count;
     }
 
+    // Only the shared retry variant packs IDs. The first B words are still
+    // full-width headers. The following 4B words hold two low halves each.
+    // Large arenas add 2B words with four upper bytes per word.
+    private int directoryWords() {
+        if (!local() || arena.direct) return 9;
+        return arena.high.length / LANES <= 65535 ? 5 : 7;
+    }
+
     private int buckets() {
-        return directory instanceof int[] wide ? wide.length / 9 : MIN_BUCKETS;
+        return directory instanceof int[] wide ? wide.length / directoryWords() : MIN_BUCKETS;
     }
 
     private int read(int at) {
-        return directory instanceof int[] wide ? wide[at] : ((char[]) directory)[at];
+        if (!(directory instanceof int[] wide)) return ((char[]) directory)[at];
+        int words = directoryWords();
+        int b = wide.length / words;
+        if (words == 9 || at < b) return wide[at];
+        return readId(wide, b, at - b, words == 7);
+    }
+
+    static int readId(int[] data, int b, int i, boolean upper) {
+        int lo = (data[b + (i >>> 1)] >>> ((i & 1) * 16)) & 0xffff;
+        if (!upper) return lo;
+        int hi = (data[5 * b + (i >>> 2)] >>> ((i & 3) * 8)) & 255;
+        return lo | (hi << 16);
+    }
+
+    static void writeId(int[] data, int b, int i, boolean upper, int value) {
+        int at = b + (i >>> 1);
+        int shift = (i & 1) * 16;
+        data[at] = (data[at] & ~(0xffff << shift)) | ((value & 0xffff) << shift);
+        if (upper) {
+            at = 5 * b + (i >>> 2);
+            shift = (i & 3) * 8;
+            data[at] = (data[at] & ~(255 << shift)) | ((value >>> 16) << shift);
+        }
     }
 
     private void write(int at, int value) {
         if (directory instanceof int[] wide) {
             // Replacing a header must preserve owner hints, clocks or expiry floors.
-            wide[at] = at < buckets() ? (wide[at] & ~2047) | value : value;
+            int words = directoryWords();
+            int b = wide.length / words;
+            if (at < b) wide[at] = (wide[at] & ~2047) | value;
+            else if (words == 9) wide[at] = value;
+            else writeId(wide, b, at - b, words == 7, value);
         } else {
             ((char[]) directory)[at] = (char) value;
         }
