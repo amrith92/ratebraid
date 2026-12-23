@@ -61,11 +61,15 @@ public final class ExposureLedger {
         }
     }
 
-    private final DataSource source;
+    private final Transactions.Store source;
     private final Fence fence;
 
     public ExposureLedger(DataSource source, Fence fence) {
-        this.source = Objects.requireNonNull(source);
+        this(new Transactions.Postgres(Objects.requireNonNull(source)), fence);
+    }
+
+    ExposureLedger(Transactions.Store source, Fence fence) {
+        this.source = source;
         this.fence = Objects.requireNonNull(fence);
     }
 

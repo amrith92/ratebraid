@@ -31,7 +31,18 @@ final class Transactions {
         T read(ResultSet row) throws SQLException;
     }
 
-    static <T> T run(DataSource source, Work<T> work) throws SQLException {
+    interface Store {
+        <T> T transaction(Work<T> work) throws SQLException;
+    }
+
+    record Postgres(DataSource pool) implements Store {
+        @Override
+        public <T> T transaction(Work<T> work) throws SQLException {
+            return postgres(pool, work);
+        }
+    }
+
+    private static <T> T postgres(DataSource source, Work<T> work) throws SQLException {
         try (Connection c = source.getConnection()) {
             if (!c.getAutoCommit()) {
                 throw new SQLException("provide a fresh auto-commit connection");
@@ -56,8 +67,10 @@ final class Transactions {
         }
     }
 
-    static ExposureLedger.Fence lock(Connection c, String book) throws SQLException {
-        var owners = query(c, "SELECT owner_id, generation FROM rb_book WHERE book_id=? FOR UPDATE",
+    static ExposureLedger.Fence lock(Store store, Connection c, String book) throws SQLException {
+        // Local stores already hold the SQLite write lock before reading the fence.
+        String suffix = store instanceof Postgres ? " FOR UPDATE" : "";
+        var owners = query(c, "SELECT owner_id, generation FROM rb_book WHERE book_id=?" + suffix,
                 r -> new ExposureLedger.Fence(book, r.getString(1), r.getLong(2)), book);
         if (owners.isEmpty()) {
             throw new IllegalStateException("unknown book");
@@ -65,9 +78,10 @@ final class Transactions {
         return owners.get(0);
     }
 
-    static <T> T fenced(DataSource source, ExposureLedger.Fence expected, Work<T> work) throws SQLException {
-        return run(source, c -> {
-            if (!lock(c, expected.book()).equals(expected)) {
+    static <T> T fenced(Store source, ExposureLedger.Fence expected, Work<T> work)
+            throws SQLException {
+        return source.transaction(c -> {
+            if (!lock(source, c, expected.book()).equals(expected)) {
                 throw new IllegalStateException("stale owner");
             }
             return work.run(c);
