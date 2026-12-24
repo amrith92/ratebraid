@@ -233,6 +233,31 @@ public final class WeightedEscrow implements AutoCloseable {
         return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own, null, true);
     }
 
+    /** Recompute the decision from the supplied pair. Only the elected donor can send. */
+    public Optional<Ticket> redistributeMinimax(DemandBalancer.Sample own, DemandBalancer.Sample peer,
+                                                PrivateKey key, RegretBalancer policy,
+                                                RegretBalancer.Limits local, RegretBalancer.Limits remote)
+            throws SQLException, GeneralSecurityException {
+        validateSamples(own, peer);
+        return applyDecision(own, key, policy.decide(own, peer, local, remote).transfer());
+    }
+
+    /** Uses inferred caps. Skips unstable intervals. */
+    public Optional<Ticket> redistributeEstimated(DemandBalancer.Sample own, DemandBalancer.Sample peer,
+                                                  PrivateKey key, RegretBalancer policy)
+            throws SQLException, GeneralSecurityException {
+        validateSamples(own, peer);
+        return applyDecision(own, key, policy.estimate(own, peer).flatMap(RegretBalancer.Decision::transfer));
+    }
+
+    private Optional<Ticket> applyDecision(DemandBalancer.Sample own, PrivateKey key, Optional<Transfer> t)
+            throws SQLException, GeneralSecurityException {
+        if (t.isEmpty() || t.get().from() != shard) {
+            return Optional.empty();
+        }
+        return export(t.get(), key, own, null, true);
+    }
+
     private void validateSamples(DemandBalancer.Sample own, DemandBalancer.Sample peer) {
         if (!own.fence().equals(fence) || own.shard() != shard || !plan.book(0).equals(own.deployment())
                 || !plan.book(peer.shard()).equals(peer.fence().book())) {

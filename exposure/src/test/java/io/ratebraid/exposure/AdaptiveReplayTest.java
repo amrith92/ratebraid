@@ -158,10 +158,32 @@ class AdaptiveReplayTest {
         return values.get((int) Math.ceil(values.size() * 0.99) - 1);
     }
 
+    private record Cut(DemandBalancer.Sample first, DemandBalancer.Sample second, Ticket sent) {
+        private static String stock(DemandBalancer.Sample sample) {
+            var m = sample.meters();
+            return m.get("tokens").free() + "," + m.get("work").free() + "," + m.get("bill").free();
+        }
+
+        String values() {
+            long[] delta = new long[3];
+            if (sent != null) {
+                for (Charge c : sent.transfer().charges()) {
+                    int i = List.of("tokens", "work", "bill").indexOf(c.budget());
+                    delta[i] = sent.transfer().from() == 0 ? c.amount() : -c.amount();
+                }
+            }
+            return stock(first) + "," + stock(second) + "," + delta[0] + "," + delta[1] + "," + delta[2];
+        }
+    }
+
     private static final class Controller {
         private final WeightedEscrow[] shards;
         private final KeyPair[] keys;
-        private final boolean delayed;
+        private final int delay;
+        private final RegretBalancer solver;
+        private final boolean estimated;
+        private final List<Cut> cuts = new ArrayList<>();
+        private final List<Integer> due = new ArrayList<>();
         private final DelayBound policy;
         private final JointCover joint;
         private final DemandBalancer.Sample[] previous = new DemandBalancer.Sample[2];
@@ -171,43 +193,61 @@ class AdaptiveReplayTest {
         Controller(WeightedEscrow[] shards, KeyPair[] keys, String mode, int depth) {
             this.shards = shards;
             this.keys = keys;
-            delayed = mode.equals("lag") || mode.endsWith("Lag");
+            delay = mode.endsWith("Lag2") ? 2 : mode.endsWith("Lag") ? 1 : 0;
+            estimated = mode.startsWith("estimate");
             var weights = Map.of("tokens", 48L, "work", 5L, "bill", 10L);
-            joint = mode.startsWith("joint") || mode.startsWith("box")
-                    ? new JointCover(delayed ? 1 : 0, depth - 1, weights,
+            joint = mode.startsWith("joint") || mode.startsWith("minimax") || estimated
+                    ? new JointCover(delay, depth - 1, weights,
                             Map.of("tokens", 40L, "work", 2L, "bill", 8L),
-                            Map.of("tokens", 24L, "work", 4L, "bill", 6L), mode.startsWith("joint")) : null;
+                            Map.of("tokens", 24L, "work", 4L, "bill", 6L), true) : null;
+            solver = estimated || mode.startsWith("minimax") ? new RegretBalancer(joint) : null;
             if (mode.startsWith("guard")) {
-                policy = new DelayBound(delayed ? 1 : 0, weights, depth - 1,
+                policy = new DelayBound(delay, weights, depth - 1,
                         Map.of("tokens", 40L, "work", 4L, "bill", 8L));
             } else {
-                policy = mode.startsWith("bounded") ? new DelayBound(delayed ? 1 : 0, weights) : null;
+                policy = mode.startsWith("bounded") ? new DelayBound(delay, weights) : null;
+            }
+        }
+
+        private void deliver(int round) throws Exception {
+            while (!due.isEmpty() && due.get(0) <= round) {
+                due.remove(0);
+                Ticket t = pending.remove(0);
+                assertTrue(shards[t.transfer().to()].receive(t));
             }
         }
 
         void tick(int round) throws Exception {
-            for (Ticket t : pending) {
-                assertTrue(shards[t.transfer().to()].receive(t));
-            }
-            pending.clear();
+            deliver(round);
+            int start = pending.size();
             var a = shards[0].sample(round, previous[0]);
             var b = shards[1].sample(round, previous[1]);
             previous[0] = a;
             previous[1] = b;
-            if (joint == null) {
+            if (estimated) {
+                shards[0].redistributeEstimated(a, b, keys[0].getPrivate(), solver).ifPresent(pending::add);
+                shards[1].redistributeEstimated(b, a, keys[1].getPrivate(), solver).ifPresent(pending::add);
+            } else if (solver != null) {
+                var limit = RegretBalancer.UNRESTRICTED;
+                shards[0].redistributeMinimax(a, b, keys[0].getPrivate(), solver, limit, limit).ifPresent(pending::add);
+                shards[1].redistributeMinimax(b, a, keys[1].getPrivate(), solver, limit, limit).ifPresent(pending::add);
+            } else if (joint == null) {
                 shards[0].redistribute(a, b, keys[0].getPrivate(), policy).ifPresent(pending::add);
                 shards[1].redistribute(b, a, keys[1].getPrivate(), policy).ifPresent(pending::add);
             } else {
                 shards[0].redistributeJoint(a, b, keys[0].getPrivate(), joint).ifPresent(pending::add);
                 shards[1].redistributeJoint(b, a, keys[1].getPrivate(), joint).ifPresent(pending::add);
             }
-            transfers += pending.size();
-            if (!delayed) {
-                for (Ticket t : pending) {
-                    assertTrue(shards[t.transfer().to()].receive(t));
-                }
-                pending.clear();
+            int count = pending.size() - start;
+            transfers += count;
+            for (int i = 0; i < count; i++) {
+                due.add(round + delay);
             }
+            if (solver != null || joint != null) {
+                assertTrue(count <= 1);
+                cuts.add(new Cut(a, b, count == 0 ? null : pending.get(start)));
+            }
+            deliver(round);
         }
     }
 
@@ -274,6 +314,14 @@ class AdaptiveReplayTest {
             }
         }
         if (trial > 0) {
+            if (control != null && depth == 8 && !control.cuts.isEmpty()) {
+                StringBuilder line = new StringBuilder("CUT_CSV,").append(trial).append(',').append(profile)
+                        .append(',').append(mode);
+                for (Cut cut : control.cuts) {
+                    line.append(',').append(cut.values());
+                }
+                System.out.println(line);
+            }
             String label = depth == 1 ? "ADAPT_CSV," : "PIPE_CSV,";
             System.out.println(label + trial + "," + profile + "," + mode + "," + x.good.size() + ","
                     + y.good.size() + "," + actual[0] + "," + actual[1] + "," + actual[2] + "," + elapsed + ","
@@ -336,7 +384,8 @@ class AdaptiveReplayTest {
 
     private void replay(Path directory, HikariDataSource pool, KeyPair[] keys, ExecutorService threads)
             throws Exception {
-        var modes = List.of("postgres", "static", "guard", "guardLag", "box", "boxLag", "joint", "jointLag");
+        var modes = List.of("postgres", "static", "guardLag", "joint", "jointLag", "minimax", "minimaxLag",
+                "estimate", "estimateLag", "minimaxLag2", "estimateLag2");
         for (int trial = 0; trial <= 5; trial++) {
             for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
                     "burst", "trap", "shock")) {

@@ -56,7 +56,7 @@ public record JointCover(int delayWindows, int outstanding, Map<String, Long> ho
         return locked.add(x.add(y).multiply(valueOf(settled / 2))).add(settled % 2 == 0 ? ZERO : high);
     }
 
-    private long count(Map<String, Meter> meters) {
+    long count(Map<String, Meter> meters) {
         if (meters.isEmpty()) {
             return 0;
         }
@@ -70,7 +70,7 @@ public record JointCover(int delayWindows, int outstanding, Map<String, Long> ho
         return n;
     }
 
-    private boolean unstable(Sample a, Sample b, long x, long y) {
+    boolean unstable(Sample a, Sample b, long x, long y) {
         if (a.previous().isEmpty() || b.previous().isEmpty()) {
             return false;
         }
