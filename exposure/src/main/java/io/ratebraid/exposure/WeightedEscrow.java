@@ -126,10 +126,10 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
         }
     }
 
-    private record Probe(Outcome outcome, List<Charge> missing) {
+    private record Probe(Outcome outcome, List<Charge> missing, MissSuppression.Attempt attempt) {
     }
 
-    private Probe probe(Connection c, Intent intent, int donor) throws SQLException {
+    private Probe probe(Connection c, Intent intent, int donor, MissSuppression gate) throws SQLException {
         String fingerprint = intent.binding() + EscrowPlan.vector(intent.charges()) + ";";
         var rows = query(c, "SELECT receiver,costs FROM rb_mail WHERE direction='pull' AND sender=? AND transfer_id=?",
                 r -> {
@@ -140,21 +140,29 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
                     return decode(data.substring(fingerprint.length()));
                 }, shard, intent.request());
         if (!rows.isEmpty()) {
-            return new Probe(null, rows.get(0));
+            return new Probe(null, rows.get(0), null);
         }
         List<Charge> missing = new ArrayList<>();
         Outcome result = ledger.reserve(c, intent, missing);
+        MissSuppression.Attempt attempt = null;
         if (!missing.isEmpty()) {
+            if (gate != null) {
+                attempt = gate.begin(missing);
+                if (attempt == null) {
+                    // Persist a final local decision without creating any pull or ticket.
+                    return new Probe(ledger.reserve(c, intent, null), List.of(), null);
+                }
+            }
             change(c, "INSERT INTO rb_mail VALUES('pull',?,?,?,?)", shard, intent.request(), donor,
                     fingerprint + EscrowPlan.vector(missing));
         }
-        return new Probe(result, missing);
+        return new Probe(result, missing, attempt);
     }
 
-    Outcome reserveHybrid(Intent intent, int donor, HybridEscrow.Peer peer)
+    Outcome reserveHybrid(Intent intent, int donor, HybridEscrow.Peer peer, MissSuppression gate)
             throws SQLException, GeneralSecurityException {
         home(intent);
-        Probe probe = fenced(store, fence, c -> probe(c, intent, donor));
+        Probe probe = fenced(store, fence, c -> probe(c, intent, donor, gate));
         if (probe.missing().isEmpty()) {
             return probe.outcome();
         }
@@ -168,7 +176,7 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
             }
             verify(response.get());
         }
-        return fenced(store, fence, c -> {
+        Outcome decision = fenced(store, fence, c -> {
             if (response.isPresent()) {
                 move(c, response.get().transfer(), true);
             }
@@ -181,6 +189,10 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
             }
             return result;
         });
+        if (gate != null) {
+            gate.completed(probe.attempt(), response.isEmpty() && decision == Outcome.DECLINED);
+        }
+        return decision;
     }
 
     /** Trusted peer endpoint. A batch of one transfers only deficits. Larger batches borrow

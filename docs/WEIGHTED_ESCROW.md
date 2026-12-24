@@ -7,6 +7,8 @@ stores. Every request, including retries and settlement, goes to its stable
 home. While disconnected a home can spend only the rights it already owns.
 Plain escrow has no remote admission dependency. The optional
 [hybrid policy](HYBRID_ESCROW.md) contacts a designated peer on local misses.
+Use [bounded miss suppression](MISS_SUPPRESSION.md) to reduce repeated refusals
+under overload. The guide walks through a payment and an AI inference job.
 
 See [joint costs, transfer delays and exact FIFO cover](ESCROW_DELAY.md) for the
 conditional utilization bound, proof and opt-in burst controller.

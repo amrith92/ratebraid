@@ -52,6 +52,10 @@ cross-store snapshot and no guarantee that all pooled rights are reachable.
 A cluster with more than two homes still contacts only its selected peer.
 There is no background polling in this policy. Frequent misses, including
 sustained exhaustion, can drive coordination to 100% of fresh requests.
+[Miss suppression](MISS_SUPPRESSION.md) is an optional wrapper for workloads
+that tolerate bounded conservative declines after a confirmed refusal.
+The serial pooled-equivalence result below applies to ordinary hybrid admission.
+With suppression, it also requires that skipped requests remain unfundable.
 
 The peer adapter must authenticate the sender, authorize the deployment,
 bound call times, and return an empty response **only** for a durable refusal.

@@ -51,7 +51,7 @@ public record HybridEscrow(WeightedEscrow home, int donor, Peer peer) implements
 
     @Override
     public Outcome reserve(Intent intent) throws SQLException, GeneralSecurityException {
-        return home.reserveHybrid(intent, donor, peer);
+        return home.reserveHybrid(intent, donor, peer, null);
     }
 
     @Override
