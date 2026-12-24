@@ -163,6 +163,7 @@ class AdaptiveReplayTest {
         private final KeyPair[] keys;
         private final boolean delayed;
         private final DelayBound policy;
+        private final JointCover joint;
         private final DemandBalancer.Sample[] previous = new DemandBalancer.Sample[2];
         private final List<Ticket> pending = new ArrayList<>();
         private int transfers;
@@ -172,6 +173,10 @@ class AdaptiveReplayTest {
             this.keys = keys;
             delayed = mode.equals("lag") || mode.endsWith("Lag");
             var weights = Map.of("tokens", 48L, "work", 5L, "bill", 10L);
+            joint = mode.startsWith("joint") || mode.startsWith("box")
+                    ? new JointCover(delayed ? 1 : 0, depth - 1, weights,
+                            Map.of("tokens", 40L, "work", 2L, "bill", 8L),
+                            Map.of("tokens", 24L, "work", 4L, "bill", 6L), mode.startsWith("joint")) : null;
             if (mode.startsWith("guard")) {
                 policy = new DelayBound(delayed ? 1 : 0, weights, depth - 1,
                         Map.of("tokens", 40L, "work", 4L, "bill", 8L));
@@ -189,8 +194,13 @@ class AdaptiveReplayTest {
             var b = shards[1].sample(round, previous[1]);
             previous[0] = a;
             previous[1] = b;
-            shards[0].redistribute(a, b, keys[0].getPrivate(), policy).ifPresent(pending::add);
-            shards[1].redistribute(b, a, keys[1].getPrivate(), policy).ifPresent(pending::add);
+            if (joint == null) {
+                shards[0].redistribute(a, b, keys[0].getPrivate(), policy).ifPresent(pending::add);
+                shards[1].redistribute(b, a, keys[1].getPrivate(), policy).ifPresent(pending::add);
+            } else {
+                shards[0].redistributeJoint(a, b, keys[0].getPrivate(), joint).ifPresent(pending::add);
+                shards[1].redistributeJoint(b, a, keys[1].getPrivate(), joint).ifPresent(pending::add);
+            }
             transfers += pending.size();
             if (!delayed) {
                 for (Ticket t : pending) {
@@ -326,7 +336,7 @@ class AdaptiveReplayTest {
 
     private void replay(Path directory, HikariDataSource pool, KeyPair[] keys, ExecutorService threads)
             throws Exception {
-        var modes = List.of("postgres", "static", "online", "lag", "bounded", "boundedLag", "guard", "guardLag");
+        var modes = List.of("postgres", "static", "guard", "guardLag", "box", "boxLag", "joint", "jointLag");
         for (int trial = 0; trial <= 5; trial++) {
             for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
                     "burst", "trap", "shock")) {

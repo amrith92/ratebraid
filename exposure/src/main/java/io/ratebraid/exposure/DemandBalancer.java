@@ -18,16 +18,20 @@ public final class DemandBalancer {
     private DemandBalancer() {
     }
 
-    public record Meter(String unit, long free, long demand, long peak) {
+    public record Meter(String unit, long free, long demand, long peak, long requests) {
+        public Meter(String unit, long free, long demand, long peak) {
+            this(unit, free, demand, peak, 0);
+        }
+
         public Meter {
-            if (free < 0 || demand < 0 || peak < 0) {
+            if (free < 0 || demand < 0 || peak < 0 || requests < 0) {
                 throw new IllegalArgumentException("negative meter");
             }
         }
 
         Meter plus(long cost, long maximum) {
             long total = demand + Math.min(cost, Long.MAX_VALUE - demand);
-            return new Meter(unit, free, total, Math.max(peak, maximum));
+            return new Meter(unit, free, total, Math.max(peak, maximum), Math.incrementExact(requests));
         }
     }
 
@@ -125,24 +129,30 @@ public final class DemandBalancer {
         return policy.delayWindows() == 0 && last == -now;
     }
 
+    static void validate(Sample donor, Sample peer) {
+        if (!donor.deployment().equals(peer.deployment()) || donor.round() != peer.round()
+                || donor.shard() == peer.shard() || !donor.meters().keySet().equals(peer.meters().keySet())) {
+            throw new IllegalArgumentException("incompatible samples");
+        }
+        for (var entry : donor.meters().entrySet()) {
+            if (!entry.getValue().unit().equals(peer.meters().get(entry.getKey()).unit())) {
+                throw new IllegalArgumentException("unit mismatch");
+            }
+        }
+    }
+
     /** Pair samples from the same interval. A proposal conveys no spending authority. */
     public static Optional<Transfer> propose(Sample donor, Sample peer) {
         return propose(donor, peer, null);
     }
 
     static Optional<Transfer> propose(Sample donor, Sample peer, DelayBound policy) {
-        if (!donor.deployment().equals(peer.deployment()) || donor.round() != peer.round()
-                || donor.shard() == peer.shard() || !donor.meters().keySet().equals(peer.meters().keySet())) {
-            throw new IllegalArgumentException("incompatible samples");
-        }
+        validate(donor, peer);
         List<Charge> charges = new ArrayList<>();
         for (var entry : donor.meters().entrySet()) {
             String budget = entry.getKey();
             Meter local = entry.getValue();
             Meter remote = peer.meters().get(budget);
-            if (!local.unit().equals(remote.unit())) {
-                throw new IllegalArgumentException("unit mismatch");
-            }
             if (skipReversal(donor, peer, budget, policy)) {
                 continue;
             }

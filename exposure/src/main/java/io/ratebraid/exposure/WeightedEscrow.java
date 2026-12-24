@@ -208,7 +208,7 @@ public final class WeightedEscrow implements AutoCloseable {
 
     /** Debit the complete vector and persist the outbox before signing. Retry with the identical transfer. */
     public Ticket send(Transfer t, PrivateKey key) throws SQLException, GeneralSecurityException {
-        return export(t, key, null, null).orElseThrow();
+        return export(t, key, null, null, false).orElseThrow();
     }
 
     /** Background only. The transport delivers returned tickets asynchronously. */
@@ -220,16 +220,28 @@ public final class WeightedEscrow implements AutoCloseable {
     /** Opt into a maximum-weight and delay-aware placement policy. Admission remains entirely local. */
     public Optional<Ticket> redistribute(DemandBalancer.Sample own, DemandBalancer.Sample peer, PrivateKey key,
                                          DelayBound policy) throws SQLException, GeneralSecurityException {
+        validateSamples(own, peer);
+        Optional<Transfer> proposed = DemandBalancer.propose(own, peer, policy);
+        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own, policy, false);
+    }
+
+    /** Recheck the entire sampled donor vector before committing a joint placement. */
+    public Optional<Ticket> redistributeJoint(DemandBalancer.Sample own, DemandBalancer.Sample peer, PrivateKey key,
+                                              JointCover policy) throws SQLException, GeneralSecurityException {
+        validateSamples(own, peer);
+        Optional<Transfer> proposed = policy.propose(own, peer);
+        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own, null, true);
+    }
+
+    private void validateSamples(DemandBalancer.Sample own, DemandBalancer.Sample peer) {
         if (!own.fence().equals(fence) || own.shard() != shard || !plan.book(0).equals(own.deployment())
                 || !plan.book(peer.shard()).equals(peer.fence().book())) {
             throw new IllegalArgumentException("wrong sample owner");
         }
-        Optional<Transfer> proposed = DemandBalancer.propose(own, peer, policy);
-        return proposed.isEmpty() ? Optional.empty() : export(proposed.get(), key, own, policy);
     }
 
     private Optional<Ticket> export(Transfer t, PrivateKey key, DemandBalancer.Sample sample,
-                                    DelayBound policy)
+                                    DelayBound policy, boolean strict)
             throws SQLException, GeneralSecurityException {
         if (shard != t.from()) {
             throw new IllegalArgumentException("wrong sender");
@@ -243,6 +255,14 @@ public final class WeightedEscrow implements AutoCloseable {
                         row -> row.getLong(1), t.to());
                 if (!previous.isEmpty() && previous.get(0) >= sample.round()) {
                     return false;
+                }
+                if (strict) {
+                    for (var entry : sample.meters().entrySet()) {
+                        long free = ExposureLedger.balance(c, fence.book(), entry.getKey()).available();
+                        if (free != entry.getValue().free()) {
+                            return false;
+                        }
+                    }
                 }
                 for (Charge charge : t.charges()) {
                     long free = ExposureLedger.balance(c, fence.book(), charge.budget()).available();
