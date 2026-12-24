@@ -7,6 +7,9 @@ stores. Every request, including retries and settlement, goes to its stable
 home. While disconnected a home can spend only the rights it already owns.
 There is no remote quota check or distributed commit on the admission path.
 
+See [joint costs, transfer delays and exact FIFO cover](ESCROW_DELAY.md) for the
+conditional utilization bound, proof and opt-in burst controller.
+
 ## Example
 
 Use a globally unique deployment ID, an ordered list of independent Ed25519
@@ -205,6 +208,8 @@ from the repository root run the commands below with Lean 4.19 and TLC.
 
 ```sh
 lean -DwarningAsError=true formal/weighted/Weighted.lean
+lean -DwarningAsError=true formal/weighted/Delay.lean
+lean -DwarningAsError=true formal/weighted/Joint.lean
 python3 formal/weighted/matrix.py "$TLA_JAR" formal/weighted
 cd formal/weighted
 java -cp "$TLA_JAR" tlc2.TLC -config Distributed.cfg Distributed
@@ -239,23 +244,34 @@ seconds. Inspect acceptance alongside both latency distributions.
 ### Online replay
 
 Run `./gradlew :exposure:test --tests "*AdaptiveReplayTest" --rerun-tasks`.
-Each profile uses two closed-loop clients and ten windows of 40 requests.
+Each profile uses two closed-loop clients and ten windows totaling 400 requests.
 Both stores reserve 48 tokens, 5 work units and 10 paise per intent.
 Actual costs alternate between (40, 2, 8) and (24, 4, 6), with the starting
 phase varying by trial. Capacity equals the exact total measured demand.
 The final reservations can still fail if the available balance covers actual
 cost but falls short of the requested maximum.
 
-Compare PostgreSQL, static shares, immediate online transfers and transfers
-delayed by one window. The latter deliver after the next window of requests.
-Only the trace generator knows the future. The controller sees one completed
-window at a time. Five measured trials after warm-up rotate implementation
-order. Profiles cover balanced demand, 90/10, a reversal after six windows,
-alternating 95/5 and seeded irregular demand. The harness places control
-work between windows, includes it in elapsed time and reports it separately.
-Call latencies exclude inter-window waiting and external execution.
+PostgreSQL pools capacity. Static uses equal escrow shares. Guard uses
+the prior scalar surplus policy. Box and joint run the same batched policy
+with unrestricted repetition and paired costs respectively. Modes ending
+in Lag deliver each ticket after the next window. Immediate modes deliver
+at the end of the current window. Only the generator sees the trace. A
+warm-up precedes five timed trials in rotating order. Two clients each
+retain up to one or eight live reservations, draining their FIFO between
+windows. Declines leave the queue intact. At depth eight the duration of a
+success includes time spent waiting behind other reservations.
 
-Each ADAPT_CSV line lists trial, profile, mode, completions by home (two),
+Balanced, 90/10 skew, reversal after six windows, alternating 95/5 and
+seeded jitter use 40 requests per window. Burst and trap use five 90/10
+windows, then 120 requests to the hot home or 180 to the donor, followed
+by four windows of 20 or five at the opposite home. Shock places a 100/20
+spike in either direction in window five or six, with five 32/8 windows
+and four 10/10 windows. These are synthetic stress cases. The controller
+runs between windows, with time included in elapsed duration. Request
+latency excludes inter-window waiting and external execution.
+
+ADAPT_CSV (depth one) and PIPE_CSV (depth eight) list trial, profile,
+mode, completions by home (two),
 tokens used, work used, paise used, elapsed ns, reserve p99 ns, successful
 reserve-through-settle p99 ns, all-attempt p99 ns, total and longest control
 tick ns, then transfer count. Divide measured usage by 12,800, 1,200 and
