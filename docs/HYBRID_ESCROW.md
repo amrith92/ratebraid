@@ -10,6 +10,7 @@ the same request binding, atomic vector hold and measured settlement rules.
 | `ExposureLedger` | Pooled PostgreSQL transaction | Requires the book |
 | `WeightedEscrow` | Home transaction only | Final decline on a local shortage |
 | `HybridEscrow` | Home transaction, then one designated peer on shortage | Unknown peer outcome leaves a resumable pull |
+| [`MultiPeerEscrow`](MULTI_PEER_ESCROW.md) | Local first, then one bounded group | Retry the original group on ambiguity |
 
 Use one policy and stable home per request for its lifetime. The API exposes
 `reserve`, `status`, `commit`, `settle`, `settled` and `release`. It deliberately

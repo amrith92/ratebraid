@@ -24,6 +24,7 @@ For exact integer costs, persistent reservations and fenced ownership, see the
 [experimental weighted ledger](docs/EXPOSURE.md) and [distributed escrow](docs/WEIGHTED_ESCROW.md) (source builds only).
 The [payment and AI walkthroughs](docs/MISS_SUPPRESSION.md) show how to limit
 repeated peer calls when a distributed budget runs out.
+[Multi-peer escrow](docs/MULTI_PEER_ESCROW.md) collects partial contributions from a bounded group of donors.
 
 ## Get started
 

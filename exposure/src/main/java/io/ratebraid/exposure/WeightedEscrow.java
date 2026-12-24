@@ -126,59 +126,106 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
         }
     }
 
-    private record Probe(Outcome outcome, List<Charge> missing, MissSuppression.Attempt attempt) {
+    private record Probe(Outcome outcome, List<Charge> missing, int target,
+                         MissSuppression.Window gate, MissSuppression.Attempt attempt) {
+        static Probe decided(Outcome outcome) {
+            return new Probe(outcome, List.of(), 0, null, null);
+        }
     }
 
-    private Probe probe(Connection c, Intent intent, int donor, MissSuppression gate) throws SQLException {
-        String fingerprint = intent.binding() + EscrowPlan.vector(intent.charges()) + ";";
+    // Committed together with the new pull (or the suppressed decision). No
+    // per-request cursor rows. A fixed ordered route has one durable cursor.
+    private int advance(Connection c, MultiPeerEscrow route) throws SQLException {
+        var cursor = query(c, "SELECT receiver FROM rb_mail WHERE direction='cursor' AND sender=? AND transfer_id=?",
+                r -> r.getInt(1), shard, route.route());
+        int group = cursor.isEmpty() ? 0 : cursor.get(0);
+        change(c, "INSERT INTO rb_mail VALUES('cursor',?,?,?, '') "
+                + "ON CONFLICT(direction,sender,transfer_id) DO UPDATE SET receiver=excluded.receiver",
+                shard, route.route(), (group + 1) % route.groupCount());
+        return group;
+    }
+
+    private Probe probe(Connection c, Intent intent, int donor, MissSuppression.Window gate, MultiPeerEscrow route)
+            throws SQLException {
+        String fingerprint = (route == null ? "" : route.route() + ";")
+                + intent.binding() + EscrowPlan.vector(intent.charges()) + ";";
+        var single = gate;
         var rows = query(c, "SELECT receiver,costs FROM rb_mail WHERE direction='pull' AND sender=? AND transfer_id=?",
                 r -> {
                     String data = r.getString(2);
-                    if (donor != r.getInt(1) || !data.startsWith(fingerprint)) {
+                    int target = r.getInt(1);
+                    // Negative values encode groups so a legacy single-peer retry cannot take over.
+                    boolean wrong = route == null ? target != donor : target >= 0 || target < -route.groupCount();
+                    if (wrong || !data.startsWith(fingerprint)) {
                         throw new IllegalArgumentException("pull ID conflict");
                     }
-                    return decode(data.substring(fingerprint.length()));
+                    var hint = route == null ? single : route.window(-1 - target);
+                    return new Probe(null, decode(data.substring(fingerprint.length())), target, hint, null);
                 }, shard, intent.request());
         if (!rows.isEmpty()) {
-            return new Probe(null, rows.get(0), null);
+            return rows.get(0);
         }
         List<Charge> missing = new ArrayList<>();
         Outcome result = ledger.reserve(c, intent, missing);
-        MissSuppression.Attempt attempt = null;
-        if (!missing.isEmpty()) {
-            if (gate != null) {
-                attempt = gate.begin(missing);
-                if (attempt == null) {
-                    // Persist a final local decision without creating any pull or ticket.
-                    return new Probe(ledger.reserve(c, intent, null), List.of(), null);
-                }
-            }
-            change(c, "INSERT INTO rb_mail VALUES('pull',?,?,?,?)", shard, intent.request(), donor,
-                    fingerprint + EscrowPlan.vector(missing));
+        if (missing.isEmpty()) {
+            return Probe.decided(result);
         }
-        return new Probe(result, missing, attempt);
+        int target = donor;
+        if (route != null) {
+            int group = advance(c, route);
+            gate = route.window(group);
+            target = -1 - group;
+        }
+        MissSuppression.Attempt attempt = null;
+        if (gate != null) {
+            attempt = gate.begin(missing);
+            if (attempt == null) {
+                return Probe.decided(ledger.reserve(c, intent, null));
+            }
+        }
+        change(c, "INSERT INTO rb_mail VALUES('pull',?,?,?,?)", shard, intent.request(), target,
+                fingerprint + EscrowPlan.vector(missing));
+        return new Probe(result, missing, target, gate, attempt);
+    }
+
+    void verifyPull(HybridEscrow.Miss miss, Ticket ticket) throws GeneralSecurityException {
+        Transfer t = ticket.transfer();
+        if (t.from() != miss.donor() || t.to() != shard || !t.transferId().equals(miss.transferId())) {
+            throw new IllegalArgumentException("unrelated ticket");
+        }
+        verify(ticket);
     }
 
     Outcome reserveHybrid(Intent intent, int donor, HybridEscrow.Peer peer, MissSuppression gate)
             throws SQLException, GeneralSecurityException {
         home(intent);
-        Probe probe = fenced(store, fence, c -> probe(c, intent, donor, gate));
-        if (probe.missing().isEmpty()) {
-            return probe.outcome();
+        Probe p = fenced(store, fence, c -> probe(c, intent, donor, gate == null ? null : gate.window(), null));
+        if (p.missing().isEmpty()) {
+            return p.outcome();
         }
-        var miss = new HybridEscrow.Miss(plan.book(0), shard, donor, intent, probe.missing());
-        // Never hold the local writer lock across the peer call.
-        Optional<Ticket> response = peer.request(miss);
+        var miss = new HybridEscrow.Miss(plan.book(0), shard, donor, intent, p.missing());
+        var response = peer.request(miss);
         if (response.isPresent()) {
-            Transfer t = response.get().transfer();
-            if (t.from() != donor || t.to() != shard || !t.transferId().equals(miss.transferId())) {
-                throw new IllegalArgumentException("unrelated ticket");
-            }
-            verify(response.get());
+            verifyPull(miss, response.get());
         }
+        return finishPull(intent, p, response.isPresent() ? List.of(response.get()) : List.of());
+    }
+
+    Outcome reserveGroup(Intent intent, MultiPeerEscrow route) throws SQLException, GeneralSecurityException {
+        home(intent);
+        Probe p = fenced(store, fence, c -> probe(c, intent, 0, null, route));
+        if (p.missing().isEmpty()) {
+            return p.outcome();
+        }
+        // No local writer lock across any RPC. Replay the original group and gap on ambiguity.
+        var replies = route.collect(-1 - p.target(), plan.book(0), shard, intent, p.missing());
+        return finishPull(intent, p, replies);
+    }
+
+    private Outcome finishPull(Intent intent, Probe p, List<Ticket> tickets) throws SQLException {
         Outcome decision = fenced(store, fence, c -> {
-            if (response.isPresent()) {
-                move(c, response.get().transfer(), true);
+            for (Ticket ticket : tickets) {
+                move(c, ticket.transfer(), true);
             }
             Outcome result = ledger.reserve(c, intent, null);
             try (var s = c.prepareStatement(
@@ -189,8 +236,8 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
             }
             return result;
         });
-        if (gate != null) {
-            gate.completed(probe.attempt(), response.isEmpty() && decision == Outcome.DECLINED);
+        if (p.gate() != null) {
+            p.gate().completed(p.attempt(), tickets.isEmpty() && decision == Outcome.DECLINED);
         }
         return decision;
     }
@@ -198,6 +245,17 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
     /** Trusted peer endpoint. A batch of one transfers only deficits. Larger batches borrow
      * up to batch-1 additional holds from free capacity, subject to donor availability. */
     public Optional<Ticket> fund(HybridEscrow.Miss miss, int batch, PrivateKey key)
+            throws SQLException, GeneralSecurityException {
+        return fund(miss, batch, key, false);
+    }
+
+    /** Multi-peer endpoint. Partial donors can batch only on missing coordinates. */
+    public Optional<Ticket> contribute(HybridEscrow.Miss miss, int batch, PrivateKey key)
+            throws SQLException, GeneralSecurityException {
+        return fund(miss, batch, key, true);
+    }
+
+    private Optional<Ticket> fund(HybridEscrow.Miss miss, int batch, PrivateKey key, boolean partial)
             throws SQLException, GeneralSecurityException {
         if (batch < 1 || !plan.book(0).equals(miss.deployment()) || miss.donor() != shard
                 || plan.home(miss.intent().request()) != miss.home() || shard == miss.home()) {
@@ -217,23 +275,31 @@ public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
                 return stored;
             }
             List<Charge> offer = new ArrayList<>();
+            List<Charge> fragment = new ArrayList<>();
+            boolean complete = true;
             for (Charge q : miss.intent().charges()) {
                 Balance balance = ExposureLedger.balance(c, fence.book(), q.budget());
                 if (!balance.unit().equals(q.unit())) {
                     throw new IllegalArgumentException("incorrect funding unit");
                 }
                 long gap = miss.missing(q.budget());
-                if (balance.available() < gap) {
-                    change(c, "INSERT INTO rb_mail VALUES('denied',?,?,?,?)", shard, id, miss.home(), "");
-                    return Optional.empty();
-                }
-                long room = balance.available() - gap;
+                long base = Math.min(balance.available(), gap);
+                complete &= base == gap;
+                long room = balance.available() - base;
                 long extra = batch - 1L > room / q.amount() ? room : (batch - 1L) * q.amount();
-                if (gap + extra > 0) {
-                    offer.add(new Charge(q.budget(), q.unit(), gap + extra));
+                if (base + extra > 0) {
+                    Charge part = new Charge(q.budget(), q.unit(), base + extra);
+                    offer.add(part);
+                    if (partial && base > 0) {
+                        fragment.add(part);
+                    }
                 }
             }
-            var t = new Transfer(shard, miss.home(), id, offer);
+            if (!complete && fragment.isEmpty()) {
+                change(c, "INSERT INTO rb_mail VALUES('denied',?,?,?,?)", shard, id, miss.home(), "");
+                return Optional.empty();
+            }
+            var t = new Transfer(shard, miss.home(), id, complete ? offer : fragment);
             move(c, t, false);
             return Optional.of(t);
         });

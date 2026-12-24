@@ -20,12 +20,7 @@ import java.util.function.LongSupplier;
  */
 public final class MissSuppression implements WeightedAdmission {
     private final HybridEscrow route;
-    private final int maxSkips;
-    private final long maxAge;
-    private final LongSupplier clock;
-    private Attempt latest;
-    private int remaining;
-    private long skipped;
+    private final Window window;
 
     public MissSuppression(HybridEscrow route, int maxSkips, Duration maxAge) {
         this(route, maxSkips, maxAge, System::nanoTime);
@@ -33,12 +28,7 @@ public final class MissSuppression implements WeightedAdmission {
 
     MissSuppression(HybridEscrow route, int maxSkips, Duration maxAge, LongSupplier clock) {
         this.route = Objects.requireNonNull(route);
-        this.clock = Objects.requireNonNull(clock);
-        this.maxAge = maxAge.toNanos();
-        this.maxSkips = maxSkips;
-        if (maxSkips <= 0 || this.maxAge <= 0) {
-            throw new IllegalArgumentException("positive skip and age bounds required");
-        }
+        window = new Window(maxSkips, maxAge, clock);
     }
 
     record Attempt(long started, List<Charge> missing) {
@@ -60,33 +50,68 @@ public final class MissSuppression implements WeightedAdmission {
         }
     }
 
-    // Called inside the local transaction only for a fresh miss. A null return
-    // consumes one skip. Rollback can waste a skip but cannot extend a window.
-    synchronized Attempt begin(List<Charge> missing) {
-        long now = clock.getAsLong();
-        if (remaining > 0 && now - latest.started() < maxAge && latest.covers(missing)) {
-            remaining--;
-            skipped++;
-            return null;
+    static final class Window {
+        private final int maxSkips;
+        private final long maxAge;
+        private final LongSupplier clock;
+        private Attempt latest;
+        private int remaining;
+        private long skipped;
+
+        Window(int maxSkips, Duration maxAge, LongSupplier clock) {
+            this.clock = Objects.requireNonNull(clock);
+            this.maxAge = maxAge.toNanos();
+            this.maxSkips = maxSkips;
+            if (maxSkips <= 0 || this.maxAge <= 0) {
+                throw new IllegalArgumentException("positive skip and age bounds required");
+            }
         }
-        remaining = 0;
-        latest = new Attempt(now, List.copyOf(missing));
-        return latest;
+
+        // Called inside the local transaction only for a fresh miss. A null return
+        // consumes one skip. Rollback can waste a skip but cannot extend a window.
+        synchronized Attempt begin(List<Charge> missing) {
+            long now = clock.getAsLong();
+            if (remaining > 0 && now - latest.started() < maxAge && latest.covers(missing)) {
+                remaining--;
+                skipped++;
+                return null;
+            }
+            remaining = 0;
+            latest = new Attempt(now, List.copyOf(missing));
+            return latest;
+        }
+
+        // Compare by identity. Late refusals and recovery RPCs cannot restart a window.
+        synchronized void completed(Attempt attempt, boolean refused) {
+            if (!refused) {
+                remaining = 0;
+                latest = null;
+            } else if (attempt != null && attempt == latest) {
+                remaining = maxSkips;
+            }
+        }
+
+        /** Suppression decisions, including attempts whose local commit subsequently failed. */
+        public synchronized long suppressed() {
+            return skipped;
+        }
     }
 
-    // Compare by identity. Late refusals and recovery RPCs cannot restart a window.
-    synchronized void completed(Attempt attempt, boolean refused) {
-        if (!refused) {
-            remaining = 0;
-            latest = null;
-        } else if (attempt != null && attempt == latest) {
-            remaining = maxSkips;
-        }
+    Window window() {
+        return window;
+    }
+
+    Attempt begin(List<Charge> missing) {
+        return window.begin(missing);
+    }
+
+    void completed(Attempt attempt, boolean refused) {
+        window.completed(attempt, refused);
     }
 
     /** Suppression decisions, including attempts whose local commit subsequently failed. */
-    public synchronized long suppressed() {
-        return skipped;
+    public long suppressed() {
+        return window.suppressed();
     }
 
     @Override
