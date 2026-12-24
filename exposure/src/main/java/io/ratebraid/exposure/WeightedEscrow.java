@@ -30,7 +30,7 @@ import static io.ratebraid.exposure.Transactions.query;
  * Durable escrow for arbitrary integer units. Admission and settlement touch only the
  * request's immutable home. Control operations require a trusted service boundary.
  */
-public final class WeightedEscrow implements AutoCloseable {
+public final class WeightedEscrow implements WeightedAdmission, AutoCloseable {
     public record Transfer(int from, int to, String transferId, List<Charge> charges) {
         public Transfer {
             if (from < 0 || to < 0 || from == to) {
@@ -114,6 +114,7 @@ public final class WeightedEscrow implements AutoCloseable {
         return intent;
     }
 
+    @Override
     public Outcome reserve(Intent intent) throws SQLException {
         return ledger.reserve(home(intent));
     }
@@ -241,14 +242,17 @@ public final class WeightedEscrow implements AutoCloseable {
         return charges;
     }
 
+    @Override
     public Outcome commit(Intent intent) throws SQLException {
         return ledger.commit(home(intent));
     }
 
+    @Override
     public Outcome settle(Intent intent, List<Usage> actual) throws SQLException {
         return ledger.settle(home(intent), actual);
     }
 
+    @Override
     public Optional<List<Usage>> settled(Intent intent) throws SQLException {
         return ledger.settled(home(intent));
     }
@@ -258,10 +262,12 @@ public final class WeightedEscrow implements AutoCloseable {
         return fenced(store, fence, c -> DemandBalancer.read(c, plan, shard, fence, round, prior));
     }
 
+    @Override
     public Outcome release(Intent intent) throws SQLException {
         return ledger.release(home(intent));
     }
 
+    @Override
     public Optional<Outcome> status(Intent intent) throws SQLException {
         return ledger.status(home(intent));
     }
@@ -398,6 +404,12 @@ public final class WeightedEscrow implements AutoCloseable {
         Signature signer = Signature.getInstance("Ed25519");
         signer.initSign(key);
         boolean ready = fenced(store, fence, c -> {
+            // Only fund may create a pull ID. Ordinary outbox recovery may re-sign it.
+            if (t.transferId().startsWith("pull.") && query(c,
+                    "SELECT 1 FROM rb_mail WHERE direction='out' AND sender=? AND transfer_id=?",
+                    r -> r.getInt(1), shard, t.transferId()).isEmpty()) {
+                throw new IllegalArgumentException("reserved pull transfer ID");
+            }
             if (sample != null) {
                 var previous = query(c, "SELECT last_round FROM rb_donation WHERE destination=?",
                         row -> row.getLong(1), t.to());

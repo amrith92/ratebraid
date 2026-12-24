@@ -17,7 +17,7 @@ import java.util.Optional;
  * and bounds the RPC. An ambiguous call throws, leaving a durable pull to resume on retry.
  * A definite empty response allows the home to persist its final decision.
  */
-public record HybridEscrow(WeightedEscrow home, int donor, Peer peer) {
+public record HybridEscrow(WeightedEscrow home, int donor, Peer peer) implements WeightedAdmission {
     public HybridEscrow {
         Objects.requireNonNull(home);
         Objects.requireNonNull(peer);
@@ -49,14 +49,32 @@ public record HybridEscrow(WeightedEscrow home, int donor, Peer peer) {
         }
     }
 
+    @Override
     public Outcome reserve(Intent intent) throws SQLException, GeneralSecurityException {
         return home.reserveHybrid(intent, donor, peer);
     }
 
+    @Override
+    public Optional<Outcome> status(Intent intent) throws SQLException {
+        return home.status(intent);
+    }
+
+    @Override
+    public Outcome commit(Intent intent) throws SQLException {
+        return home.commit(intent);
+    }
+
+    @Override
+    public Optional<List<ExposureLedger.Usage>> settled(Intent intent) throws SQLException {
+        return home.settled(intent);
+    }
+
+    @Override
     public Outcome settle(Intent intent, List<ExposureLedger.Usage> usage) throws SQLException {
         return home.settle(intent, usage);
     }
 
+    @Override
     public Outcome release(Intent intent) throws SQLException {
         return home.release(intent);
     }

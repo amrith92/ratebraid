@@ -139,4 +139,36 @@ class HybridEscrowTest {
             assertEquals(17, x.balance("x").available() + y.balance("x").available());
         }
     }
+
+    @Test
+    void pendingPullSurvivesHandoffAtBothEnds(@TempDir Path dir) throws Exception {
+        Path a = dir.resolve("a");
+        Path b = dir.resolve("b");
+        var first = WeightedEscrow.initialize(a, plan, 0, "west");
+        var second = WeightedEscrow.initialize(b, plan, 1, "east");
+        var intent = job("handoff", 15, 12);
+        try (var x = WeightedEscrow.open(a, plan, 0, first);
+             var y = WeightedEscrow.open(b, plan, 1, second)) {
+            var fake = new WeightedEscrow.Transfer(1, 0, "pull.fake", intent.charges());
+            assertThrows(IllegalArgumentException.class, () -> y.send(fake, right.getPrivate()));
+            WeightedAdmission old = new HybridEscrow(x, 1, miss -> {
+                var ticket = y.fund(miss, 1, right.getPrivate()).orElseThrow();
+                assertEquals(ticket, y.send(ticket.transfer(), right.getPrivate()));
+                throw new SQLException("lost response");
+            });
+            assertThrows(SQLException.class, () -> old.reserve(intent));
+            assertTrue(old.status(intent).isEmpty());
+            try (var u = WeightedEscrow.open(a, plan, 0, x.handoff("nextWest"));
+                 var v = WeightedEscrow.open(b, plan, 1, y.handoff("nextEast"))) {
+                assertThrows(IllegalStateException.class, () -> old.reserve(intent));
+                WeightedAdmission next = new HybridEscrow(u, 1, miss -> v.fund(miss, 1, right.getPrivate()));
+                assertEquals(HELD, next.reserve(intent));
+                assertEquals(COMMITTED, next.commit(intent));
+                assertEquals(COMMITTED, next.status(intent).orElseThrow());
+                assertEquals(2, next.settled(intent).orElseThrow().size());
+                assertEquals(5, v.balance("x").available());
+                assertEquals(1, v.outbox(null, 5).size());
+            }
+        }
+    }
 }

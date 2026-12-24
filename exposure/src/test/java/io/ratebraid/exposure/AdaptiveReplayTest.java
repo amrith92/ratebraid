@@ -40,28 +40,17 @@ class AdaptiveReplayTest {
     private record Job(Intent intent, List<Usage> use) {
     }
 
-    private interface Reserve {
-        Outcome apply(Intent p) throws Exception;
-    }
-
-    private interface Settle {
-        Outcome apply(Intent p, List<Usage> usage) throws Exception;
-    }
-
     private static final class Calls {
         int attempts;
         int funded;
     }
 
-    private record Client(Reserve reserve, Settle settle, Calls calls) {
-        Client(Reserve reserve, Settle settle) {
-            this(reserve, settle, new Calls());
-        }
+    private record Client(WeightedAdmission ledger, Calls calls) {
     }
 
     private static Client client(WeightedEscrow local, WeightedEscrow donor, int peer, KeyPair[] keys, String mode) {
         if (!mode.startsWith("pull")) {
-            return new Client(local::reserve, local::settle);
+            return new Client(local, new Calls());
         }
         var calls = new Calls();
         var h = new HybridEscrow(local, peer, miss -> {
@@ -80,7 +69,7 @@ class AdaptiveReplayTest {
             }
             return reply;
         });
-        return new Client(h::reserve, h::settle, calls);
+        return new Client(h, calls);
     }
 
     private static List<Job> jobs(EscrowPlan plan, int home, int trial) {
@@ -149,7 +138,7 @@ class AdaptiveReplayTest {
             go.await();
             for (Job job : trace) {
                 long begin = System.nanoTime();
-                Outcome outcome = client.reserve().apply(job.intent());
+                Outcome outcome = client.ledger().reserve(job.intent());
                 long admitted = System.nanoTime();
                 admission.add(admitted - begin);
                 if (outcome == Outcome.HELD) {
@@ -172,7 +161,7 @@ class AdaptiveReplayTest {
 
         private void finish(Client client, Pending pending) throws Exception {
             Job job = pending.job();
-            Outcome result = client.settle().apply(job.intent(), job.use());
+            Outcome result = client.ledger().settle(job.intent(), job.use());
             long duration = System.nanoTime() - pending.start();
             assertEquals(Outcome.COMMITTED, result);
             all.add(duration);
@@ -381,7 +370,7 @@ class AdaptiveReplayTest {
                 admin.provision(fence, b.name(), b.unit(), b.mode(), b.initial());
             }
             var pg = new ExposureLedger(pool, fence);
-            var client = new Client(pg::reserve, pg::settle);
+            var client = new Client(pg, new Calls());
             measure(threads, trial, profile, mode, plan, client, client, null, pg);
             return;
         }

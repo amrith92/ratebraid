@@ -1,11 +1,12 @@
 # Distributed weighted escrow
 
-The experimental `:exposure` module provides two execution paths for the
+The experimental `:exposure` module provides pooled and distributed execution paths for the
 same integer charge vector. [ExposureLedger](EXPOSURE.md) pools rights in
 PostgreSQL. `WeightedEscrow` partitions them across independent local SQLite
 stores. Every request, including retries and settlement, goes to its stable
 home. While disconnected a home can spend only the rights it already owns.
-There is no remote quota check or distributed commit on the admission path.
+Plain escrow has no remote admission dependency. The optional
+[hybrid policy](HYBRID_ESCROW.md) contacts a designated peer on local misses.
 
 See [joint costs, transfer delays and exact FIFO cover](ESCROW_DELAY.md) for the
 conditional utilization bound, proof and opt-in burst controller.
@@ -251,11 +252,13 @@ phase varying by trial. Capacity equals the exact total measured demand.
 The final reservations can still fail if the available balance covers actual
 cost but falls short of the requested maximum.
 
-PostgreSQL pools capacity. Static uses equal escrow shares. Guard uses
-the prior scalar surplus policy. Box and joint run the same batched policy
-with unrestricted repetition and paired costs respectively. Modes ending
-in Lag deliver each ticket after the next window. Immediate modes deliver
-at the end of the current window. Only the generator sees the trace. A
+PostgreSQL pools capacity. Static uses equal escrow shares. JointLag uses
+paired feasible costs. MinimaxLag minimizes one-decision worst-case regret
+under unrestricted demand. EstimateLag uses inferred demand caps. These
+three deliver each ticket after the next window. Pull1 borrows the exact
+deficit on a local miss. Pull8 also requests up to seven more holds. Pull8Delay
+adds a 2 ms sleep per call. No pull mode runs background ticks.
+Only the generator sees the trace. A
 warm-up precedes five timed trials in rotating order. Two clients each
 retain up to one or eight live reservations, draining their FIFO between
 windows. Declines leave the queue intact. At depth eight the duration of a
@@ -277,3 +280,8 @@ reserve-through-settle p99 ns, all-attempt p99 ns, total and longest control
 tick ns, then transfer count. Divide measured usage by 12,800, 1,200 and
 2,800 respectively. Use all-attempt and successful latency alongside
 utilization. A lower successful p99 alone can result from more declines.
+
+MISS_CSV lists depth, trial, profile, mode, peer calls and funded calls.
+Coordination frequency divides synchronous contacts by attempts, including
+denials. Every pooled admission contacts PostgreSQL. Local settlement and
+background transfers are separate. A funded call can still end in decline.

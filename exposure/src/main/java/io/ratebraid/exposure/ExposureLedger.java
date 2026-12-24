@@ -18,7 +18,7 @@ import static io.ratebraid.exposure.Transactions.query;
  * on the same PostgreSQL book as its ownership changes. A receipt describes ledger
  * state only. It never grants permission to repeat an external side effect.
  */
-public final class ExposureLedger {
+public final class ExposureLedger implements WeightedAdmission {
     public enum Outcome {
         HELD, DECLINED, COMMITTED, RELEASED
     }
@@ -99,6 +99,7 @@ public final class ExposureLedger {
         return rows.get(0);
     }
 
+    @Override
     public Optional<Outcome> status(Intent intent) throws SQLException {
         return fenced(source, fence, c -> status(c, intent));
     }
@@ -122,6 +123,7 @@ public final class ExposureLedger {
     }
 
     /** Persist the decision, including a decline. Replays return the current outcome. */
+    @Override
     public Outcome reserve(Intent intent) throws SQLException {
         return fenced(source, fence, c -> reserve(c, intent, null));
     }
@@ -163,12 +165,14 @@ public final class ExposureLedger {
     }
 
     /** Irreversibly consume the hold. A repeat commit succeeds without a new debit. */
+    @Override
     public Outcome commit(Intent intent) throws SQLException {
         return settle(intent, intent.charges().stream()
                 .map(c -> new Usage(c.budget(), c.unit(), c.amount())).toList());
     }
 
     /** Commit measured costs exactly once and free the unused portion of each hold. */
+    @Override
     public Outcome settle(Intent intent, List<Usage> actual) throws SQLException {
         var usage = actual.stream().sorted(Comparator.comparing(Usage::budget)).toList();
         if (intent.charges().size() != usage.size()) {
@@ -186,6 +190,7 @@ public final class ExposureLedger {
     }
 
     /** Recover the exact committed vector following an ambiguous acknowledgement. */
+    @Override
     public Optional<List<Usage>> settled(Intent intent) throws SQLException {
         return fenced(source, fence, c -> status(c, intent).orElse(null) == Outcome.COMMITTED
                 ? Optional.of(receipt(c, intent)) : Optional.empty());
@@ -204,6 +209,7 @@ public final class ExposureLedger {
     }
 
     /** Only after independently confirming that the instruction cannot execute. */
+    @Override
     public Outcome release(Intent intent) throws SQLException {
         return finish(intent, Outcome.RELEASED, List.of());
     }
