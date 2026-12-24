@@ -6,7 +6,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 export LEAN_PATH="$out"
 lean --version
-for file in Weighted Delay Joint Regret Hybrid; do
+for file in Weighted Delay Joint Regret Hybrid Suppression; do
   echo "Checking $file"
   if grep -En '^[[:space:]]*(axiom|constant)[[:space:]]' "$file.lean"; then exit 1; fi
   lean -DwarningAsError=true -o "$out/$file.olean" "$file.lean" | tee "$out/$file.log"

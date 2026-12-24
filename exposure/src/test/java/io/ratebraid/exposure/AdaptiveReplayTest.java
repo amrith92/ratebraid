@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,8 +35,10 @@ class AdaptiveReplayTest {
     private static final int WINDOWS = 10;
     private static final int WIDTH = 40;
     private static final int N = WINDOWS * WIDTH;
-    private final List<Budget> budgets = List.of(new Budget("tokens", "token", 32L * N, FIXED),
-            new Budget("work", "inference", 3L * N, FIXED), new Budget("bill", "paise", 7L * N, FIXED));
+    private static final String PRESSURE = System.getenv("RATEBRAID_PRESSURE");
+    private static final int CAP = "half".equals(PRESSURE) ? N / 2 : N;
+    private final List<Budget> budgets = List.of(new Budget("tokens", "token", 32L * CAP, FIXED),
+            new Budget("work", "inference", 3L * CAP, FIXED), new Budget("bill", "paise", 7L * CAP, FIXED));
 
     private record Job(Intent intent, List<Usage> use) {
     }
@@ -69,7 +72,9 @@ class AdaptiveReplayTest {
             }
             return reply;
         });
-        return new Client(h, calls);
+        WeightedAdmission admission = mode.startsWith("pullQuiet")
+                ? new MissSuppression(h, 15, Duration.ofMillis(25)) : h;
+        return new Client(admission, calls);
     }
 
     private static List<Job> jobs(EscrowPlan plan, int home, int trial) {
@@ -348,6 +353,13 @@ class AdaptiveReplayTest {
                 int funded = a.calls().funded + b.calls().funded;
                 assertTrue(funded <= pulls && pulls <= N);
                 assertEquals(0, overhead);
+                if (a.ledger() instanceof MissSuppression first && b.ledger() instanceof MissSuppression second) {
+                    long suppressed = first.suppressed() + second.suppressed();
+                    assertTrue(pulls + suppressed <= N);
+                    assertTrue(pulls + suppressed >= N - x.good.size() - y.good.size());
+                    System.out.println("SKIP_CSV," + depth + "," + trial + "," + profile + "," + mode + ","
+                            + suppressed);
+                }
                 System.out.println("MISS_CSV," + depth + "," + trial + "," + profile + "," + mode + ","
                         + pulls + "," + funded);
             }
@@ -401,7 +413,11 @@ class AdaptiveReplayTest {
                      var c = pool.getConnection(); var s = c.createStatement()) {
                     s.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
-                for (int live : List.of(1, 8)) {
+                if (PRESSURE != null) {
+                    assertTrue(List.of("full", "half").contains(PRESSURE));
+                    System.out.println("PRESSURE_CSV," + PRESSURE);
+                }
+                for (int live : PRESSURE == null ? List.of(1, 8) : List.of(8)) {
                     depth = live;
                     replay(directory, pool, keys, threads);
                 }
@@ -415,6 +431,9 @@ class AdaptiveReplayTest {
             throws Exception {
         var modes = List.of("postgres", "static", "jointLag", "minimaxLag", "estimateLag",
                 "pull1", "pull8", "pull8Delay");
+        if (PRESSURE != null) {
+            modes = List.of("postgres", "static", "pull8", "pullQuiet", "pull8Delay", "pullQuietDelay");
+        }
         for (int trial = 0; trial <= 5; trial++) {
             for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
                     "burst", "trap", "shock")) {
