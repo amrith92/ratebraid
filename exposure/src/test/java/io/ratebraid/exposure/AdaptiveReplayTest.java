@@ -48,7 +48,39 @@ class AdaptiveReplayTest {
         Outcome apply(Intent p, List<Usage> usage) throws Exception;
     }
 
-    private record Client(Reserve reserve, Settle settle) {
+    private static final class Calls {
+        int attempts;
+        int funded;
+    }
+
+    private record Client(Reserve reserve, Settle settle, Calls calls) {
+        Client(Reserve reserve, Settle settle) {
+            this(reserve, settle, new Calls());
+        }
+    }
+
+    private static Client client(WeightedEscrow local, WeightedEscrow donor, int peer, KeyPair[] keys, String mode) {
+        if (!mode.startsWith("pull")) {
+            return new Client(local::reserve, local::settle);
+        }
+        var calls = new Calls();
+        var h = new HybridEscrow(local, peer, miss -> {
+            calls.attempts++;
+            if (mode.endsWith("Delay")) {
+                try {
+                    Thread.sleep(2);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.sql.SQLException("interrupted peer call", e);
+                }
+            }
+            var reply = donor.fund(miss, mode.equals("pull1") ? 1 : 8, keys[peer].getPrivate());
+            if (reply.isPresent()) {
+                calls.funded++;
+            }
+            return reply;
+        });
+        return new Client(h::reserve, h::settle, calls);
     }
 
     private static List<Job> jobs(EscrowPlan plan, int home, int trial) {
@@ -283,7 +315,7 @@ class AdaptiveReplayTest {
             go.countDown();
             one.get();
             two.get();
-            if (control != null && !mode.equals("static") && window + 1 < WINDOWS) {
+            if (control != null && !mode.equals("static") && !mode.startsWith("pull") && window + 1 < WINDOWS) {
                 long before = System.nanoTime();
                 control.tick(window + 1);
                 long duration = System.nanoTime() - before;
@@ -322,6 +354,14 @@ class AdaptiveReplayTest {
                 }
                 System.out.println(line);
             }
+            if (mode.startsWith("pull")) {
+                int pulls = a.calls().attempts + b.calls().attempts;
+                int funded = a.calls().funded + b.calls().funded;
+                assertTrue(funded <= pulls && pulls <= N);
+                assertEquals(0, overhead);
+                System.out.println("MISS_CSV," + depth + "," + trial + "," + profile + "," + mode + ","
+                        + pulls + "," + funded);
+            }
             String label = depth == 1 ? "ADAPT_CSV," : "PIPE_CSV,";
             System.out.println(label + trial + "," + profile + "," + mode + "," + x.good.size() + ","
                     + y.good.size() + "," + actual[0] + "," + actual[1] + "," + actual[2] + "," + elapsed + ","
@@ -352,8 +392,8 @@ class AdaptiveReplayTest {
         try (var x = WeightedEscrow.open(a, plan, 0, first);
              var y = WeightedEscrow.open(b, plan, 1, second)) {
             var controller = new Controller(new WeightedEscrow[]{x, y}, keys, mode, depth);
-            measure(threads, trial, profile, mode, plan, new Client(x::reserve, x::settle),
-                    new Client(y::reserve, y::settle), controller, null);
+            measure(threads, trial, profile, mode, plan, client(x, y, 1, keys, mode),
+                    client(y, x, 0, keys, mode), controller, null);
         }
     }
 
@@ -384,8 +424,8 @@ class AdaptiveReplayTest {
 
     private void replay(Path directory, HikariDataSource pool, KeyPair[] keys, ExecutorService threads)
             throws Exception {
-        var modes = List.of("postgres", "static", "guardLag", "joint", "jointLag", "minimax", "minimaxLag",
-                "estimate", "estimateLag", "minimaxLag2", "estimateLag2");
+        var modes = List.of("postgres", "static", "jointLag", "minimaxLag", "estimateLag",
+                "pull1", "pull8", "pull8Delay");
         for (int trial = 0; trial <= 5; trial++) {
             for (String profile : List.of("balanced", "skew", "reverse", "swing", "jitter",
                     "burst", "trap", "shock")) {

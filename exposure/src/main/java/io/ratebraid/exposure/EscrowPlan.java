@@ -68,7 +68,7 @@ public final class EscrowPlan {
         return Math.floorMod(java.nio.ByteBuffer.wrap(digest(id(request))).getInt(), keys.size());
     }
 
-    private static byte[] digest(String text) {
+    static byte[] digest(String text) {
         try {
             return MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.US_ASCII));
         } catch (NoSuchAlgorithmException e) {

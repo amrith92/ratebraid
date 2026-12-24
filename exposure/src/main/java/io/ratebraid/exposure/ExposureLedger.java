@@ -123,34 +123,43 @@ public final class ExposureLedger {
 
     /** Persist the decision, including a decline. Replays return the current outcome. */
     public Outcome reserve(Intent intent) throws SQLException {
-        return fenced(source, fence, c -> {
-            var previous = status(c, intent);
-            if (previous.isPresent()) {
-                return previous.get();
+        return fenced(source, fence, c -> reserve(c, intent, null));
+    }
+
+    // A supplied collector defers only a fresh decline. Existing outcomes remain final.
+    Outcome reserve(Connection c, Intent intent, List<Charge> missing) throws SQLException {
+        var previous = status(c, intent);
+        if (previous.isPresent()) {
+            return previous.get();
+        }
+        String book = fence.book();
+        Outcome decision = Outcome.HELD;
+        for (Charge charge : intent.charges()) {
+            Balance balance = balance(c, book, charge.budget());
+            if (!balance.unit().equals(charge.unit())) {
+                throw new IllegalArgumentException("incorrect budget unit");
             }
-            String book = fence.book();
-            Outcome decision = Outcome.HELD;
-            for (Charge charge : intent.charges()) {
-                Balance balance = balance(c, book, charge.budget());
-                if (!balance.unit().equals(charge.unit())) {
-                    throw new IllegalArgumentException("incorrect budget unit");
-                }
-                if (charge.amount() > balance.available()) {
-                    decision = Outcome.DECLINED;
-                }
-            }
-            change(c, "INSERT INTO rb_request(book_id, request_id, binding, outcome) VALUES (?,?,?,?)",
-                    book, intent.request(), intent.binding(), decision.name());
-            for (Charge charge : intent.charges()) {
-                change(c, "INSERT INTO rb_charge(book_id, request_id, budget_id, unit, amount) VALUES (?,?,?,?,?)",
-                        book, intent.request(), charge.budget(), charge.unit(), charge.amount());
-                if (decision == Outcome.HELD) {
-                    change(c, "UPDATE rb_budget SET held=held+? WHERE book_id=? AND budget_id=?",
-                            charge.amount(), book, charge.budget());
+            if (charge.amount() > balance.available()) {
+                decision = Outcome.DECLINED;
+                if (missing != null) {
+                    missing.add(new Charge(charge.budget(), charge.unit(), charge.amount() - balance.available()));
                 }
             }
+        }
+        if (missing != null && decision == Outcome.DECLINED) {
             return decision;
-        });
+        }
+        change(c, "INSERT INTO rb_request(book_id, request_id, binding, outcome) VALUES (?,?,?,?)",
+                book, intent.request(), intent.binding(), decision.name());
+        for (Charge charge : intent.charges()) {
+            change(c, "INSERT INTO rb_charge(book_id, request_id, budget_id, unit, amount) VALUES (?,?,?,?,?)",
+                    book, intent.request(), charge.budget(), charge.unit(), charge.amount());
+            if (decision == Outcome.HELD) {
+                change(c, "UPDATE rb_budget SET held=held+? WHERE book_id=? AND budget_id=?",
+                        charge.amount(), book, charge.budget());
+            }
+        }
+        return decision;
     }
 
     /** Irreversibly consume the hold. A repeat commit succeeds without a new debit. */

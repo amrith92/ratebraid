@@ -118,6 +118,129 @@ public final class WeightedEscrow implements AutoCloseable {
         return ledger.reserve(home(intent));
     }
 
+    void checkDonor(int donor) {
+        plan.book(donor);
+        if (shard == donor) {
+            throw new IllegalArgumentException("self funding");
+        }
+    }
+
+    private record Probe(Outcome outcome, List<Charge> missing) {
+    }
+
+    private Probe probe(Connection c, Intent intent, int donor) throws SQLException {
+        String fingerprint = intent.binding() + EscrowPlan.vector(intent.charges()) + ";";
+        var rows = query(c, "SELECT receiver,costs FROM rb_mail WHERE direction='pull' AND sender=? AND transfer_id=?",
+                r -> {
+                    String data = r.getString(2);
+                    if (donor != r.getInt(1) || !data.startsWith(fingerprint)) {
+                        throw new IllegalArgumentException("pull ID conflict");
+                    }
+                    return decode(data.substring(fingerprint.length()));
+                }, shard, intent.request());
+        if (!rows.isEmpty()) {
+            return new Probe(null, rows.get(0));
+        }
+        List<Charge> missing = new ArrayList<>();
+        Outcome result = ledger.reserve(c, intent, missing);
+        if (!missing.isEmpty()) {
+            change(c, "INSERT INTO rb_mail VALUES('pull',?,?,?,?)", shard, intent.request(), donor,
+                    fingerprint + EscrowPlan.vector(missing));
+        }
+        return new Probe(result, missing);
+    }
+
+    Outcome reserveHybrid(Intent intent, int donor, HybridEscrow.Peer peer)
+            throws SQLException, GeneralSecurityException {
+        home(intent);
+        Probe probe = fenced(store, fence, c -> probe(c, intent, donor));
+        if (probe.missing().isEmpty()) {
+            return probe.outcome();
+        }
+        var miss = new HybridEscrow.Miss(plan.book(0), shard, donor, intent, probe.missing());
+        // Never hold the local writer lock across the peer call.
+        Optional<Ticket> response = peer.request(miss);
+        if (response.isPresent()) {
+            Transfer t = response.get().transfer();
+            if (t.from() != donor || t.to() != shard || !t.transferId().equals(miss.transferId())) {
+                throw new IllegalArgumentException("unrelated ticket");
+            }
+            verify(response.get());
+        }
+        return fenced(store, fence, c -> {
+            if (response.isPresent()) {
+                move(c, response.get().transfer(), true);
+            }
+            Outcome result = ledger.reserve(c, intent, null);
+            try (var s = c.prepareStatement(
+                    "DELETE FROM rb_mail WHERE direction='pull' AND sender=? AND transfer_id=?")) {
+                s.setInt(1, shard);
+                s.setString(2, intent.request());
+                s.executeUpdate();
+            }
+            return result;
+        });
+    }
+
+    /** Trusted peer endpoint. A batch of one transfers only deficits. Larger batches borrow
+     * up to batch-1 additional holds from free capacity, subject to donor availability. */
+    public Optional<Ticket> fund(HybridEscrow.Miss miss, int batch, PrivateKey key)
+            throws SQLException, GeneralSecurityException {
+        if (batch < 1 || !plan.book(0).equals(miss.deployment()) || miss.donor() != shard
+                || plan.home(miss.intent().request()) != miss.home() || shard == miss.home()) {
+            throw new IllegalArgumentException("invalid funding request");
+        }
+        String id = miss.transferId();
+        Optional<Transfer> transfer = fenced(store, fence, c -> {
+            var prior = query(c, "SELECT direction,costs,receiver FROM rb_mail WHERE direction IN ('out','denied')"
+                    + " AND sender=? AND transfer_id=?", r -> r.getString(1).equals("out")
+                    ? Optional.of(new Transfer(shard, r.getInt(3), id, decode(r.getString(2))))
+                    : Optional.<Transfer>empty(), shard, id);
+            if (!prior.isEmpty()) {
+                Optional<Transfer> stored = prior.get(0);
+                if (stored.isPresent() && stored.get().to() != miss.home()) {
+                    throw new IllegalArgumentException("pull conflicts with an existing destination");
+                }
+                return stored;
+            }
+            List<Charge> offer = new ArrayList<>();
+            for (Charge q : miss.intent().charges()) {
+                Balance balance = ExposureLedger.balance(c, fence.book(), q.budget());
+                if (!balance.unit().equals(q.unit())) {
+                    throw new IllegalArgumentException("incorrect funding unit");
+                }
+                long gap = miss.missing(q.budget());
+                if (balance.available() < gap) {
+                    change(c, "INSERT INTO rb_mail VALUES('denied',?,?,?,?)", shard, id, miss.home(), "");
+                    return Optional.empty();
+                }
+                long room = balance.available() - gap;
+                long extra = batch - 1L > room / q.amount() ? room : (batch - 1L) * q.amount();
+                if (gap + extra > 0) {
+                    offer.add(new Charge(q.budget(), q.unit(), gap + extra));
+                }
+            }
+            var t = new Transfer(shard, miss.home(), id, offer);
+            move(c, t, false);
+            return Optional.of(t);
+        });
+        if (transfer.isEmpty()) {
+            return Optional.empty();
+        }
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(key);
+        return Optional.of(sign(transfer.get(), signer));
+    }
+
+    private static List<Charge> decode(String costs) {
+        List<Charge> charges = new ArrayList<>();
+        for (String item : costs.substring(1).split("[|]")) {
+            String[] parts = item.split(",");
+            charges.add(new Charge(parts[0], parts[1], Long.parseLong(parts[2])));
+        }
+        return charges;
+    }
+
     public Outcome commit(Intent intent) throws SQLException {
         return ledger.commit(home(intent));
     }
@@ -271,7 +394,7 @@ public final class WeightedEscrow implements AutoCloseable {
         if (shard != t.from()) {
             throw new IllegalArgumentException("wrong sender");
         }
-        byte[] bytes = payload(t);
+        plan.book(t.to());
         Signature signer = Signature.getInstance("Ed25519");
         signer.initSign(key);
         boolean ready = fenced(store, fence, c -> {
@@ -307,10 +430,14 @@ public final class WeightedEscrow implements AutoCloseable {
         if (!ready) {
             return Optional.empty();
         }
-        signer.update(bytes);
+        return Optional.of(sign(t, signer));
+    }
+
+    private Ticket sign(Transfer t, Signature signer) throws GeneralSecurityException {
+        signer.update(payload(t));
         Ticket ticket = new Ticket(t, Base64.getEncoder().encodeToString(signer.sign()));
         verify(ticket);
-        return Optional.of(ticket);
+        return ticket;
     }
 
     /** Signed transfers stay valid across handoffs. A duplicate never returns additional credit. */
@@ -354,12 +481,7 @@ public final class WeightedEscrow implements AutoCloseable {
         return fenced(store, fence, c -> query(c,
                 "SELECT receiver,transfer_id,costs FROM rb_mail WHERE direction='out' AND transfer_id>?"
                         + " ORDER BY transfer_id LIMIT ?", r -> {
-                    List<Charge> charges = new ArrayList<>();
-                    for (String item : r.getString(3).substring(1).split("[|]")) {
-                        String[] parts = item.split(",");
-                        charges.add(new Charge(parts[0], parts[1], Long.parseLong(parts[2])));
-                    }
-                    return new Transfer(shard, r.getInt(1), r.getString(2), charges);
+                    return new Transfer(shard, r.getInt(1), r.getString(2), decode(r.getString(3)));
                 }, after == null ? "" : id(after), limit));
     }
 
