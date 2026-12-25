@@ -28,6 +28,7 @@ class Drive {
         }
     }
     record Case(String mode, String profile, int period) {}
+    static final boolean PARTIAL = "1".equals(System.getenv("PARTIAL"));
     static int ep;
     public static void main(String[] args) throws Exception {
         String dir = args[1];
@@ -38,7 +39,8 @@ class Drive {
             arr[i].wr.writeInt(arr[1 - i].listen);
             arr[i].wr.flush();
         }
-        var modes = List.of("pooled", "reclaim", "assist");
+        var modes = PARTIAL ? List.of("pooled", "static", "each", "batch4")
+                            : List.of("pooled", "reclaim", "assist");
         try (var f = new PrintWriter(dir + "/cases.csv")) {
             f.println("epoch,fork,profile,mode,period_us,waves,elapsed_ns");
             for (int run = 0; run <= forks; run++) {
@@ -47,6 +49,11 @@ class Drive {
                     if (run == 0) {
                         cases.add(new Case(mode, "overload", 3000));
                         cases.add(new Case(mode, "skew", 3500));
+                        continue;
+                    }
+                    if (PARTIAL) {
+                        for (String p : List.of("skewload", "step", "vary", "randomload", "flip", "overload"))
+                            cases.add(new Case(mode, p, 2000));
                         continue;
                     }
                     for (String p : List.of("step", "reverse", "flip", "overload", "skewload", "random",

@@ -95,3 +95,57 @@ The auditor reads each decision from the binary logs, reconstructs eligible
 prefixes, verifies matching traffic and checks service, merchant and account
 limits. It checks loan origin, effective cap, isolation and the pooled count
 on every burst. Output includes summary.csv, forks.csv and waves.csv.
+
+## Partial refills
+
+[ContinuousEntitlement](../../docs/CONTINUOUS_ENTITLEMENT.md) shares
+only clipped home refill. Static, each-step and batched modes have the
+same home bucket. The full-refill controllers above would reset too
+early on these traces. The Lua primary uses the same script with the
+new earned-credit argument and no gateway reservation.
+
+Each owner starts with 50 and earns five permits per 61 logical seconds.
+The service has a burst of 100 and earns ten per step. The two narrower
+limits refill fully. The partial replay uses the same gateway processes,
+sticky identities, script, instrumentation and host topology as above.
+We ran five JVM pairs on a shared host at 2 ms scheduled spacing. There
+were 120 measured trials and 586,000 decisions. Cells give median pooled
+utilization and scheduled p99 in milliseconds. See the [summary and
+ranges](continuous-summary.csv) and [per-run evidence](continuous-forks.csv).
+
+| Eligible demand | Static | Every step | Every four steps | Redis Lua |
+| --- | ---: | ---: | ---: | ---: |
+| Steady 18/2 | 69.14% / 3.02 | 96.12% / 11.30 | 96.70% / 9.77 | 100% / 4.74 |
+| 18 vs 2 then 5 | 89.23% / 0.49 | 97.56% / 1.05 | 97.27% / 2.47 | 100% / 4.38 |
+| 18 vs varying 1–5 | 79.47% / 1.05 | 97.42% / 1.44 | 96.89% / 4.18 | 100% / 8.24 |
+| Random reversal 18/2 | 97.59% / 1.91 | 98.55% / 4.00 | 98.19% / 11.99 | 100% / 13.13 |
+| Alternating 9/1 | 100% / 0.53 | 100% / 1.25 | 100% / 1.94 | 100% / 5.52 |
+| Both busy 10/10 | 100% / 4.01 | 100% / 0.88 | 100% / 6.80 | 100% / 4.17 |
+
+Both sharing modes preserved all 57,317 starts due under independent
+private buckets across 6,200 steps each. Under steady skew batching cut
+one-way messages from 199 to 49 per trial (36.85 to 9.07 per 1,000 offers).
+Both sent zero messages under sustained two-sided overload. Redis uses
+one script per offer, pipelined in groups up to 32. Batching reduced
+messages but increased scheduled p99 under random reversals. The batched
+steady-skew p99 ranged from 0.78 to 24.72 ms. Wake-up and backlog dominated
+some runs, so these timings cannot establish a consistent speed ranking.
+
+Neither sharing arm waits for credit. Each offer has at least one replay
+step to arrive. At the next poll the adapter advances, drains earlier
+reports, then rotates any due interval. An initial harness rotated first,
+which disproportionately expired every-step offers. Those exploratory
+timings are excluded. The audit checks every service decision against
+the pooled envelope and the local reference, along with leaf eligibility,
+one-use reports and transfer volumes.
+
+From the repository root with the dependencies above, run
+
+    python3 formal/refill/continuous.py
+    ./gradlew :core:test --tests '*ContinuousEntitlementTest'
+    cd benchmarks/refill
+    PARTIAL=1 REDIS_BIN=/usr/bin bash run.sh partial-out
+    python3 audit.py partial-out --continuous
+
+Use the same command without PARTIAL and without --continuous to reproduce
+the original full-refill matrix in a fresh directory.

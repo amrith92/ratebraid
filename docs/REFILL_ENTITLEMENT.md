@@ -18,8 +18,8 @@ gateways needs its own share back at the next full refill. The
 [measured trade-off](BENCHMARKS.md#gateway-entitlements) is more frequent
 coordination and occasional unused capacity when a loan arrives late.
 If your service spends continuously between refills, this controller's
-reset rule would grant too much credit. Use fixed shares until the
-application can enforce the full-refill contract.
+reset rule would grant too much credit. Keep fixed shares or evaluate
+[sharing only clipped refill](CONTINUOUS_ENTITLEMENT.md) on a common clock.
 
 ## Contract
 

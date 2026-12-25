@@ -156,6 +156,10 @@ public class Node {
     Wave prepare(String mode, String profile, int epoch, int w, int seed) {
         Wave x = new Wave();
         int[] v = shape(profile, w, seed);
+        if (Drive.PARTIAL) {
+            v[1] /= 10;
+            v[2] = profile.equals("vary") ? 1 + ((w / 16 * 3 + seed) % 5) : v[2] / 10;
+        }
         x.valid = v[0] == id ? v[1] : v[2];
         // Distinct owners have disjoint merchants. A repeat and a sixth
         // distinct account exercise the two narrower rejection paths.
@@ -172,7 +176,7 @@ public class Node {
         boolean pooled = mode.equals("pooled");
         if (pooled) {
             String prefix = epoch + ":";
-            String suffix = arg("" + (w + 1)) + arg("" + (RATE * 61));
+            String suffix = arg("" + (w + 1)) + arg("" + (Drive.PARTIAL ? 10 * U : RATE * 61));
             String cmd = "*8\r\n" + arg("EVALSHA") + arg(redis.sha) + arg("3");
             for (int j = 0; j < x.n; j++) {
                 String base = prefix + "{s}";
@@ -191,12 +195,16 @@ public class Node {
         Fenced c = switch (mode) {
             case "assist" -> new Variable(id, epoch, send, 250_000);
             case "reclaim" -> new Reclaim(id, epoch, send);
+            case "static" -> new Continuous(id, epoch, send, 0);
+            case "each" -> new Continuous(id, epoch, send, 1);
+            case "batch4" -> new Continuous(id, epoch, send, 4);
             case "pooled" -> null;
             default -> throw new IllegalArgumentException(mode);
         };
         ctrl = c;
         Variable v = c instanceof Variable vc ? vc : null;
         Reclaim r = c instanceof Reclaim rc ? rc : null;
+        Continuous part = c instanceof Continuous pc ? pc : null;
         var l = RatebraidLimiter.builder()
                         .withPolicies(List.of())
                         .withMaxPolicies(2)
@@ -226,11 +234,13 @@ public class Node {
                 c.poll(t);
             if (!pooled) {
                 for (int j = 0; j < x.n; j++) {
-                    if (v != null ? v.ready(t, x.n - j) : r.ready()) {
+                    if (part != null ? part.budget.hasPermit() : v != null ? v.ready(t, x.n - j) : r.ready()) {
                         batch.add(mb, key(x.m[j]));
                         batch.add(ab, key(x.a[j]));
                         if (batch.checkNanos(t) == 0) {
-                            if (v != null)
+                            if (part != null)
+                                part.budget.commit();
+                            else if (v != null)
                                 v.commit(t);
                             else
                                 r.commit();
@@ -271,6 +281,10 @@ public class Node {
                 x.ex = v.exported;
                 x.im = v.imported;
             }
+            if (part != null) {
+                x.ex = part.sentCredit;
+                x.im = part.acceptedCredit;
+            }
             if (r != null) {
                 x.opening = 50;
                 x.ex = r.exported;
@@ -290,10 +304,10 @@ public class Node {
         log.writeInt(waves);
         for (long n : new long[] {calls, across, bytes, pooled ? 0 : c.statuses, pooled ? 0 : c.sends,
                      pooled ? 0 : c.received, pooled ? 0 : c.dropped,
-                     pooled ? 0
+                     pooled || part != null ? 0
                              : v == null ? r.waits
                                          : v.waitCount,
-                     pooled ? 0
+                     pooled || part != null ? 0
                              : v == null ? r.waitTime
                                          : v.waitTime})
             log.writeLong(n);

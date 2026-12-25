@@ -17,7 +17,7 @@ fi
 sed '$d' "$core/LocalPermitEscrow.java" >build/LocalPermitEscrow.java
 cat baseline.inc >>build/LocalPermitEscrow.java
 java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -cp "$CORE_CP" -d build \
-  "$core/adaptive/RefillEntitlement.java" build/LocalPermitEscrow.java src/*.java
+  "$core/adaptive/RefillEntitlement.java" "$core/adaptive/ContinuousEntitlement.java" build/LocalPermitEscrow.java src/*.java
 R=${REDIS_BIN:-/usr/bin}
 base=${PORT:-19691}
 dirpath=$(cd "$dir" && pwd)
