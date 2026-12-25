@@ -41,7 +41,7 @@ def write(path, data):
             w.writerow({k: round(v, 6) if isinstance(v, float) else v for k, v in r.items()})
 
 
-def run(root, partial=False):
+def run(root, partial=False, continuous=False):
     dest = Path(root)
     allrows = []
     ids = {}
@@ -50,7 +50,7 @@ def run(root, partial=False):
     for sub in sorted(dest.glob("f[0-9]*")):
         with open(sub / "cases.csv") as cf:
             cases = list(csv.DictReader(cf))
-        if len(cases) != 36:
+        if len(cases) != (32 if continuous else 36):
             if partial:
                 continue
             raise ValueError(sub)
@@ -78,7 +78,12 @@ def run(root, partial=False):
                 maintenance = []
                 ends = []
                 counts = Counter()
-                pool = gold = 0
+                pool = gold = 100 * U if continuous else 0
+                home = [50, 50]
+                bonus = [0, 0]
+                spilled = [0, 0]
+                window = {"each": 1, "batch4": 4}.get(mode, 0)
+                consumed = set()
                 total = good = ref = ideal = 0
                 dynamic = mode == "assist"
                 reclaimed = mode == "reclaim"
@@ -87,7 +92,7 @@ def run(root, partial=False):
                 prev_im = [0, 0]
                 transfer = borrow = 0
                 for w in range(n):
-                    inc = min(100 * U, RATE * 61)
+                    inc = 10 * U if continuous else min(100 * U, RATE * 61)
                     pool = min(100 * U, pool + inc)
                     gold = min(100 * U, gold + inc)
                     eligible = allowed = 0
@@ -106,7 +111,31 @@ def run(root, partial=False):
                         late.append(delay)
                         maintenance.append(extra)
                         ends.append(end)
-                        if dynamic:
+                        if continuous:
+                            earned = 5 if w else 0
+                            raw = home[side] + earned
+                            home[side] = min(50, raw)
+                            spilled[side] += raw - home[side]
+                            bonus[side] = min(bonus[side], 50 - home[side])
+                            unit = 12_200_000_000
+                            assert ex % unit == im % unit == 0 and 0 <= im <= 50 * unit
+                            if w and window and w % window == 0:
+                                assert ex == min(50, spilled[side]) * unit
+                                spilled[side] = 0
+                            else:
+                                assert ex == 0
+                            if im:
+                                boundary = w - 1 - (w - 1) % window
+                                assert boundary > 0
+                                assert (side, boundary) not in consumed
+                                assert im <= pair[1-side][1][boundary][3]
+                                consumed.add((side, boundary))
+                                bonus[side] += im // unit
+                            limit = home[side] + bonus[side]
+                            assert limit <= 50
+                            transfer += int(ex > 0)
+                            borrow += ex // unit
+                        elif dynamic:
                             other = pair[1 - side][1][w]
                             assert 10 <= z <= 90 and 10 <= opening <= 90
                             assert (
@@ -180,7 +209,12 @@ def run(root, partial=False):
                                 assert accepted == min(limit, q)
                                 assert ex == max(0, 50 - max(10, accepted))
                                 assert im == 0 or accepted >= 50
-                        entitlement = min(50, q)
+                        entitlement = min(home[side], q)
+                        if continuous:
+                            if mode != "pooled":
+                                assert accepted == min(limit, q)
+                                bonus[side] -= accepted - entitlement
+                            home[side] -= entitlement
                         entitled += entitlement
                         honored += min(entitlement, accepted)
                         worst = max(worst, entitlement - accepted)
@@ -235,6 +269,9 @@ def run(root, partial=False):
                     assert calls == flushes == redisbytes == 0
                 if dynamic or reclaimed:
                     assert transfer == moves and waits <= 2 * n
+                if continuous and mode != "pooled":
+                    assert transfer == moves and len(consumed) == received and waits == 0
+                    assert short == 0 and entitled == honored
                 if reclaimed:
                     assert honored == entitled and short == 0 and step_miss == 0
                     assert status + moves <= 2 * n
@@ -317,7 +354,8 @@ def run(root, partial=False):
                 row[k + "_lo"] = min(x)
                 row[k + "_hi"] = max(x)
         rows.append(row)
-    assert len(grouped) == 30 and all(len(ds) == len(ids) // 10 for ds in grouped.values())
+    profiles, groups = (6, 24) if continuous else (10, 30)
+    assert len(grouped) == groups and all(len(ds) == len(ids) // profiles for ds in grouped.values())
     write(dest / "forks.csv", allrows)
     write(dest / "summary.csv", rows)
     write(dest / "waves.csv", grid)
@@ -344,4 +382,4 @@ def run(root, partial=False):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], "--partial" in sys.argv)
+    run(sys.argv[1], "--partial" in sys.argv, "--continuous" in sys.argv)
