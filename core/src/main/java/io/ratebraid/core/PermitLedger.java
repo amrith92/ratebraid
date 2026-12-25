@@ -414,7 +414,7 @@ class PermitLedger {
                 probe.versionOrFingerprint = lifecycle.version();
             }
             int slot = lifecycle == null ? hot.find(key)
-                    : lifecycle.find(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
+                    : lifecycle.prepareSlot(key, probe.lifecycleStarts, fixedNow, fixedRemainder);
             if (slot >= 0) {
                 tat = lifecycle == null ? hot.fixedTat(slot) : lifecycle.deadline(slot);
                 residue = lifecycle == null ? hot.residue(slot) : lifecycle.residue(slot);
@@ -429,10 +429,11 @@ class PermitLedger {
                     residue = bank.residue();
                 }
                 if (fine != null) {
-                    // Segmented storage always rechecks exact placement at commit.
-                    // Reuse its version word for the stable, owner-local fingerprint.
                     int code = fine.fingerprint(key);
-                    probe.versionOrFingerprint = code;
+                    // Segmented storage needs the full version for commit validation.
+                    if (!lifecycle.segmented()) {
+                        probe.versionOrFingerprint = code;
+                    }
                     if (fine instanceof IndexedOverflow index && index.interested(code)) {
                         CollisionReserve side = index.reserve();
                         int owner = side.owner(key, code);
@@ -594,20 +595,20 @@ class PermitLedger {
         long next = probe.fixedNextTat;
         int residue = probe.fixedNextResidue;
         if (lifecycle.segmented() || fine instanceof IndexedOverflow) {
+            int code = fine == null ? 0 : probe.slot < 0 && !lifecycle.segmented()
+                    ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
             if (fine instanceof IndexedOverflow index && index.reserve() != null) {
-                int code = probe.slot < 0 ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
                 if (index.interested(code)
                         && index.reserve().commit(key, code, next, residue, fixedNow, fixedRemainder)) {
                     return;
                 }
             }
             boolean stored = lifecycle.segmented()
-                    ? lifecycle.commitSegmented(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder)
+                    ? lifecycle.commitPrepared(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder,
+                            probe.slot, probe.versionOrFingerprint)
                     : lifecycle.insertPrivate(key, probe.lifecycleStarts, next, residue, fixedNow, fixedRemainder);
             if (!stored) {
                 if (rotating != null) {
-                    int code = fine == null ? 0 : probe.slot < 0
-                            ? (int) probe.versionOrFingerprint : fine.fingerprint(key);
                     boolean saved = fine instanceof IndexedOverflow index
                             ? index.appendKey(key, code, next, residue, fixedNow, fixedRemainder)
                             : fine != null && fine.append(code, next, residue, fixedNow, fixedRemainder);

@@ -25,7 +25,7 @@ class IndexedOverflow extends SpillQueue {
     // One header (head << 8 | size) then eight IDs per bucket, headers first.
     // Each eligible policy owns its directories. Only the arena is shared.
     // A single reference keeps the original FIFO stripe footprint. Its directory
-    // is char[32 * 9]. Compacting stripes always use int[] block IDs.
+    // is char[32 * 9]. Compacting stripes use int[] with full or packed IDs.
     private final Object directory;
     private final long salt = ThreadLocalRandom.current().nextLong();
     private long origin;
@@ -108,7 +108,11 @@ class IndexedOverflow extends SpillQueue {
         }
 
         RetryArena(int slots, int slotsPerStripe, int stripes, int slices) {
-            super(slots, true, true, stripes, slices);
+            this(slots, slotsPerStripe, stripes, slices, true);
+        }
+
+        RetryArena(int slots, int slotsPerStripe, int stripes, int slices, boolean direct) {
+            super(slots, direct, true, stripes, slices);
             this.slotsPerStripe = slotsPerStripe;
         }
 
@@ -124,7 +128,11 @@ class IndexedOverflow extends SpillQueue {
         }
 
         LocalArena(int slots, int slotsPerStripe, int stripes, int slices) {
-            super(slots, slotsPerStripe, stripes, slices);
+            this(slots, slotsPerStripe, stripes, slices, true);
+        }
+
+        LocalArena(int slots, int slotsPerStripe, int stripes, int slices, boolean direct) {
+            super(slots, slotsPerStripe, stripes, slices, direct);
         }
     }
 
@@ -165,7 +173,7 @@ class IndexedOverflow extends SpillQueue {
             directory = new char[MIN_BUCKETS * 9];
             return;
         }
-        directory = new int[directorySize(arena.high.length, arena.stripes) * 9];
+        directory = new int[directorySize(arena.high.length, arena.stripes) * directoryWords()];
     }
 
     // Two blocks per destination on average for one active policy. Other
@@ -180,18 +188,70 @@ class IndexedOverflow extends SpillQueue {
         return count;
     }
 
+    // Only the shared retry variant packs IDs. The first B words are still
+    // full-width headers. The following 4B words hold two low halves each.
+    // Large arenas add 2B words with four upper bytes per word.
+    private int directoryWords() {
+        if (!local() || arena.direct) {
+            return 9;
+        }
+        return arena.high.length / LANES <= 65535 ? 5 : 7;
+    }
+
     private int buckets() {
-        return directory instanceof int[] wide ? wide.length / 9 : MIN_BUCKETS;
+        // The number of buckets is a power of two. Every layout uses
+        // an odd number of words per bucket (5, 7 or 9).
+        return directory instanceof int[] wide ? Integer.lowestOneBit(wide.length) : MIN_BUCKETS;
+    }
+
+    private int header(int b) {
+        return directory instanceof int[] wide ? wide[b] : ((char[]) directory)[b];
     }
 
     private int read(int at) {
-        return directory instanceof int[] wide ? wide[at] : ((char[]) directory)[at];
+        if (!(directory instanceof int[] wide)) {
+            return ((char[]) directory)[at];
+        }
+        int words = directoryWords();
+        int b = Integer.lowestOneBit(wide.length);
+        if (words == 9 || at < b) {
+            return wide[at];
+        }
+        return readId(wide, b, at - b, words == 7);
+    }
+
+    static int readId(int[] data, int b, int i, boolean upper) {
+        int lo = (data[b + (i >>> 1)] >>> ((i & 1) * 16)) & 0xffff;
+        if (!upper) {
+            return lo;
+        }
+        int hi = (data[5 * b + (i >>> 2)] >>> ((i & 3) * 8)) & 255;
+        return lo | (hi << 16);
+    }
+
+    static void writeId(int[] data, int b, int i, boolean upper, int value) {
+        int at = b + (i >>> 1);
+        int shift = (i & 1) * 16;
+        data[at] = (data[at] & ~(0xffff << shift)) | ((value & 0xffff) << shift);
+        if (upper) {
+            at = 5 * b + (i >>> 2);
+            shift = (i & 3) * 8;
+            data[at] = (data[at] & ~(255 << shift)) | ((value >>> 16) << shift);
+        }
     }
 
     private void write(int at, int value) {
         if (directory instanceof int[] wide) {
             // Replacing a header must preserve owner hints, clocks or expiry floors.
-            wide[at] = at < buckets() ? (wide[at] & ~2047) | value : value;
+            int words = directoryWords();
+            int b = Integer.lowestOneBit(wide.length);
+            if (at < b) {
+                wide[at] = (wide[at] & ~2047) | value;
+            } else if (words == 9) {
+                wide[at] = value;
+            } else {
+                writeId(wide, b, at - b, words == 7, value);
+            }
         } else {
             ((char[]) directory)[at] = (char) value;
         }
@@ -216,7 +276,7 @@ class IndexedOverflow extends SpillQueue {
     @Override
     int lookup(int code) {
         int b = (code >>> 16) & (buckets() - 1);
-        int header = read(b);
+        int header = header(b);
         int head = (header >>> 8) & 7;
         int n = header & 255;
         long pattern = (char) code * 0x0001000100010001L;
@@ -236,7 +296,9 @@ class IndexedOverflow extends SpillQueue {
         return 0;
     }
 
-    // Retry only. High byte = sticky interest, next 13 bits = local epoch.
+    // Retry only. Direct retry retains the eight-way interest filter.
+    // Shared retry uses a sticky sign bit. Bit 30 selects between
+    // a short or full bucket epoch and the corresponding expiry bound.
     private static final int EPOCH_MASK = 8191;
     private static final int SHIFT = 33;
 
@@ -244,16 +306,21 @@ class IndexedOverflow extends SpillQueue {
         return (code >>> 16) & (buckets() - 1);
     }
 
-    private static int interest(int code) {
-        return 1 << (24 + (code & 7));
+    private boolean sharedRetry() {
+        return local() && !arena.direct;
+    }
+
+    private int interest(int code) {
+        return sharedRetry() ? Integer.MIN_VALUE : 1 << (24 + (code & 7));
     }
 
     boolean interested(int code) {
-        return reserve() != null && (!local() || (read(bucket(code)) & interest(code)) != 0);
+        return reserve() != null && (!local() || (header(bucket(code)) & interest(code)) != 0);
     }
 
     private long offset(int b) {
-        return (long) ((read(b) >>> 11) & EPOCH_MASK) << SHIFT;
+        int h = header(b);
+        return sharedRetry() ? retryOffset(h) : (long) ((h >>> 11) & EPOCH_MASK) << SHIFT;
     }
 
     long deadlineFor(int code, int index) {
@@ -333,8 +400,36 @@ class IndexedOverflow extends SpillQueue {
         return (header & 2047) | ((int) (relative >>> FLOOR_SHIFT) << 11);
     }
 
-    private boolean allLive(int header, long now) {
-        return tracksFloor() && now - origin < floorOf(header);
+    // The first eight epochs need only three bits. Spend the remaining
+    // space on a finer lower bound. Keep the full clock horizon on long
+    // traces, where falling back to the coarser bound only costs scans.
+    private static final int LONG_EPOCH = 1 << 30;
+
+    static int retryEpoch(int h, int epoch) {
+        return (h & 0x800007ff) | (epoch << 11) | (epoch < 8 ? 0 : LONG_EPOCH);
+    }
+
+    static long retryOffset(int h) {
+        return (long) ((h >>> 11) & ((h & LONG_EPOCH) == 0 ? 7 : EPOCH_MASK)) << SHIFT;
+    }
+
+    static int retryFloor(int h, long relative) {
+        return (h & LONG_EPOCH) == 0
+                ? (h & 0x80003fff) | ((int) (relative >>> 18) << 14)
+                : (h & 0xc0ffffff) | ((int) (relative >>> 28) << 24);
+    }
+
+    static long retryBound(int h) {
+        return (h & LONG_EPOCH) == 0
+                ? ((long) (h >>> 14) & 65535) << 18
+                : ((long) (h >>> 24) & 63) << 28;
+    }
+
+    private boolean allLive(int h, long now) {
+        if (sharedRetry()) {
+            return now - origin - retryOffset(h) < retryBound(h);
+        }
+        return tracksFloor() && now - origin < floorOf(h);
     }
 
     private void setFloor(int b, long relative) {
@@ -371,7 +466,7 @@ class IndexedOverflow extends SpillQueue {
     // A retained lane moves only left. Clear unused tags in the partial
     // block before releasing any complete trailing blocks.
     private int compact(int b, long now, long part) {
-        int header = read(b);
+        int header = header(b);
         int head = (header >>> 8) & 7;
         int n = header & 255;
         if (n == 0 || allLive(header, now)) {
@@ -379,18 +474,30 @@ class IndexedOverflow extends SpillQueue {
         }
         long earliest = Long.MAX_VALUE;
         int live = 0;
-        for (int i = 0; i < n; i++) {
-            int from = lane(b, head, i);
-            long due = localDeadline(b, from + 1);
-            if (less(now, part, due, residue(from + 1))) {
-                earliest = Math.min(earliest, due);
-                if (live != i) {
-                    int to = lane(b, head, live);
-                    replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
-                    store(to, packed(from));
+        // Under the owner lock the directory and clock are stable. Decode
+        // each source block once. Copy complete payloads, including witnesses.
+        long start = origin + (local() ? offset(b) : 0L);
+        long mask = timeMask();
+        for (int j = 0; j < n; j += LANES) {
+            int first = base(b, head + j / LANES);
+            int end = Math.min(n - j, LANES);
+            for (int k = 0; k < end; k++) {
+                int from = first + k;
+                long word = packed(from);
+                long due = start + ((word & mask) >>> 8);
+                if (less(now, part, due, (word & 255) * QUANTUM)) {
+                    earliest = Math.min(earliest, due);
+                    if (live != j + k) {
+                        int to = lane(b, head, live);
+                        replaceTag(to, arena.tags[from >>> 2] >>> ((from & 3) * 16));
+                        store(to, word);
+                    }
+                    live++;
                 }
-                live++;
             }
+        }
+        if (sharedRetry() && live > 0) {
+            ((int[]) directory)[b] = retryFloor(header, earliest - start);
         }
         if (tracksFloor() && live > 0) {
             setFloor(b, earliest - origin);
@@ -430,7 +537,8 @@ class IndexedOverflow extends SpillQueue {
                 long next = origin + (epoch << SHIFT);
                 translateBucket(b, next - start);
                 int[] headers = (int[]) directory;
-                headers[b] = (headers[b] & ~(EPOCH_MASK << 11)) | ((int) epoch << 11);
+                headers[b] = sharedRetry() ? retryEpoch(headers[b], (int) epoch)
+                        : (headers[b] & ~(EPOCH_MASK << 11)) | ((int) epoch << 11);
                 start = next;
             } else {
                 translate(now);
@@ -453,8 +561,8 @@ class IndexedOverflow extends SpillQueue {
                 return true;
             }
         }
-        int head = (read(b) >>> 8) & 7;
-        int n = read(b) & 255;
+        int head = (header(b) >>> 8) & 7;
+        int n = header(b) & 255;
         if (arena.compacting && n % LANES == 0 && (arena.first == 0 || n == 8 * LANES)) {
             // Only on block pressure. The target keeps its circular head.
             // Other buckets are in this stripe, never another owner's directory.
@@ -470,7 +578,7 @@ class IndexedOverflow extends SpillQueue {
         }
         if (n % LANES == 0) {
             int id;
-            if (n > 0 && !allLive(read(b), now) && expired(b, base(b, head), n, now, part)) {
+            if (n > 0 && !allLive(header(b), now) && expired(b, base(b, head), n, now, part)) {
                 int old = address(b, head);
                 id = read(old);
                 write(old, 0);
@@ -494,8 +602,13 @@ class IndexedOverflow extends SpillQueue {
         arena.tags[at >>> 2] |= (long) (char) code << ((at & 3) * 16);
         // Renewals only extend deadlines. New lanes can lower the bound.
         if (tracksFloor()) {
-            long previous = floorOf(read(b));
+            long previous = floorOf(header(b));
             setFloor(b, n == 0 ? deadline - origin : Math.min(previous, deadline - origin));
+        }
+        if (sharedRetry()) {
+            int h = header(b);
+            long relative = deadline - start;
+            ((int[]) directory)[b] = retryFloor(h, n == 0 ? relative : Math.min(retryBound(h), relative));
         }
         write(b, (head << 8) | (n + 1));
         return true;
@@ -504,9 +617,9 @@ class IndexedOverflow extends SpillQueue {
     @Override
     void sweep(long now, long part) {
         int b = cursor++ & (buckets() - 1);
-        int head = (read(b) >>> 8) & 7;
-        int n = read(b) & 255;
-        if (allLive(read(b), now)) {
+        int head = (header(b) >>> 8) & 7;
+        int n = header(b) & 255;
+        if (allLive(header(b), now)) {
             return;
         }
         int count = 0;
@@ -528,15 +641,16 @@ class IndexedOverflow extends SpillQueue {
             if (tracksFloor()) {
                 setFloor(b, 0);
             } else if (reserve() != null) {
-                ((int[]) directory)[b] &= ~(EPOCH_MASK << 11);
+                int[] headers = (int[]) directory;
+                headers[b] = sharedRetry() ? retryEpoch(headers[b], 0) : headers[b] & ~(EPOCH_MASK << 11);
             }
         }
     }
 
     private void translateBucket(int b, long delta) {
         long shift = Math.min(delta, 1L << timeBits()) << 8;
-        int head = (read(b) >>> 8) & 7;
-        int n = read(b) & 255;
+        int head = (header(b) >>> 8) & 7;
+        int n = header(b) & 255;
         for (int j = 0; j < n; j += LANES) {
             int at = base(b, head + j / LANES);
             int end = at + Math.min(n - j, LANES);

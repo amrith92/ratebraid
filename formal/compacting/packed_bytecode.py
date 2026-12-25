@@ -41,14 +41,31 @@ def constant(value, bits=32):
     return f"(_ bv{int(value) % (1 << bits)} {bits})"
 
 
-def translate(name, frame):
+def translate(name, frame, branch=None, guards=None):
     body = text.split(" " + name + "(", 1)[1].split("Code:", 1)[1].split("\n\n", 1)[0]
     stack = []
     pop = stack.pop
     push = stack.append
+    target = None
     for line in body.strip().splitlines():
         main, _, note = line.partition("//")
-        _, op, *args = main.split()
+        pc, op, *args = main.split()
+        if target is not None:
+            if int(pc[:-1]) != target:
+                continue
+            target = None
+        if op == "goto":
+            target = int(args[0])
+            continue
+        if op in ("ifne", "if_icmpge"):
+            # Straight-line branches of the four pure retry header helpers.
+            assert branch is not None and guards == []
+            rhs = pop()
+            cond = f"(distinct {rhs} #x00000000)" if op=="ifne" else f"(bvsge {pop()} {rhs})"
+            guards.append(cond if branch else f"(not {cond})")
+            if branch:
+                target = int(args[0])
+            continue
         if op.startswith(("iload", "lload", "aload")):
             push(frame[int(args[0] if args else op[-1])])
         elif op.startswith("istore"):
@@ -221,3 +238,29 @@ def check_translation():
 
 
 check_translation()
+
+# Translate both paths of each pure retry header helper. No assumptions
+# about the input header. Epochs are unsigned 13-bit values, times 34-bit.
+def conditional(name, args):
+    yes, no = [], []
+    a = translate(name, args.copy(), True, yes)
+    b = translate(name, args.copy(), False, no)
+    assert len(yes) == len(no) == 1 and no[0] == f"(not {yes[0]})"
+    return f"(ite {yes[0]} {a} {b})"
+
+prelude += "(declare-const epoch (_ BitVec 32))\n"
+epoch_header = conditional("retryEpoch", {0:"h", 1:"epoch"})
+retry_header = conditional("retryFloor", {0:epoch_header, 1:"v"})
+bound = conditional("retryBound", {0:retry_header})
+offset = conditional("retryOffset", {0:retry_header})
+reset = conditional("retryBound", {0:epoch_header})
+valid = f"(and (bvult epoch #x00002000) (bvult v {constant(1<<34,64)}))"
+expected = f"""(ite (bvult epoch #x00000008)
+ (bvand v {constant(~((1<<18)-1),64)}) (bvand v {constant(~((1<<28)-1),64)}))"""
+prove("retry_owner_head_size", f"""(=> {valid}
+ (= (bvand {retry_header} #x800007ff) (bvand h #x800007ff)))""")
+prove("retry_floor_bound", f"(=> {valid} (and (= {bound} {expected}) (bvule {bound} v)))")
+prove("retry_epoch_offset", f"""(=> {valid}
+ (= {offset} (bvshl ((_ zero_extend 32) epoch) {constant(33,64)})))""")
+prove("retry_floor_reset", f"(=> {valid} (= {reset} {constant(0,64)}))")
+prove("retry_lost_interest_mutant",f"(=> {valid} (= (bvand {retry_header} #x7fffffff) {retry_header}))","sat")

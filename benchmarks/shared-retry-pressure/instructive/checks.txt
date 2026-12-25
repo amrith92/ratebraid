@@ -1,0 +1,130 @@
+[        51 containers found      ]
+[         0 containers skipped    ]
+[        51 containers started    ]
+[         0 containers aborted    ]
+[        51 containers successful ]
+[         0 containers failed     ]
+[       187 tests found           ]
+[         0 tests skipped         ]
+[       187 tests started         ]
+[         0 tests aborted         ]
+[       187 tests successful      ]
+[         0 tests failed          ]
+
+Tests passed for [ratebraid-combined]
+ratebraid-combined legal histories 128 with recorded overlap 72
+'Prepared.noAlias' depends on axioms: [propext, Quot.sound]
+'Prepared.sameSlot' depends on axioms: [propext, Quot.sound]
+'Prepared.sameTransaction' depends on axioms: [propext, Quot.sound]
+'Prepared.emptyPool' depends on axioms: [propext]
+pressure passed
+shared_retry passed
+check passed
+reserve passed
+local passed
+packed_bytecode passed
+staged_bytecode passed
+side_bytecode passed
+slices passed
+compacting/Overflow passed
+lean/RatebraidFormal passed
+hybrid/Lifecycle passed
+pool/SharedMemory passed
+staged bytecode scenarios 2816
+TLC models and expected failures of deliberately broken controls
+hybrid/relocation-broken.log
+Error: Invariant Conservation is violated.
+hybrid/relocation-tlc.log
+33356 states generated, 4765 distinct states found, 0 states left on queue.
+hybrid/tlc-broken.log
+Error: Invariant Conservation is violated.
+hybrid/tlc.log
+42773 states generated, 6004 distinct states found, 0 states left on queue.
+pool/Blocks.log
+134005 states generated, 15403 distinct states found, 0 states left on queue.
+pool/BlocksAlias.log
+Error: Invariant Exclusive is violated.
+pool/BlocksEarly.log
+Error: Invariant Conservation is violated.
+pool/BlocksPartial.log
+Error: Invariant Atomicity is violated.
+pool/BlocksSkip.log
+Error: Invariant Conservation is violated.
+pool/Fine.log
+1171 states generated, 362 distinct states found, 0 states left on queue.
+pool/FineDropBank.log
+Error: Invariant Conservation is violated.
+pool/FineEarly.log
+Error: Invariant Conservation is violated.
+pool/Ordered.log
+30816 states generated, 2585 distinct states found, 0 states left on queue.
+pool/OrderedEarly.log
+Error: Invariant Conservation is violated.
+pool/OrderedOverwrite.log
+Error: Invariant Conservation is violated.
+pool/OrderedPartial.log
+Error: Invariant Atomicity is violated.
+pool/OrderedSkip.log
+Error: Invariant Conservation is violated.
+pool/Pool.log
+208579 states generated, 14193 distinct states found, 0 states left on queue.
+pool/PoolBrokenOwnership.log
+Error: Invariant Isolation is violated.
+pool/PoolBrokenRelease.log
+Error: Invariant Conservation is violated.
+pool/Rotation.log
+3161 states generated, 1755 distinct states found, 0 states left on queue.
+pool/RotationEarly.log
+Error: Invariant Conservation is violated.
+pool/RotationSkip.log
+Error: Invariant Conservation is violated.
+pool/Segments.log
+106489 states generated, 13938 distinct states found, 0 states left on queue.
+pool/SegmentsBrokenMove.log
+Error: Invariant Conservation is violated.
+pool/SegmentsBrokenOwnership.log
+Error: Invariant Isolation is violated.
+pool/Staged.log
+486 states generated, 129 distinct states found, 0 states left on queue.
+pool/StagedEarly.log
+Error: Invariant Visible is violated.
+pool/StagedPartial.log
+Error: Invariant Atomicity is violated.
+pool/StagedStale.log
+Error: Invariant Conservation is violated.
+standard/Composition.log
+3850949 states generated, 536687 distinct states found, 0 states left on queue.
+standard/CompositionBroken.log
+Error: Invariant AtomicDecision is violated.
+standard/Escrow.log
+2988763 states generated, 93875 distinct states found, 0 states left on queue.
+standard/EscrowBrokenIsolation.log
+Error: Invariant RegionalEntitlement is violated.
+standard/EscrowBrokenTransfer.log
+Error: Invariant LocalConservation is violated.
+standard/EscrowGate.log
+903 states generated, 320 distinct states found, 0 states left on queue.
+standard/EscrowGateBrokenDrain.log
+Error: Invariant Conservation is violated.
+standard/EscrowGateBrokenPublish.log
+Error: Invariant Conservation is violated.
+standard/Incremental.log
+3747 states generated, 1311 distinct states found, 0 states left on queue.
+standard/IncrementalBrokenDrain.log
+Error: Invariant Conservation is violated.
+standard/IncrementalBrokenRefund.log
+Error: Invariant Conservation is violated.
+standard/PinnedBucket.log
+36146 states generated, 14436 distinct states found, 0 states left on queue.
+standard/PinnedBucketBrokenCAS.log
+Error: Invariant Refinement is violated.
+standard/PinnedBucketBrokenEarly.log
+Error: Invariant Refinement is violated.
+standard/PinnedBucketBrokenStale.log
+Error: Invariant Refinement is violated.
+standard/Reclaim.log
+3736 states generated, 1380 distinct states found, 0 states left on queue.
+standard/ReclaimBrokenPartial.log
+Error: Invariant Conservation is violated.
+standard/ReclaimBrokenReplay.log
+Error: Invariant Conservation is violated.

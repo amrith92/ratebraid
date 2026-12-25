@@ -35,6 +35,29 @@ and CPU arguments for your deployment.
 | `withCompactingTagIndex(slots)` or `withCompactingTagIndex(slots, false)` | Private exact slots, then shared exact pages, then tags |
 | `withCompactingTagIndex(slots, true)` | Direct to tags after private exact slots for rates on the compact grid |
 | `withRetryAwareTagIndex(slots, reserve)` | Direct where eligible, with an additional exact reserve for collisions |
+| `withSharedRetryAwareTagIndex(slots)` | Shared exact placement and an optimized retry reserve funded by packing block IDs |
+
+### Experimental shared placement with retry recovery
+
+In a source build with this option, replace the storage call in the
+example with `withSharedRetryAwareTagIndex(16_384)`. Keep segmented exact
+memory and staged admission enabled. This combines shared exact pages
+with a stripe-local retry reserve. Only an authorized grant can enter
+the reserve. If it fills, the regular conservative fallback still applies.
+
+The selector keeps all requested tag slots. It packs 16-lane block IDs
+into 16 or 24 bits to fund the reserve. Use the standard directory size
+and at most 16,777,215 blocks. The selector rejects `withSizedOverflow`.
+For the [million-account replay](https://github.com/amrith92/ratebraid/tree/1454a17b36037ce94d0c09cda6b1f0b77fdf37af/benchmarks/shared-retry-pressure),
+`withSharedRetryAwareTagIndex(1_156_720)` provides 64 reserve entries
+per stripe. Inspect retained bytes on your own JVM. The sizing rule is a
+layout estimate and does not bound the entire application heap.
+
+At high occupancy most scanned blocks can still be entirely live. A
+rounded-down earliest deadline in the existing bucket header lets the
+limiter skip those scans. If deadlines are close or the bucket clock
+has advanced through many epochs, the shortcut can be less useful.
+Under severe undersizing, the reserve alone cannot ensure recovery.
 
 Choose the backend before admitting traffic. Drain or preserve outstanding
 debt before changing it. Avoid running both limiters as independent sources
@@ -188,7 +211,10 @@ Compacting stripes without a retry reserve store a lower bound on the
 earliest whole deadline in 21 spare bucket header bits. Strictly before
 that bound, every lane is live and the stripe can skip the scan. At the
 boundary it checks fractional deadlines. Changing the clock origin clears
-the bound. Only local retry stripes interpret these bits as clock offsets.
+the bound. Local retry stripes also need a clock offset. The experimental
+shared retry selector fits that offset and the bound in the same header.
+It uses one sticky flag to decide whether a reserve probe may be needed.
+Every probe still checks the key or hint group before using the reserve.
 
 An in-place renewal retains the later deadline. If another entry in the
 same batch has already claimed the same tag, commit rechecks it under
@@ -270,6 +296,9 @@ See the [driver and measurement protocol](https://github.com/amrith92/ratebraid/
 and [verification scope](https://github.com/amrith92/ratebraid/tree/main/formal/compacting).
 
 ## Optimized reserve
+
+This section describes direct placement. For the combined option, see
+[shared placement with retry recovery](#experimental-shared-placement-with-retry-recovery).
 
 For a static, burst-one account budget with staged admission, replace
 `.withRetryAwareTagIndex(1_142_384, 64)` with

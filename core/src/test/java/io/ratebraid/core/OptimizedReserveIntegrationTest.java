@@ -21,18 +21,26 @@ public class OptimizedReserveIntegrationTest {
         }
     }
 
-    static void stagedPair() throws Exception {
-        var l = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 32)
-                .withShardCapacity(16).withSegmentedExactMemory(4, 4, 4)
-                .withOptimizedRetryAwareTagIndex(1024, 8).withStagedAdmission(2, 1200).build();
+    static void stagedPair(boolean shared) throws Exception {
+        var builder = RatebraidLimiter.builder().withPolicies(List.of()).withSketch(4, 32)
+                .withShardCapacity(16).withSegmentedExactMemory(4, 4, 4).withStagedAdmission(2, 1200);
+        if (shared) {
+            builder.withSharedRetryAwareTagIndex(1024);
+        } else {
+            builder.withOptimizedRetryAwareTagIndex(1024, 8);
+        }
+        var l = builder.build();
         var accounts = l.bind(new LimitPolicy("account", 1.0 / 64, 1, 60));
         var service = l.bindPinned(new LimitPolicy("root", 1, 1, 60), 1);
         var tx = l.newBatch();
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < (shared ? 8 : 4); i++) {
             check(accounts.checkNanos(i, 0) == 0);
         }
         var shards = (PermitLedger[]) field(field(accounts, "ledger"), "shards");
         check(shards.length == 1);
+        if (shared) {
+            check(shards[0].liveSharedSlots() == 4);
+        }
         var q = (IndexedOverflow) field(shards[0], "fine");
         long salt = (long) field(q, "salt");
         Map<Integer, Long> tags = new HashMap<>();
@@ -82,7 +90,8 @@ public class OptimizedReserveIntegrationTest {
     @org.junit.jupiter.api.Test
     void checks() throws Exception {
         for (int i = 0; i < 32; i++) {
-            stagedPair();
+            stagedPair(false);
+            stagedPair(true);
         }
     }
 }
