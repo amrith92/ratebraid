@@ -73,7 +73,8 @@ served by an ordinary exact bucket.
 - [Contended admission](CONTENDED_ADMISSION.md)
 - [Traffic-shape experiments](TRAFFIC_SHAPES.md)
 - [Anonymous goodput protection](ANONYMOUS_GOODPUT.md)
-- [Adaptive local permit escrow](LOCAL_PERMIT_ESCROW.md)
+- [Adaptive local permit escrow](LOCAL_PERMIT_ESCROW.md) shares credit among workers in one JVM.
+- [Reclaiming gateway entitlements](REFILL_ENTITLEMENT.md) shows how two synchronized gateways can lend surplus until the next full refill. See the [isolation results](BENCHMARKS.md#gateway-entitlements).
 - [Optional instruction-level profiling](PROFILING.md)
 - [Allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
 

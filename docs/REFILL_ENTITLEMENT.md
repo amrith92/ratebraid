@@ -5,11 +5,21 @@ requests and lends 30 permits. Its peer has 180 requests and spends all 80.
 When the first gateway needs 50 in the next burst, waiting for idle capacity
 at the borrower can leave it stuck at 20 indefinitely.
 
-[RefillEntitlement](../core/src/main/java/io/ratebraid/core/adaptive/RefillEntitlement.java)
+[RefillEntitlement](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/core/src/main/java/io/ratebraid/core/adaptive/RefillEntitlement.java)
 lets an owner lend surplus **only for the current burst**. Each full refill
 restores the original split, even if the borrower is saturated or the
 transport loses every message. To continue borrowing, the peer needs a fresh
 grant. This deliberately costs more messages on sustained skew.
+
+## When to use it
+
+Choose this experimental, source-only controller when each of two
+gateways needs its own share back at the next full refill. The
+[measured trade-off](BENCHMARKS.md#gateway-entitlements) is more frequent
+coordination and occasional unused capacity when a loan arrives late.
+If your service spends continuously between refills, this controller's
+reset rule would grant too much credit. Use fixed shares until the
+application can enforce the full-refill contract.
 
 ## Contract
 
@@ -94,9 +104,9 @@ With no usable grant the shortfall is min(h − B, B − c). With two saturated
 owners each serves B. These bounds concern admission counts, not time to
 process a queue.
 
-[Symbolic checks](../formal/refill/verify.py) prove initialization, induction
+[Symbolic checks](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/formal/refill/verify.py) prove initialization, induction
 over eligible offers, sealing, transfer installation and reset, plus recovery
 and isolation lemmas. Ineligible offers, loss and discarded frames stutter.
 Each premise has a Z3 witness. Both Z3 and cvc5 check the negated claims.
 The result is a transition-system proof under the contract above. Java
-behavior is tested separately. See the [replay and measured trade-offs](../benchmarks/refill/README.md).
+behavior is tested separately. See the [replay and measured trade-offs](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/benchmarks/refill/README.md).

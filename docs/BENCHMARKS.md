@@ -137,6 +137,34 @@ not a universal tail-latency guarantee. See [escrow design](LOCAL_PERMIT_ESCROW.
 
 <a id="source-build-evidence"></a>
 
+## Gateway entitlements
+
+What happens when the quieter gateway needs its share back? In the
+[two-gateway replay](REFILL_ENTITLEMENT.md), one gateway offered 180 eligible
+requests per burst. Its peer offered 20 for 60 bursts and then 50 for 140.
+The earlier controller waited for the borrower to have idle permits to
+return. That left the quieter gateway 30 short in each of the last 140
+bursts, even as the pair used 99.70% of the service budget.
+
+| Policy | Missed out of 7,000 after the increase | Pool used | Scheduled p99 |
+| --- | ---: | ---: | ---: |
+| Variable transfers with a short wait | 4,200 | 99.70% | 0.60 ms |
+| Reclaim on full refill | 0 | 99.40% | 0.63 ms |
+| Pooled Redis Lua | 292 | 100% | 6.05 ms |
+
+Redis admitted requests in arrival order without reserving a share per
+gateway. In a separate replay with quieter demand varying from 11 to 49,
+reclamation raised that gateway's eligible acceptance from 53.16% to 100%.
+Total utilization fell from 99.69% to 98.94%, and one-way peer messages
+rose from 0.29 to 3.42 per 1,000 offers. Expiring loans have to be renewed.
+
+These are medians from five runs with two gateway JVMs and one Redis
+primary on a shared host. Each logical 61-second refill was replayed at
+5 ms spacing. Scheduled p99 includes backlog, wake-up and waits.
+The results describe this burst workload with sticky merchant ownership.
+See the [replay procedure](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/benchmarks/refill/README.md)
+and [all run timings](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/benchmarks/refill/forks.csv).
+
 ## 1.1.0 evidence
 
 The 1.1.0 evidence below covers optional modes and separate experiments from

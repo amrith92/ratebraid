@@ -146,6 +146,13 @@ can be stranded; static mode does not borrow or transfer it automatically.
 An optional authenticated external allocator can issue time-limited grants
 (*leases*) below each member's fixed ceiling.
 
+A different option for two synchronized, equal owners is
+[one-burst lending](REFILL_ENTITLEMENT.md). If a gateway uses 20 of its 50
+starts, it can lend 30 after processing its own queue. Both gateways get
+their original 50 at the next full refill, even if the borrower is still
+busy. This experimental source-only controller requires a shared refill
+boundary. Static plans keep their existing behavior.
+
 **3. Separate capacity for traffic groups.** Imagine a password-reset
 service that recognizes requests from a securely validated existing device or
 session, and labels the others anonymous. The application, not the limiter,

@@ -228,6 +228,27 @@ a count of all current storage and component proofs. All checks are scoped
 to their named model, tested revision, assumptions and tool. See the linked
 component instructions to reproduce them.
 
+## Reclaiming a gateway's next refill
+
+The experimental [two-owner controller](REFILL_ENTITLEMENT.md) lends
+only the unspent part of a sealed burst. A lost loan can strand a permit
+in that burst. Once the next full refill opens, neither ownership nor
+progress depends on a return message.
+
+The [24 symbolic checks](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/formal/refill/verify.py)
+cover conservation including in-flight rights, one-use transfers, stale
+message rejection and recovery. An owner processing all its eligible
+offers receives at least the smaller of its demand and its entitlement.
+The model assumes trusted messages, one writer per owner and synchronized
+full refills. The [Java tests](https://github.com/amrith92/ratebraid/blob/003ed020828484eca72bb1978f3b2e9126d226b9/core/src/test/java/io/ratebraid/core/adaptive/RefillEntitlementTest.java)
+exercise the implementation separately. Run the model from the repository
+root in a Python 3.12 virtual environment.
+
+```bash
+python -m pip install z3-solver==4.13.4.0 cvc5==1.3.1
+python formal/refill/verify.py
+```
+
 ## Java refinement and migration
 
 The [opt-in ledger and compiler](CONSERVATION_REFINEMENT.md) use exact
