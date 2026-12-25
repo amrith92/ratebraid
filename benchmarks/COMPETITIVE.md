@@ -1,5 +1,9 @@
 # Comparing admission implementations
 
+[Matched comparisons and raw results](matched/README.md) cover Bucket4j with Caffeine,
+an exact map and a dense table. The [self-service pilot](matched/PILOT.md) lets a team
+test its own limits offline and check whether the memory savings justify missed approvals.
+
 Run from the repository root using Java 17 or 21. Keep each host idle and record its CPU, topology,
 JVM flags, source revision and settings with the raw files. Use a new output directory per experiment.
 
