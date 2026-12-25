@@ -26,6 +26,9 @@ The [payment and AI walkthroughs](docs/MISS_SUPPRESSION.md) show how to limit
 repeated peer calls when a distributed budget runs out.
 [Multi-peer escrow](docs/MULTI_PEER_ESCROW.md) collects partial contributions from a bounded group of donors.
 
+For two synchronized gateways, [refill entitlement reclamation](docs/REFILL_ENTITLEMENT.md)
+returns borrowed service capacity on the next full refill (experimental, source builds only).
+
 ## Get started
 
 The documentation below targets **1.1.0**. Check the
